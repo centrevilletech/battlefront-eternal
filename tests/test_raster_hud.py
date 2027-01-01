@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from PIL import Image
 
@@ -11,6 +12,19 @@ from upscale_hud import convert, enlarge
 
 
 class RasterHudTests(unittest.TestCase):
+    def test_webp_retains_even_rgb_under_zero_alpha(self):
+        with tempfile.TemporaryDirectory() as folder:
+            common = Path(folder)
+            pixels = Image.new("RGBA", (3, 1))
+            pixels.putdata([(17, 43, 95, 0), (251, 5, 21, 127), (0, 4, 8, 255)])
+            pixels.save(common / "hud.png")
+            (common / "common.json").write_text(json.dumps({"textures": {"hud": "hud.png"}}))
+            # Isolate the encoder: premultiplication in enlarge discards hidden RGB by design.
+            with mock.patch("upscale_hud.enlarge", return_value=pixels):
+                entry = convert(common)["textures"]["hud.png"]
+            with Image.open(common / "raster-hud" / entry["file"]) as decoded:
+                self.assertEqual(decoded.convert("RGBA").tobytes(), pixels.tobytes())
+
     def test_transparent_rgb_does_not_fringe(self):
         image = Image.new("RGBA", (8, 8), (255, 0, 0, 0))
         for y in range(2, 6):

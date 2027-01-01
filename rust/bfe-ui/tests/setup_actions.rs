@@ -268,7 +268,7 @@ fn the_last_setup_button_stays_inside_the_panel() {
     // A long content list over the same buttons.
     let mut long = short();
     for i in 0..6 {
-        long.push(fact(&format!("ITEM {i}"), "Ready (20722 files verified, Classic sound only)"));
+        long.push(fact(&format!("ITEM {i}"), "Ready (20722 files verified, Classic Sound only)"));
     }
     let page = Page::new("eternal", [1920, 1080], 1.0);
     check_last_button(&page, "eternal", content, long, "eternal long list at 1920x1080");

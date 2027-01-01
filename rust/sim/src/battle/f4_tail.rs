@@ -113,6 +113,17 @@ pub(crate) fn event_rules_mut_in(battle: &mut BattleOwner) -> Option<&mut super:
     }
 }
 
+/// Whether the mission's script has yet to set the battle up: it gives posts to their sides on its first tick, and
+/// those it destroys are gone after its second. Never in a battle without one.
+pub(crate) fn mission_setting_up_in(battle: &BattleOwner) -> bool {
+    event_rules_in(battle).and_then(|rules| rules.mission()).is_some_and(|(script, _)| script.host().tick < 2)
+}
+
+/// Whether `point` lies outside the map's boundary; never where the map has none.
+pub(crate) fn outside_in(battle: &BattleOwner, point: &[f64; 3]) -> bool {
+    battle.tail.as_ref().is_some_and(|tail| tail.owner.tail.battlefield.outside(point))
+}
+
 #[cfg(test)]
 pub(crate) fn battlefield_mut_for_test(w: &mut Root) -> Option<&mut Battlefield> {
     Some(&mut w.battle.tail.as_mut()?.owner.tail.battlefield)
@@ -460,6 +471,11 @@ impl Root {
         for (r, v) in self.sim.store.vehicle.iter() {
             visit(r.slot, self.sim.strings.units(v.name), v.alive, v.position, v.health);
         }
+    }
+
+    /// The side that holds the vehicle at this place in the store. An observation for tests and tools.
+    pub fn vehicle_team(&self, slot: u32) -> Option<f64> {
+        self.sim.store.vehicle.iter().find(|(r, _)| r.slot == slot).and_then(|(_, v)| v.team)
     }
 
     /// Every mounted turret of the battle, in the order a turret record counts them: where it stands,

@@ -110,12 +110,17 @@ pub const fn unit_field_largest(weapons: usize) -> usize {
 /// player's team slots, his favourites and, in each slot, every player he has
 /// beaten; whole entries fill chunks of at most 900 bytes, so the entries make
 /// as many full chunks as their bytes come to, over as many chunks as it takes
-/// when the fewest fit one.
-pub fn summaries(posts: usize, players: usize) -> [Producer; 5] {
+/// when the fewest fit one. Only `both` of the players can have both team
+/// slots, each of whose entries can also close the chunk before it early.
+pub fn summaries(posts: usize, players: usize, both: usize) -> [Producer; 5] {
     const CHUNK: usize = 900;
-    let entry = (3 + 2 * (17 + 3 * 6 + 1 + 3 * players.min(255))).min(CHUNK - 1);
-    let chunks = players.div_ceil((CHUNK - 1) / entry);
-    let full = (players * entry + chunks).div_ceil(CHUNK);
+    let entry = |slots: usize| (3 + slots * (17 + 3 * 6 + 1 + 3 * players.min(255))).min(CHUNK - 1);
+    let chunks = |players: usize, entry: usize| players.div_ceil((CHUNK - 1) / entry);
+    let both = both.min(players);
+    let one = players - both;
+    let bytes = both * entry(2) + one * entry(1);
+    let chunks = chunks(players, entry(2)).min(chunks(one, entry(1)) + 2 * both);
+    let full = (bytes + chunks).div_ceil(CHUNK).min(chunks);
     [
         Producer { schema: 1, count: 1, largest: 1 + 7 * (1 + 4 * 8) + 4 + 1 + 8 + 9 + 9 },
         Producer { schema: 2, count: posts, largest: 2 + 1 + 1 + 8 + 8 + 1 + 1 + 1 + 7 * 3 },
@@ -314,7 +319,7 @@ mod tests {
         impl Links for Linked {
             fn get(&self, _: Ref<Character>) -> Option<Link> { Some(Link { rtt: 80., has_kind: true, relay: true, has_family: true, family_six: true }) }
         }
-        for players in [1, 12, 13, 33, 64, 65, 137, 300] {
+        for (players, both) in [1usize, 12, 13, 33, 64, 65, 137, 300].into_iter().flat_map(|n| [(n, n), (n, 1), (n, 2)]) {
             const POSTS: usize = 9;
             let (mut strings, mut store) = (Strings::default(), Store::default());
             let [class, weapon] = ["class", "weapon"].map(|name| strings.intern_str(name));
@@ -324,8 +329,11 @@ mod tests {
             let mut slot = StatSlot { team_kills: 900., vehicles_destroyed: 900., spree: 900., survivalist: 900., life_kills_best: 900., headshots: 9e4,
                 deaths: 900., escapes: 900., life_best: 9e9, camp_best: 9e9, classes: time(class), weapons: time(weapon), vehicles: time(class), ..Default::default() };
             for &victim in &roster { slot.victims.set(victim, 900.); }
-            for &player in &roster {
-                store.character.get_mut(player).unwrap().record = Nullable::Value(Record { slots: vec![slot.clone(), slot.clone()], ..Default::default() });
+            // Those who fought for both armies are spread through the roster.
+            let every = players.div_ceil(both);
+            for (at, &player) in roster.iter().enumerate() {
+                let other = if at % every == every / 2 { slot.clone() } else { StatSlot::default() };
+                store.character.get_mut(player).unwrap().record = Nullable::Value(Record { slots: vec![slot.clone(), other], ..Default::default() });
             }
             store.battle.characters = roster;
             for team in 1..=7 {
@@ -350,14 +358,14 @@ mod tests {
             let written = stage.world();
             for schema in [1, 2, 4, 5] {
                 let sizes: Vec<usize> = written.iter().filter(|f| f.schema == f64::from(schema)).map(|f| f.payload.len()).collect();
-                let counted: Vec<Producer> = summaries(POSTS, players).into_iter().filter(|p| p.schema == schema).collect();
+                let counted: Vec<Producer> = summaries(POSTS, players, both).into_iter().filter(|p| p.schema == schema).collect();
                 let (count, bytes) = counted.iter().fold((0, 0), |(count, bytes), p| (count + p.count, bytes + p.count * p.largest));
                 let largest = counted.iter().map(|p| p.largest).max().unwrap();
                 assert!(sizes.len() <= count && sizes.iter().all(|&size| size <= largest) && sizes.iter().sum::<usize>() <= bytes,
                     "{players} players, schema {schema}: {sizes:?} of {count} fields, {largest} bytes at most, {bytes} together");
                 // Nothing more is counted than they make, but the records of
                 // a roster too long for one entry to fit a chunk.
-                if schema != 5 || players <= 137 { assert_eq!(sizes.len(), count, "{players} players, schema {schema}"); }
+                if schema != 5 || (players <= 137 && both >= players) { assert_eq!(sizes.len(), count, "{players} players, schema {schema}"); }
                 if schema != 5 && (schema != 4 || players >= 12) { assert_eq!(sizes.iter().max(), Some(&largest)); }
             }
         }

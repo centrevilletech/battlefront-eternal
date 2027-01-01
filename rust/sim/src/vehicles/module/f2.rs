@@ -1,6 +1,7 @@
 //! Persistent fleet scheduler. The generated slab is canonical; input contains
 //! foreign facts only. No complete vehicle row is imported by an ordinary tick.
 pub use crate::vehicles::f2_seats as seats;
+pub(crate) mod abandoned;
 pub mod live_seats;
 pub mod firing;
 pub mod riders;
@@ -9,7 +10,10 @@ pub(super) mod strikes;
 mod steering_tests;
 #[cfg(test)]
 mod gun_mount_tests;
+#[cfg(test)]
+mod pad_side;
 pub use crate::vehicles::f2_delta as delta;
+pub(crate) use abandoned::{bind_pad_posts_in, boarder_at};
 
 use super::*;
 
@@ -35,9 +39,11 @@ pub(crate) struct Scheduler {
     pending: bool,
     publication_pending: bool,
     hull_rows: Vec<Option<HullRow>>,
-    /// Per pad, how long its hull has stood empty away from the pad (a 2005 mission's abandonment clock; nothing
-    /// in a 2004 battle reads it).
-    empty_for: Vec<f64>,
+    /// Each pad's post and its vehicle's clock, none before a host binds them.
+    pad_posts: Vec<Option<Ref<Post>>>,
+    pad_clocks: Vec<abandoned::PadClock>,
+    /// Whether the pads have had their first turn.
+    pads_ready: bool,
 }
 impl Scheduler {
     pub(super) const fn new() -> Self {
@@ -53,7 +59,9 @@ impl Scheduler {
             pending: false,
             publication_pending: false,
             hull_rows: Vec::new(),
-            empty_for: Vec::new(),
+            pad_posts: Vec::new(),
+            pad_clocks: Vec::new(),
+            pads_ready: false,
         }
     }
 }
@@ -370,58 +378,26 @@ fn publish_posed_in(world_ctx: &mut crate::world::owner::World) {
 // Vehicles.spawnSlots runs before latching. Pad choice and obstruction order
 // are observable: keep pad order, first matching class, occupant exclusion and
 // the delayed retry without resetting another hull's pending seat samples.
-/// A 2005 pad's hull left empty away from its pad decays: past the pad's `ExpireTimeEnemy` while it stands in
-/// the ground of a post an enemy holds, past its `ExpireTimeField` anywhere else, it loses its health over the
-/// pad's `DecayTime`, and the pad starts its respawn clock when it is gone (the same rule the Space battlefield
-/// keeps for its craft). INFERRED from the keys' names and the Space road's reading; the hull on its pad, or held
-/// by anyone, never expires.
-fn abandoned_in(world_ctx: &mut crate::world::owner::World, dt: f64, mut services: Option<&mut crate::units::f3::WorldServices<'_>>) {
-    const HOME: f64 = 8.0;
-    if world_ctx.event_rules().is_none() { return; }
-    let count = world_ctx.fleet.scheduler.descs.len();
-    world_ctx.fleet.scheduler.empty_for.resize(count, 0.0);
-    for i in 0..count {
-        let d = &world_ctx.fleet.scheduler.descs[i];
-        let (pad, enemy, field, decay) = ([d.matrix[12], d.matrix[14]], d.expire_enemy, d.expire_field, d.decay_time);
-        if enemy.is_none() && field.is_none() { continue; }
-        let Some(r) = world_ctx.sim.store.vehicles.slots[i].vehicle else { continue };
-        let Some(v) = world_ctx.sim.store.vehicle.get(r) else { continue };
-        let at_home = (v.position[0] - pad[0]).abs() < HOME && (v.position[2] - pad[1]).abs() < HOME;
-        if !v.alive || v.dying > 0.0 || at_home || v.seats.iter().any(|seat| seat.lease.is_some()) {
-            world_ctx.fleet.scheduler.empty_for[i] = 0.0;
-            continue;
-        }
-        let (team, position, max_health) = (v.team.unwrap_or(0.0), v.position, v.max_health);
-        let at = Vector3::new(position[0], position[1], position[2]);
-        let in_enemy_ground = world_ctx.sim.store.post.iter()
-            .any(|(_, post)| post.team != 0.0 && post.team != team && crate::battle::posts::contains(post, &at));
-        let empty = world_ctx.fleet.scheduler.empty_for[i] + dt;
-        world_ctx.fleet.scheduler.empty_for[i] = empty;
-        let limit = if in_enemy_ground { enemy } else { field };
-        if !limit.is_some_and(|limit| limit > 0.0 && empty > limit) { continue; }
-        let rate = max_health / decay.filter(|decay| *decay > 0.0).unwrap_or(1.0);
-        if let Some(services) = services.as_mut() {
-            crate::units::f3_hulls::mutate_in(world_ctx, r, rate * dt, Some(crate::gen::OrdnanceOwner::Null), services.reborrow());
-        }
-    }
-}
-
+// A 2005 mission's script gives the posts to their sides after the pads' first
+// turn: until then no pad acts, or it would for the wrong side.
 fn spawns_in(world_ctx: &mut crate::world::owner::World, dt: f64,mut services:Option<&mut crate::units::f3::WorldServices<'_>>) {
-    abandoned_in(world_ctx, dt, services.as_mut().map(|services| &mut **services));
-
+    if crate::battle::f4_tail::mission_setting_up_in(&world_ctx.battle) { return; }
+    abandoned::take_back_in(world_ctx);
+    if let Some(services) = services.as_mut() { abandoned::step_in(world_ctx, dt, services.reborrow()); }
     let header = F2Input::take(&mut world_ctx.fleet.scheduler.io, &[]);
     let occupant = if crate::units::f3::active_in(&world_ctx.units) {
         crate::units::f3::spawn_occupant_in(world_ctx)
     } else { header.occupant.as_ref().map(vec) };
     for i in 0..world_ctx.fleet.scheduler.descs.len() {
-        let d = &world_ctx.fleet.scheduler.descs[i];
         let slot = &world_ctx.sim.store.vehicles.slots[i];
         let (vehicle, left) = (slot.vehicle, slot.remaining);
         if vehicle.and_then(|r| world_ctx.sim.store.vehicle.get(r)).is_some_and(|v| v.alive) { continue; }
+        let left = if abandoned::post_changed_in(world_ctx, i) { world_ctx.fleet.scheduler.descs[i].respawn_time } else { left };
         let remaining = v8math::max(0.0, left - dt);
         if remaining.to_bits() != world_ctx.sim.store.vehicles.slots[i].remaining.to_bits() { world_ctx.fleet.scheduler.publication.get_or_insert_with(Default::default).pad(i); }
         world_ctx.sim.store.vehicles.slots[i].remaining = remaining;
         if remaining > 0.0 || vehicle.and_then(|r| world_ctx.sim.store.vehicle.get(r)).is_some_and(|v| v.dying > 0.0) { continue; }
+        let d = &world_ctx.fleet.scheduler.descs[i];
         let at = header.pads as usize + i * F2PadTeam::WORDS;
         let pad_team = F2PadTeam::take(&world_ctx.fleet.scheduler.io[at..], &[]);
         let team = if pad_team.has_team { pad_team.team }

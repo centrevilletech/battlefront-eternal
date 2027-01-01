@@ -14,7 +14,7 @@ Vehicles, turrets and seats for the Classic AI (`docs/ai.md`). Two layers:
 - **Classic vehicle AI** (`rust/sim/src/ai/vehicles/`): boarding and leaving,
   the vehicle notifier, the mounted controllers and their agents, the vehicle
   families' AI input conversion, vehicle attack patterns, flyer objectives and
-  landing, unattended-vehicle decay.
+  landing.
 
 Behavior follows the 2004 game; "Findings" records the rules worked out while
 implementing.
@@ -324,7 +324,7 @@ A bot moved to another seat gets a new one.
 Additional services (for the hooks below and the vehicle agents):
 `controller_policy(unit)`, `analogs(unit, request, aim, dt, out, options)`,
 `board_now`, `board_path_clear`, `hold_hint`, `close_hint`,
-`disembark_passengers`, `destroy_stuck`, `abandon_pad`, `update_decay(dt)`,
+`disembark_passengers`, `destroy_stuck`, `abandon_pad`,
 `shared_target`, `unreachable_from_mount`, `walker_contacts`, and Combat's
 vehicle hooks: `dispatch`, `enter_pattern`, `tick_pattern`, `exit_pattern`,
 `sidestep`.
@@ -560,14 +560,6 @@ Port changes for the run, each beside the original game's rule it changes:
   the cable's run is tested only against the walker it holds).
   docs/vehicles.md "The snowspeeder's harpoon and tow cable".
 
-### Unattended decay
-
-`update_decay(dt)`: a hull outside the boundary, or one on a pad linked to a
-post that has team 0, with nobody aboard, gathers one idle sample a second; a
-player who could board it within its radius plus his plus 10 m pauses the
-count; past 20 it loses MaxHealth / DecayTime (10) a sample; anyone aboard
-clears it.
-
 ## Integration
 
 The world's admission (`rust/sim` (`world::admit`)) registers hulls and
@@ -581,7 +573,7 @@ gunners.
 Every simulation step runs AI decisions/input, on-foot unit movement, then
 vehicle and turret input batches. Seated bodies skip soldier physics and
 leave their intent edges for the seat. The Classic entrypoint applies mounted
-aim filtering and vehicle decay each step. Rider presentation stays in the
+aim filtering each step. Rider presentation stays in the
 render frame. `Unit.origin/forward` delegate to its seat, and spawning clears
 seat/mounted/targetable state for the new life.
 
@@ -711,9 +703,6 @@ the AI phase facts: what is under his view).
 
 ## Provisional
 
-- `rust/sim` (`vehicles`): an empty hull keeps its spawn team (the original game can
-  set it to 0 when its last pilot leaves, under a flag whose meaning is
-  unknown); the registry team is the initial occupant's while occupied.
 - `rust/sim` (`vehicles`): `lastAttacker` keeps the last attributed damage
   (unattributed damage leaves it), so an environmental kill after a hit is
   credited to that attacker.
@@ -736,8 +725,7 @@ the AI phase facts: what is under his view).
   does, without the renewal lapse.
 - `vehicles/service.rs`: the notifier's barrier tests use Nav's
   `point_clear(p, 2, 1)` and `point_clear(p, nav_radius, 1)`; turrets come before
-  vehicles in the scan order; decay's special 10 s threshold (a CP flag) is not
-  modelled; `shared_target` uses what is under the player's view.
+  vehicles in the scan order; `shared_target` uses what is under the player's view.
 - `vehicles/agents.rs`: the flyer's post ownership test is
   "the post's team is friendly"; a closed hint is reserved until the close
   time.

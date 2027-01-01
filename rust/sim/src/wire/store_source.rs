@@ -196,7 +196,7 @@ impl Source {
             }
             for &r in &store.vehicles.vehicles {
                 let Some(v) = store.vehicle.get(r).filter(|v| v.alive && v.flight_class == Some(crate::gen::FlightClass::Transport)
-                    && v.flight_state == Some(crate::gen::FlightState::Landed) && jsrt::num_truthy(v.team.unwrap_or(0.))) else { continue };
+                    && v.flight_state == Some(crate::gen::FlightState::Landed) && jsrt::num_truthy(crate::seats::boarding::offered_team(v).unwrap_or(0.))) else { continue };
                 // transportPosts tests the exit floor before team filtering.
                 // Preserve that observation even when this team's relation
                 // later excludes the craft from its spawn choices.
@@ -206,7 +206,7 @@ impl Source {
                 let floor = crate::units::native::ordnance_cast_parts_in(w.collision,w.movement,w.fleet,crate::units::f3::collision_world_in(w.units), [at.x, at.y, at.z], [0., -1., 0.],
                     12., Some(v.body), true, false);
                 if floor.is_none_or(|hit| hit.normal[1] < 0.8) { continue; }
-                if allowed(w.units,v.team.unwrap_or(0.), team, true, 0., false) {
+                if allowed(w.units,crate::seats::boarding::offered_team(v).unwrap_or(0.), team, true, 0., false) {
                     append(&mut entry.posts, self.capture.transport_post_id(v.slot_index).ok_or("summary registry prerequisite missing")?)?;
                 }
             }
@@ -254,14 +254,14 @@ impl Source {
             }
             for &r in &store.vehicles.vehicles {
                 let Some(v) = store.vehicle.get(r).filter(|v| v.alive && v.flight_class == Some(crate::gen::FlightClass::Transport)
-                    && v.flight_state == Some(crate::gen::FlightState::Landed) && jsrt::num_truthy(v.team.unwrap_or(0.))) else { continue };
+                    && v.flight_state == Some(crate::gen::FlightState::Landed) && jsrt::num_truthy(crate::seats::boarding::offered_team(v).unwrap_or(0.))) else { continue };
                 let mut at = three::Vector3::new(v.bounds_max[0] + 2., 1., 0.);
                 at.apply_quaternion(&three::Quaternion::new(v.quaternion[0], v.quaternion[1], v.quaternion[2], v.quaternion[3]));
                 at.add(&three::Vector3::new(v.position[0], v.position[1], v.position[2]));
                 let floor = crate::units::native::ordnance_cast_parts_in(w.collision,w.movement,w.fleet,crate::units::f3::collision_world_in(w.units), [at.x, at.y, at.z], [0., -1., 0.],
                     12., Some(v.body), true, false);
                 if floor.is_none_or(|hit| hit.normal[1] < 0.8) { continue; }
-                if allowed(w.units,v.team.unwrap_or(0.), team, true, 0., false) {
+                if allowed(w.units,crate::seats::boarding::offered_team(v).unwrap_or(0.), team, true, 0., false) {
                     append(&mut entry.posts, self.capture.transport_post_id(v.slot_index).ok_or("summary registry prerequisite missing")?)?;
                 }
             }
@@ -708,7 +708,8 @@ impl Source {
             let links = NativeLinks { battle:w.battle,store, peers: &source.peers, words };
             source.summaries.take(tick, epoch, store, strings, &source.capture, &links, &mut source.stage)?;
             let defs = crate::combat::module::defs_ref(&w.combat);
-            source.world.take(tick, store, strings, &defs.weapons, &source.capture, &mut source.stage, |r,u|crate::units::f3::wire_visible_in(w.units,w.fleet,store,r,u))?;
+            source.world.take(tick, store, strings, &defs.weapons, &source.capture, &mut source.stage, |_, _| false,
+                |r,u|crate::units::f3::wire_visible_in(w.units,w.fleet,store,r,u))?;
             source.fields.take(tick, epoch, store, strings, &NativeProps {w}, source.names, &mut source.stage)?;
             source.stage.finish(&[7., 8., 9., 10.]); std::mem::swap(stagger, &mut source.stage); Ok(())
         })();
@@ -726,7 +727,9 @@ impl Source {
             let links = NativeLinks { battle:w.battle,store, peers: &source.peers, words };
             source.summaries.take(tick, epoch, store, strings, &source.capture, &links, &mut source.stage)?;
             let defs = crate::combat::module::defs_ref(&w.combat);
-            source.world.take(tick, store, strings, &defs.weapons, &source.capture, &mut source.stage, |r,u|crate::units::f3::wire_visible_in(w.units,w.fleet,store,r,u))?;
+            source.world.take(tick, store, strings, &defs.weapons, &source.capture, &mut source.stage,
+                |r, u| crate::units::infantry::disguise::active(w.units, r, u).is_some(),
+                |r,u|crate::units::f3::wire_visible_in(w.units,w.fleet,store,r,u))?;
             super::store_world::take_swbf2(tick, store, w.units, &w.movement.swbf2, &mut source.stage)?;
             source.fields.take(tick, epoch, store, strings, &NativeProps {w}, source.names, &mut source.stage)?;
             source.melee.take(tick, w.units, store, w.combat.powers.as_deref(), &w.combat.power_effects, &mut source.stage)?;

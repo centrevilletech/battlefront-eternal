@@ -172,16 +172,6 @@ pub(crate) fn activate_in(world_ctx: &mut crate::world::owner::World, r: Ref<Veh
     refresh_in(world_ctx, id);
 }
 
-/// VehicleTarget.team reads the first occupant before the hull's base team.
-/// This target team differs from the team Vehicles.blast uses for damage.
-fn target_team_in(sim: &crate::abi::Sim, v: &Vehicle) -> f64 {
-    for seat in &v.seats {
-        if let Some(lease) = seat.lease.and_then(|r| sim.store.seat_lease.get(r)) {
-            return lease.team;
-        }
-    }
-    v.team.unwrap_or(0.0)
-}
 /// VehicleTarget.sphere/aimPoint use the current physics matrix. Refresh only
 /// when a native reader asks, so late seat changes cannot leave stale teams.
 /// F2's revision changes at physics stores and seat/damage commands. Repeated
@@ -199,7 +189,7 @@ pub(crate) fn refresh_in(world_ctx: &mut crate::world::owner::World, id: u32) {
     // lockSpan uses the collision box, whereas broadphase queries use the
     // bound radius. Neither reader needs a JS root or a posed scene node.
     let fact = F3PropFact {
-        id, alive: v.alive, dead: !v.alive, team: target_team_in(&world_ctx.sim, v), health: v.health,
+        id, alive: v.alive, dead: !v.alive, team: v.team.unwrap_or(0.0), health: v.health,
         category: row.category, kind: row.kind, position: v.position, velocity: v.velocity,
         bounds: Bounds { center: array(center), radius: v.bound_radius }, aim: array(center),
         life: v.target_generation, body: Some(v.body),
@@ -618,7 +608,9 @@ pub(super) fn mission_hull_event(w:&crate::world::owner::World,vehicle:Ref<Vehic
     } else {
         Destroyed::Other
     };
-    Event::MissionObject {object:ObjectHandle::Vehicle{vehicle,life:v.target_generation},transition,team:target_team_in(&w.sim,v) as i32,
+    // A destroyed vehicle counts against the side its pad made it for, whoever last had it.
+    let team = if matches!(transition, SystemTransition::Kill) { v.pad_team.or(v.team) } else { v.team };
+    Event::MissionObject {object:ObjectHandle::Vehicle{vehicle,life:v.target_generation},transition,team:team.unwrap_or(0.0) as i32,
         kind:destroyed,credit,absorbed:0.0}
 }
 pub(crate) fn mission_hull_spawn(w:&mut crate::world::owner::World,r:Ref<Vehicle>) {

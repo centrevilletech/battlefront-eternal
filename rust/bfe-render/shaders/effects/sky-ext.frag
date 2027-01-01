@@ -1,6 +1,8 @@
 layout(location = 0) out highp vec4 pc_fragColor;
 uniform sampler2D map;
 uniform sampler2D detailMap;
+// The dome's own light, which a map's lightning darkens between flashes.
+uniform float sunScale;
 in vec3 vDetail;
 in vec2 vUv;
 #ifdef TINT
@@ -20,6 +22,7 @@ void main() {
     // The dome's own colour and alpha, which fade its layers out towards their edges.
     sky *= vTint;
   #endif
+  sky.rgb *= sunScale;
   #ifdef BLENDED
     pc_fragColor = sky;
   #else

@@ -218,6 +218,45 @@ impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> World<'_,'_,C,M,S> {
             crate::ai::combat::weapons_ai::settle_end_of_tick(frame, combat.enhanced.as_mut(), &clusters, full);
         });
     }
+    /// A bot that sees the uniform change still knows the wearer. Test the
+    /// five closest candidates in the normal vision cone, once per change.
+    pub(super) fn notice_disguises(&mut self) {
+        use crate::ai::combat::perception::{clear_shot, cone_distance_sq, los_point};
+        use crate::combat::powers::LifeKey;
+        use crate::units::infantry::disguise::WITNESSES;
+        use super::entities::Entity;
+        for i in 0..self.rows.w.units.disguises.len() {
+            let active = &self.rows.w.units.disguises[i];
+            if active.witnesses.is_some() { continue; }
+            let wearer = active.wearer;
+            let Some(target) = self.rows.state.entities.find(Entity::Unit(wearer.reference())) else { continue };
+            let seen = self.combat(|frame, _| {
+                let team = CombatWorld::unit_scalars(frame, target).team;
+                let mut closest = [None; WITNESSES];
+                for &bot in CombatWorld::living(frame).iter() {
+                    let body = CombatWorld::unit_scalars(frame, bot);
+                    if !body.alive || body.human || body.team != 3. - team || CombatWorld::unit_controller(frame, bot).is_none() {
+                        continue;
+                    }
+                    let Some(Entity::Unit(r)) = frame.rows.state.entities.get(bot) else { continue };
+                    let distance = cone_distance_sq(frame, bot, target);
+                    if distance < 0. { continue; }
+                    let at = closest.partition_point(|entry: &Option<(f64, _, _)>| entry.is_some_and(|(d, _, _)| d <= distance));
+                    if at < WITNESSES {
+                        closest[at..].rotate_right(1);
+                        closest[at] = Some((distance, bot, r));
+                    }
+                }
+                let point = los_point(frame, target);
+                closest.map(|entry| {
+                    let (_, bot, r) = entry?;
+                    if !clear_shot(frame, bot, &point, Some(target)) { return None; }
+                    Some(LifeKey::of(r, frame.rows.w.sim.store.unit.get(r)?))
+                })
+            });
+            self.rows.w.units.disguises[i].witnesses = Some(seen);
+        }
+    }
     /// Advance the 2005 aim-error sphere for every living human-controlled unit
     /// (bots update theirs in `CombatAi::update_aim`).
     pub(super) fn step_human_aim_miss(&mut self, dt: f64) {
@@ -302,6 +341,17 @@ impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> AiWorld for World<'_,'_,C,M,S> 
     fn unit_sphere_radius(&mut self,key:UKey)->Option<f64> { Some(self.combat(|f,_|CombatWorld::sphere(f,key).radius)) }
     fn unit_forward(&mut self,key:UKey)->Option<Vec3> { Some(point(self.combat(|f,_|CombatWorld::forward(f,key)))) }
     fn unit_origin(&mut self,key:UKey)->Option<Vec3> { Some(point(self.combat(|f,_|CombatWorld::origin(f,key)))) }
+    fn can_escort(&self, key: UKey) -> bool {
+        let Some(super::entities::Entity::Unit(body)) = self.rows.state.entities.get(key) else { return false };
+        let Some(unit) = self.rows.w.sim.store.unit.get(body) else { return false };
+        // Ground maps without terrain have the space state too, but no craft on pads.
+        self.rows.w.space().is_none_or(|space| space.pads.is_empty())
+            && unit.kind == 0. && !unit.human && !unit.hero && unit.seat.is_none()
+            && !self.rows.state.navigation.nav.swbf2.as_ref().is_some_and(|nav| unit.character.is_some_and(|c| nav.carriers.contains(&c)))
+    }
+    fn unit_run(&mut self, key: UKey, on: bool) {
+        if let Some(super::entities::Entity::Unit(unit)) = self.rows.state.entities.get(key) { crate::units::infantry::bot_input::run(self.rows.w, unit, on); }
+    }
     fn squad_limit(&self) -> usize {
         use crate::battle::rules::awards::MedalCareer;
         let career = self.rows.w.event_rules().map(|rules| rules.medal_career());
@@ -713,6 +763,7 @@ impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> AiWorld for World<'_,'_,C,M,S> 
     fn nav_rally(&self, from: Vec3, back: f64) -> Option<Vec3> { self.rows.state.navigation.nav.rally(from, back) }
     fn nav_floor(&self, point: Vec3) -> f64 { self.rows.state.navigation.nav.floor(point) }
     fn nav_clip_segment(&mut self, from: Vec3, to: Vec3, radius: f64, mask: f64) -> (bool, Vec3) { let mut end=to;let hit=self.rows.state.navigation.nav.barriers.obstruct(from,&mut end,radius,v8math::to_uint32(mask),None,None);(hit,end) }
+    fn nav_steps_clear(&mut self, from: Vec3, to: Vec3) -> bool { super::live::direct_walk_clear(self.rows.w, from, to) }
     fn nav_in_danger_region(&mut self, point: Vec3, pad: f64) -> bool { let _=(point,pad);false }
     fn nav_query_hints(&mut self, mask: f64, center: Vec3, half_extent: f64, cap: f64, requester: Option<UKey>) -> List<usize> { self.rows.state.hints.as_ref().expect("prepared native hints").query(&self.rows.state.navigation.nav,v8math::to_uint32(mask),center,half_extent,cap,requester,self.facts.time) }
     fn nav_hints_len(&self) -> usize { self.rows.state.navigation.nav.hints.list.len() }
@@ -754,13 +805,6 @@ impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> super::runtime::World for World
     fn prepare_aimer(&mut self,core:&ctl::Core,controller:usize)->bool {self.rows.combat_aimer_feed(controller,&core.controllers[controller]);false}
     fn aim_controller(&mut self,controller:usize,dt:f64) {
         let key=self.controller(controller);self.combat(|frame,combat|{combat.aim(frame,key,dt);});
-    }
-    fn decay(&mut self,core:&mut ctl::Core,random:&mut RandomState,dt:f64) {
-        let binding=self.services.vehicle_binding();
-        let mut hooks=super::active::Active {core,services:self.services,facts:self.facts,settings:self.settings};
-        let mut frame=super::vehicle_frame::Frame {rows:self.rows,hooks:&mut hooks,random,combat:self.combat,
-            combat_settings:self.settings,settings:&binding.settings,time:self.facts.time,navigation:binding.navigation,population:binding.population};
-        binding.authority.update_decay(&mut frame,dt);
     }
 }
 impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> super::lifecycle::Bindings for World<'_,'_,C,M,S> {

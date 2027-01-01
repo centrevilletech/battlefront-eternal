@@ -87,6 +87,23 @@ impl Props {
         self.rows.iter().find(|row| row.looks[0] == Some(body))?.live
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_test_buildings(entries: &[(usize, u32)]) -> Self {
+        let rows = entries
+            .iter()
+            .map(|&(live, built)| Building {
+                instance: live,
+                live: Some(live),
+                world_animated: false,
+                collidable: true,
+                looks: [Some(built), None, None],
+                local_bounds: [None; 3],
+                anim_object: None,
+            })
+            .collect();
+        Self { rows, scripted: 0..0, space_rows: Vec::new(), ground_doors: false, ground_anims: None }
+    }
+
     /// Every building's bodies, in instance order and look order, as the
     /// world makes them. Only a building's first look is enabled: unbuilt
     /// where it starts that way, else built.

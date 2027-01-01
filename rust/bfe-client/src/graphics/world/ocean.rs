@@ -121,6 +121,7 @@ struct Params {
     tiles: [f32; 4],
     flow: [f32; 4],
     color: [f32; 4],
+    fog: [f32; 4],
     origin_time: [f32; 4],
     previous: [f32; 4],
     eyes: [f32; 4],
@@ -172,6 +173,7 @@ impl Look {
                 tiles: [u, v, fu, fv],
                 flow: [du, dv, sea.scalar("rainRipples")?, f32::from(stormy)],
                 color: [r, g, b, reflect],
+                fog: [base.scalar("fogLinear")?, 0., 0., 0.],
                 origin_time: [0., height, 0., 0.],
                 ..Default::default()
             },

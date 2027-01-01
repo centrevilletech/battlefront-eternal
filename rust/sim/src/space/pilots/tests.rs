@@ -3426,8 +3426,7 @@ fn a_bot_flies_and_fires_a_six_weapon_fighter_without_panicking() {
 }
 
 /// A person's craft aloft at `at` with a bot in a gunner's seat, and with the
-/// other person aboard too when `both`. Left empty off its pad it is gone in
-/// two seconds.
+/// other person aboard too when `both`.
 fn crewed_by_a_person(at: [f64; 3], both: bool) -> (Box<World>, Vec<F3UnitKey>) {
     let (mut w, keys) = three_seats();
     assert_eq!(w.space_board_person(&keys[1], 0).map(|s| s.seat), Some(0));
@@ -3439,8 +3438,6 @@ fn crewed_by_a_person(at: [f64; 3], both: bool) -> (Box<World>, Vec<F3UnitKey>) 
         assert_eq!(w.space_board_person(&keys[2], 0).map(|s| s.seat), Some(1));
         assert_eq!(seat_of(&w, &keys[0]), Some(2), "the bot makes room");
     }
-    let pad = &mut w.space_mut().unwrap().pads[0];
-    (pad.expire_time_enemy, pad.expire_time_field, pad.decay_time) = (1.0, 1.0, 1.0);
     fly(&mut w, 0, at);
     (w, keys)
 }
@@ -3600,6 +3597,8 @@ fn a_gunner_takes_the_stick_on_ejection_inside_a_landing_zone() {
     let (mut w, keys) = crewed_by_a_person([0., 6., 0.], false);
     let m = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 6., 0., 1.];
     let zone = crate::space::bounds::OrientedRegion::from_matrix(String::from("deck"), 1, m, [80., 10., 80.], Some(0.));
+    let coll = w.space().unwrap().collision_world;
+    add_synthetic_box(&mut w, coll, [-60., -1., -60.], [60., 0., 60.], true);
     let space = w.space_mut().unwrap();
     space.bounds.landing_zones.push(zone);
     space.profiles[0].time_required_to_eject = SPACE_FIXED_DT;
@@ -3607,6 +3606,29 @@ fn a_gunner_takes_the_stick_on_ejection_inside_a_landing_zone() {
     fly_on(&mut w, 1);
     assert_eq!((seat_of(&w, &keys[1]), seat_of(&w, &keys[0])), (None, Some(0)));
     assert!(!w.space().unwrap().fighters[0].pending_input.eject_held);
+}
+
+#[test]
+fn a_pilot_leaves_over_the_deck_even_if_the_craft_crosses_the_edge_that_tick() {
+    let (mut w, keys) = crewed_by_a_person([0., 6., 0.], true);
+    let m = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 6., 0., 1.];
+    let zone = crate::space::bounds::OrientedRegion::from_matrix(String::from("deck"), 1, m, [80., 10., 80.], Some(0.));
+    let coll = w.space().unwrap().collision_world;
+    add_synthetic_box(&mut w, coll, [-0.6, -1., -0.6], [0.6, 0., 0.6], true);
+    let space = w.space_mut().unwrap();
+    space.bounds.landing_zones.push(zone);
+    space.profiles[0].time_required_to_eject = SPACE_FIXED_DT;
+    let craft = &mut space.fighters[0];
+    craft.velocity = [120., 0., 0.];
+    craft.airspeed = 120.;
+    craft.pending_input.eject_held = true;
+    fly_on(&mut w, 1);
+    let at = w.space_unit_position(keys[1].reference()).unwrap();
+    let ship = w.space().unwrap().fighters[0].position;
+    assert!(ship[0].abs() > 0.6 || ship[2].abs() > 0.6, "{ship:?}");
+    assert_eq!(seat_of(&w, &keys[1]), None);
+    assert!(at[0].abs() <= 0.6 && at[2].abs() <= 0.6, "{at:?}");
+    assert!(seat_of(&w, &keys[2]).is_some());
 }
 
 #[test]

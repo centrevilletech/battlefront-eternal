@@ -411,6 +411,13 @@ Existing compatible mods keep playing. For older packs with several
 missions or add-ons, the mod manager suggests **Prepare Again** if any units
 have missing sounds. This rebuilds the pack from its source files.
 
+Battlefront II generation 27 prepares every map again for lightning and
+removes placements whose classes are missing. It also updates the shared
+scope picture and refreshes armies missing track material names. The
+desktop offers the same map update to enabled mods with maps.
+Existing compatible preparations stay playable during the update. On a
+dedicated server, prepare the game data first and then the affected mods.
+
 Battlefront II generation 26 corrects how a mod's soldiers are prepared.
 A class that names a weapon slot its parent filled replaces that weapon.
 A melee weapon can play moves from a bank that another army of the same
@@ -758,7 +765,9 @@ root its own menu catalog listing the mod's maps.
   they were). If that mod has no Enhanced version, its original sample plays. Each stream comes from
   the last mod that has that stream, the same way. What no mod replaced keeps
   the library's, and a mod's Enhanced version made with the library's sound
-  never brings back a sample or stream another mod replaced. The files are
+  never brings back a sample or stream another mod replaced. A stream's file is
+  looked for in the bank's folder and then in the shared `audio/enhanced/streams/`,
+  in the mod first and then in the library. The files are
   hard links only: a bank whose files cannot be linked plays its Classic
   sound. The base library is never modified.
 - Opening Mods checks the installed files in the background. The list,
@@ -988,8 +997,10 @@ between 100 Hz and 4 kHz):
   own band;
 - under 40 kHz: the chain as for the game's own sound.
 
-Only `audio/enhanced/<bank>/` is kept, less the files the library has byte for
-byte. A mod prepared before this step has no Enhanced sound of its own until
+Only `audio/enhanced/<bank>/` is kept, and once for all the banks, in
+`audio/enhanced/streams/`, the streams the library does not play the same, less
+the files the library has byte for byte. A bank only the mod has plays the
+library's shared streams like any other. A mod prepared before this step has no Enhanced sound of its own until
 it is prepared again.
 
 ### Configurable mod options

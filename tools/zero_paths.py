@@ -157,10 +157,15 @@ def holds(path, data):
 
 def same_bytes(first, second):
     """Whether two files hold the same bytes, read a megabyte at a time (a sound stream is hundreds of
-    megabytes)."""
+    megabytes). Two links to one file (tools/zero_stream_cache.py) are not read at all."""
     try:
-        if os.stat(first).st_size != os.stat(second).st_size:
+        one, other = os.stat(first), os.stat(second)
+        if one.st_size != other.st_size:
             return False
+        # Some network disks number no file, or give several one number: only a file that says it has more
+        # than one name counts as linked.
+        if one.st_ino and one.st_nlink > 1 and os.path.samestat(one, other):
+            return True
         with open(first, "rb") as one, open(second, "rb") as other:
             while True:
                 piece = one.read(1 << 20)
@@ -373,7 +378,13 @@ def shared_lock(name):
     """Holds <PUBLIC>/.locks/<name>.lock exclusively across processes, so
     parallel extractions (tools/prepare.py) take turns writing what they
     share: a side's units, common/, the audio index and streams."""
-    path = PUBLIC / ".locks" / f"{name}.lock"
+    with file_lock(PUBLIC / ".locks" / f"{name}.lock"):
+        yield
+
+
+@contextmanager
+def file_lock(path):
+    """Holds the lock file at path exclusively across processes, waiting for another's to end."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a+b") as handle:
         if os.name == "nt":

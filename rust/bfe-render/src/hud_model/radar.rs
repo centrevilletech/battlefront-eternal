@@ -189,11 +189,11 @@ impl HudModel {
                     break;
                 }
             }
-            // radarAlpha gives friendship, Easy and dwindling tickets full visibility.
+            // Team zero, friends, Easy and dwindling tickets have full visibility.
             // Otherwise a scan or shot flash supplies the immediate lower bound, while
             // previous discovery decays at 32/255 each second. Visual marker position is
             // never involved in this choice.
-            let sighted = revealed
+            let sighted = team == 0 || revealed
                 || self.team_fact(self.input[o + U::TEAM], T::RELATION) > 0.
                 || self.input[H::EASY] != 0.
                 || self.team_fact(self.input[o + U::TEAM], T::TICKETS) <= living;
@@ -205,8 +205,6 @@ impl HudModel {
             // unitColor shades dead bodies before applying the white shot flash.
             // Locals retain their own yellow relationship colour, even when allied with
             // another army. Opacity is the discovery alpha, independent of RGB flash.
-            // A hull nobody sits in is neutral. Only its colour is: its own team still
-            // decides whether it shows, so an empty enemy hull needs a sensor as before.
             self.heading(o, id);
             let team = self.input[o + U::TEAM];
             let rel = if team == 0. || self.input[o + U::VACANT] != 0. {

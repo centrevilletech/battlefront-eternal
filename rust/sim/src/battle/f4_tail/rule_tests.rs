@@ -571,6 +571,17 @@ pub(in crate::battle) fn crewed_hull(w: &mut Root, rider: Ref<Unit>) -> Ref<Vehi
     crewed_hull_with_rider(w,rider,false)
 }
 pub(in crate::battle) fn crewed_hull_with_rider(w: &mut Root, rider: Ref<Unit>, exposed: bool) -> Ref<Vehicle> {
+    let vehicle = bare_hull(w, exposed, 1);
+    let lease = w.sim.store.seat_lease.insert(SeatLease {
+        vehicle: Some(vehicle), unit: Some(rider), team: 1.0, ..Default::default()
+    });
+    w.sim.store.unit.get_mut(rider).unwrap().seat = Some(lease);
+    w.sim.store.vehicle.get_mut(vehicle).unwrap().seats[0].lease = Some(lease);
+    crate::seats::hulls::lease_views(&mut w.sim.store, vehicle);
+    vehicle
+}
+/// Team 2's hull of `seats` seats with nobody aboard, registered as the fleet registers one.
+fn bare_hull(w: &mut Root, exposed: bool, seats: usize) -> Ref<Vehicle> {
     use crate::vehicles::module::{self as fleet, f2};
     let name = w.sim.strings.intern_str("carrier");
     let class = w.sim.strings.intern_str("{}");
@@ -580,13 +591,16 @@ pub(in crate::battle) fn crewed_hull_with_rider(w: &mut Root, rider: Ref<Unit>, 
     f2::f2_init_in(w, pads.0, 0.0, 0.0);
     let vehicle = w.sim.store.vehicle.insert(Vehicle {
         name, alive: true, team: Some(2.0), health: 100.0, max_health: 100.0, target_generation: 1.0,
-        seats: vec![VehicleSeat::default()], seat_views: vec![SeatView::default()], seat_leases: vec![SeatLeaseView::default()], ..Default::default()
+        pad_team: Some(2.0), seats: vec![VehicleSeat::default(); seats], seat_views: vec![SeatView::default(); seats],
+        seat_leases: vec![SeatLeaseView::default(); seats], ..Default::default()
     });
-    let pack: &[u8] = if exposed {
-        br#"{"models":{"frame":{"parts":[],"bones":[{"name":"perch","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}]}},"collision":{"frame":{}},"classes":{"carrier":{"model":"frame","seats":[{"settings":{"PilotPosition":"perch","PilotAnimation":"sit"}}]}}}"#
+    let pack = if exposed {
+        r#"{"models":{"frame":{"parts":[],"bones":[{"name":"perch","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}]}},"collision":{"frame":{}},"classes":{"carrier":{"model":"frame","seats":[{"settings":{"PilotPosition":"perch","PilotAnimation":"sit"}}]}}}"#.to_string()
     } else {
-        br#"{"models":{"frame":{"parts":[],"bones":[]}},"collision":{"frame":{}},"classes":{"carrier":{"model":"frame","seats":[{}]}}}"#
+        format!(r#"{{"models":{{"frame":{{"parts":[],"bones":[]}}}},"collision":{{"frame":{{}}}},"classes":{{"carrier":{{"model":"frame","seats":[{}]}}}}}}"#,
+            vec!["{}"; seats].join(","))
     };
+    let pack = pack.as_bytes();
     let bytes = fleet::veh_bytes_in(w, (pack.len().next_multiple_of(4)) as u32).unwrap();
     bytes[..pack.len()].copy_from_slice(pack);
     assert_eq!(fleet::veh_pack_in(w, pack.len() as u32, 0, 0, 0), 1);
@@ -601,14 +615,9 @@ pub(in crate::battle) fn crewed_hull_with_rider(w: &mut Root, rider: Ref<Unit>, 
     w.sim.calls.result(F3HullSetup::WORDS, |r,h| F3HullSetup { hull: vehicle, member: Some(member), ..Default::default() }.put(r,h));
     crate::units::f3_hulls::f3_hull_in(w);
     w.sim.calls.result(SeatHullFacts::WORDS, |r,h| SeatHullFacts {
-        vehicle, weapons: vec![0.0], turret_nodes: vec![false], ..Default::default()
+        vehicle, weapons: vec![0.0; seats], turret_nodes: vec![false; seats], ..Default::default()
     }.put(r,h));
     f2::live_seats::f2_seats_adopt_in(w, 0);
-    let lease = w.sim.store.seat_lease.insert(SeatLease {
-        vehicle: Some(vehicle), unit: Some(rider), team: 1.0, ..Default::default()
-    });
-    w.sim.store.unit.get_mut(rider).unwrap().seat = Some(lease);
-    w.sim.store.vehicle.get_mut(vehicle).unwrap().seats[0].lease = Some(lease);
     vehicle
 }
 
@@ -753,8 +762,10 @@ fn space_battles_leave_script_death_and_damage_regions_inert() {
 
 mod destruction;
 mod host;
+mod left_vehicle;
 mod properties;
 mod spawn_protection;
+mod vehicle_side;
 
 // The host's spawn protection stops combat hits only. A player's soldier, fresh in the battle,
 // under ten seconds of protection (or none, to show the case bites).

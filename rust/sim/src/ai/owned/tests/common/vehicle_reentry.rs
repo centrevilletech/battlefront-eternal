@@ -34,15 +34,12 @@ fn hulls(&self) -> List<Obj> {if !self.nested&&!self.offer {
 fn turrets(&self)->List<Obj> {let mut out=self.pool.take();if self.offer {out.push_reserved(10);out.push_reserved(11);}out}
 fn tow_weapon(&self,control:Obj)->Option<(usize,f64)> {panic!("unexpected vehicle notification service tow_weapon")}
 fn reinforcements(&self,team:f64)->Option<f64> {assert!(self.offer);Some(100.)}
-fn human_units(&mut self) -> List<Obj> {panic!("unexpected vehicle notification service human_units")}
 fn has_planner(&self) -> bool {panic!("unexpected vehicle notification service has_planner")}
 fn has_graph(&self) -> bool {panic!("unexpected vehicle notification service has_graph")}
 fn nav(&mut self) -> Option<&mut bfe_sim::ai::nav::Nav> {panic!("unexpected vehicle notification service nav")}
 fn support_holds(&self, agent: Obj) -> Option<f64> {panic!("unexpected vehicle notification service support_holds")}
 fn hint_link(&self, hint: Obj) -> Option<Obj> {panic!("unexpected vehicle notification service hint_link")}
 fn edit_steer<R>(&mut self, control: Obj, f: impl FnOnce(&mut Option<Steer>) -> R) -> R {panic!("unexpected vehicle notification service edit_steer")}
-fn read_decay(&mut self, hull: Obj) -> Option<bfe_sim::ai::vehicles::service::Decay> {panic!("unexpected vehicle notification service read_decay")}
-fn write_decay(&mut self, hull: Obj, value: bfe_sim::ai::vehicles::service::Decay) {panic!("unexpected vehicle notification service write_decay")}
 fn write_vehicle_intent(&mut self, control: Obj, value: SeatIntent) {panic!("unexpected vehicle notification service write_vehicle_intent")}
 fn cast(&mut self, origin: &Vector3, direction: &Vector3, far: f64, ignore: Option<BodyId>) -> Option<Hit> {panic!("unexpected vehicle notification service cast")}
 fn query(&mut self,center:&Vector3,radius:f64,filter:QueryFilter)->List<Obj> {assert!(self.offer);let mut out=self.pool.take();out.push_reserved(3);out.push_reserved(2);out}

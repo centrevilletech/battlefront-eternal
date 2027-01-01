@@ -4,11 +4,11 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Hosts can let everyone vote for the next battle on the results screen. Turn on Next Map Vote when you host (thanks Valzhar, nalyDzzz).
-New: Shuffle your Instant Action playlist with one button, or press S (thanks rodrigovalle6061).
-New: Press Escape on Battlefront II Instant Action results to restart the mission (thanks DregSmoker Dixie).
-New: The rancor in Jabba's Palace and the Conversion Pack's Sarlacc on Dune Sea grab and eat soldiers (thanks DregSmoker Dixie).
-Fixed: Conversion Pack heroes keep their lightsaber combos, and staff and sword soldiers hit in close combat (thanks DregSmoker Dixie).
-Fixed: Conversion Pack fighters on ground maps have a proper chase camera, full speed and boost, and can land on open decks (thanks DregSmoker Dixie).
-Fixed: You can hear nearby soldiers' footsteps in Battlefront II (thanks DregSmoker Dixie).
-Fixed: Barriers and bushes along the edges of Battlefront II maps such as Dagobah are solid (thanks TimeFreeze, DregSmoker Dixie).
+New: Start playing as soon as a game's core files are ready, while the rest prepares in the background (thanks nalyDzzz).
+New: Kamino has heavy rain, lightning and thunder. LIGHTNING FLASHES in the video options turns the flashing off (thanks DregSmoker Dixie).
+New: In Battlefront II, soldiers step as they turn on the spot and settle onto one knee when they rest in a crouch (thanks DregSmoker Dixie).
+New: XL battles you start yourself field more soldiers, such as 34 a side on Dune Sea instead of 25 (thanks DregSmoker Dixie).
+Fixed: The Clone Marine and Captain Rex from the Remaster's space add-on no longer stand with a twisted leg (thanks Michael).
+Fixed: Engineer shotgun blasts appear the moment you fire, and online the pellets you see match the ones that count.
+Fixed: Mines and seismic charges go off when an enemy touches them, and time bombs tick (thanks DregSmoker Dixie).
+Fixed: Guns on Conversion Pack maps such as Citadel have their weapon and sight in first person (thanks Sheogorath).

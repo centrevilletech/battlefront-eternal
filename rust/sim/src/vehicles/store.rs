@@ -23,6 +23,7 @@ impl Hull {
         let mut hull = Hull {
             index,
             id,
+            keep_guns: class.swbf2 && !v.flying,
             hover_class: Some(class.hover.clone()),
             legs: if v.creature { None } else { class.legs.clone() },
             turn_speeds: class.turn_speeds,
@@ -58,6 +59,7 @@ impl Hull {
         let mut row=Vehicle::default();
         row.flying=self.flying;
         row.walking=self.walking;
+        row.neutral_empty=self.neutral_empty;
         row.creature=self.creature;
         row.wheeled=self.wheeled;
         row.repulsor=self.repulsor;
@@ -97,6 +99,7 @@ impl Hull {
         self.creature = v.creature;
         self.wheeled = v.wheeled;
         self.repulsor = v.repulsor;
+        self.neutral_empty = v.neutral_empty;
         self.speed = v.speed;
         self.reverse_speed = v.reverse_speed;
         self.strafe_speed = v.strafe_speed;
@@ -191,8 +194,9 @@ impl Hull {
         self.tow_leg = Some(v.tow_leg);
         self.tow_angle = v.tow_angle;
         self.tow_winding = v.tow_winding;
-        // Its team (a spawn's), kept with its flight's fields.
+        // Its current side, kept with its flight's fields, and its pad's.
         self.flight.team = v.team;
+        self.pad_team = v.pad_team;
         self.slot_index = v.slot_index as usize;
         self.target_id = v.target_id;
         self.target_generation = v.target_generation;
@@ -252,6 +256,7 @@ impl Hull {
         v.last_attacker = self.last_attacker;
         v.target_generation = self.target_generation;
         v.team = self.flight.team;
+        v.pad_team = self.pad_team;
         // A 2005 ground hull keeps its boost energy in the fields a craft keeps its power in.
         if self.boost.is_some() && !self.flying {
             v.power = Some(self.energy);

@@ -396,13 +396,14 @@ pub mod ocean_classic {
     pub const FOG_RANGE: usize = 63;
     pub const CELL: usize = 65;
     pub const GRID_WIDTH: usize = 66;
-    pub const FOG_COLOR: usize = 67;
-    pub const SUN_COLOR: usize = 70;
-    pub const SUN_DIRECTION: usize = 73;
-    pub const WATER_MAP: usize = 76;
-    pub const FOAM_MAP: usize = 77;
-    pub const MASK: usize = 78;
-    pub const LENGTH: usize = 79;
+    pub const FOG_LINEAR: usize = 67;
+    pub const FOG_COLOR: usize = 68;
+    pub const SUN_COLOR: usize = 71;
+    pub const SUN_DIRECTION: usize = 74;
+    pub const WATER_MAP: usize = 77;
+    pub const FOAM_MAP: usize = 78;
+    pub const MASK: usize = 79;
+    pub const LENGTH: usize = 80;
     pub const STRIDE: usize = 0;
 }
 pub mod ocean {

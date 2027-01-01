@@ -463,6 +463,13 @@ start, online join and retarget use the released planet handover.
 
 ## Data read from shell.json
 
+After Preview 508 the client checks this file before the menus open. A
+Battlefront (2004) library whose `music` or `whooshes` list is empty while the
+sound files are in `audio/shell/` gets that list again
+(`rust/bfe-desktop/src/menu_music.rs`), made from `audio/shell/sound.json`. The
+rest of the file, with any add-on's maps, stays as it is, and the lists of a
+good file are never changed.
+
 `rust/bfe-shell` reads the schema of [shell-assets.md](shell-assets.md)
 and tolerates its variants:
 

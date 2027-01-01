@@ -23,6 +23,9 @@ import time
 import urllib.parse
 import urllib.request
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from stage import python_exclusions
+
 ROOT = Path(__file__).resolve().parents[2]
 CACHE = ROOT / "toolchain" / ".downloads"
 
@@ -262,15 +265,19 @@ def unpack(archive: Path, into: Path) -> None:
 def prune_python(py_dir: Path) -> None:
     drop = {"tests", "__pycache__", "idlelib", "tkinter", "turtledemo", "ensurepip"}
     stdlib_test = re.compile(r"[/\\]lib[/\\]python3\.\d+[/\\]test$|[/\\]Lib[/\\]test$")
-    for dirpath, dirnames, _ in os.walk(py_dir, topdown=True):
-        keep = []
+    for dirpath, dirnames, filenames in os.walk(py_dir, topdown=True):
+        directory = Path(dirpath)
+        excluded = python_exclusions(directory.relative_to(py_dir), dirnames + filenames)
         for dname in dirnames:
-            child = Path(dirpath) / dname
-            if dname in drop or stdlib_test.search(str(child)):
-                shutil.rmtree(child, ignore_errors=True)
+            if dname in drop or stdlib_test.search(str(directory / dname)):
+                excluded.add(dname)
+        for name in excluded.intersection(dirnames + filenames):
+            child = directory / name
+            if child.is_symlink() or child.is_file():
+                child.unlink()
             else:
-                keep.append(dname)
-        dirnames[:] = keep
+                shutil.rmtree(child)
+        dirnames[:] = [name for name in dirnames if name not in excluded]
 
 
 def fetch_python(target: dict, out: Path) -> None:

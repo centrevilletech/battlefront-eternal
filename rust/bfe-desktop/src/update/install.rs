@@ -88,7 +88,14 @@ fn local_files(
 ) -> BTreeMap<String, PathBuf> {
     let mut by_hash = BTreeMap::new();
     let wanted: BTreeSet<&str> = manifest_files.iter().map(|f| f.sha256.as_str()).collect();
+    let mut seen = BTreeSet::new();
     for dir in sources {
+        if by_hash.len() == wanted.len() {
+            break;
+        }
+        if !seen.insert(normalize_lexical(dir)) {
+            continue;
+        }
         let indexed = index_tree(dir);
         if !indexed.is_empty() {
             for (sha256, full) in indexed {
@@ -120,6 +127,14 @@ fn local_files(
     by_hash
 }
 
+// On macOS defer the drive-wide cache flush until the complete tree is ready to publish.
+fn sync_staged(file: &File) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    return super::bundle::sync_handle(file, false);
+    #[cfg(not(target_os = "macos"))]
+    file.sync_all()
+}
+
 fn sync_file(path: &Path) -> std::io::Result<()> {
     // Windows FlushFileBuffers (sync_all) requires write access; File::open is read-only there.
     #[cfg(windows)]
@@ -137,8 +152,30 @@ fn sync_file(path: &Path) -> std::io::Result<()> {
     }
     #[cfg(not(windows))]
     {
-        File::open(path)?.sync_all()
+        sync_staged(&File::open(path)?)
     }
+}
+
+/// Whether `source` is a file of the update root, which holds the staging folder as well.
+fn inside_root(source: &Path, norm_root: &Path) -> bool {
+    let source = normalize_lexical(source);
+    source != norm_root && source.starts_with(norm_root)
+}
+
+/// Whether a file of the update root is placed in the staging folder without taking space:
+/// Linux links it, unless the file system has no hard links (exFAT, some network drives), which
+/// is tried here with the lock file. macOS copies it as a clone that shares its blocks, on the
+/// APFS volume every start disk is. Windows writes a full copy.
+fn reuse_is_free(lock_path: &Path, parts_dir: &Path) -> bool {
+    if !cfg!(target_os = "linux") {
+        return cfg!(target_os = "macos");
+    }
+    // Named like the other temporary files here, so a killed attempt's is removed by the next.
+    let probe = parts_dir.join("out-link.tmp");
+    let _ = fs::remove_file(&probe);
+    let linked = fs::hard_link(lock_path, &probe).is_ok();
+    let _ = fs::remove_file(&probe);
+    linked
 }
 
 /// Places a file at `dest` from an existing local installation file `source`.
@@ -153,15 +190,11 @@ pub fn place_from_local(
     }
     let _ = fs::remove_file(dest);
 
-    if cfg!(target_os = "linux") {
-        let norm_root = normalize_lexical(root);
-        let norm_source = normalize_lexical(source);
-        if norm_source != norm_root
-            && norm_source.starts_with(&norm_root)
-            && fs::hard_link(source, dest).is_ok()
-        {
-            return Ok(());
-        }
+    if cfg!(target_os = "linux")
+        && inside_root(source, &normalize_lexical(root))
+        && fs::hard_link(source, dest).is_ok()
+    {
+        return Ok(());
     }
 
     fs::copy(source, dest).map_err(|e| e.to_string())?;
@@ -270,9 +303,7 @@ fn install_blob_in_dir(
             .map_err(|e| format!("Failed to flush blob {}: {e}", dest.display()))?;
         // On the disk before its name appears: a power cut never leaves a named file whose
         // bytes were not written.
-        hashing_writer
-            .file
-            .sync_all()
+        sync_staged(&hashing_writer.file)
             .map_err(|e| format!("Failed to write blob {} to the disk: {e}", dest.display()))?;
         drop(hashing_writer.file);
 
@@ -447,7 +478,7 @@ fn sync_dir(dir: &Path) {
     #[cfg(unix)]
     {
         if let Ok(folder) = File::open(dir) {
-            let _ = folder.sync_all();
+            let _ = sync_staged(&folder);
         }
     }
     #[cfg(not(unix))]
@@ -681,13 +712,13 @@ fn fetch_part(
             let mut buffer = vec![0u8; 64 * 1024];
             loop {
                 if cancel.load(Ordering::SeqCst) {
-                    let _ = file.sync_all();
+                    let _ = sync_staged(&file);
                     return Err(CANCELLED.to_string());
                 }
                 let n = match body.read(&mut buffer) {
                     Ok(n) => n,
                     Err(error) => {
-                        let _ = file.sync_all();
+                        let _ = sync_staged(&file);
                         return Err(format!("download interrupted: {error}"));
                     }
                 };
@@ -706,7 +737,7 @@ fn fetch_part(
                 *counted = counted.saturating_add(n32);
                 meter.done.fetch_add(n32, Ordering::SeqCst);
             }
-            file.sync_all().map_err(|e| e.to_string())?;
+            sync_staged(&file).map_err(|e| e.to_string())?;
             match want {
                 Some(want) if have != want => Err(format!("the download ended early ({have} of {want} bytes)")),
                 _ => Ok(true),
@@ -931,7 +962,10 @@ where
     // fetched once; the second file is made from the first afterwards.
     let mut first_fetch: BTreeMap<String, (PathBuf, Option<u32>)> = BTreeMap::new();
     let mut twins: Vec<(usize, PathBuf, PathBuf, bool)> = Vec::new();
-    let (mut to_write, mut fetch_total, mut fetch_have) = (0u32, 0u32, 0u32);
+    let free_reuse = reuse_is_free(&lock_path, &parts_dir);
+    // Counted in the manifest's own size type; only the progress meter is 32-bit.
+    let mut needed = SPACE_MARGIN.into();
+    let (mut fetch_total, mut fetch_have) = (0u32, 0u32);
     for (index, entry) in files.iter().enumerate() {
         let Some(rel) = safe_relative_path(&entry.path) else {
             discard();
@@ -952,26 +986,30 @@ where
         let mut step = Step { index, dest, kept, source, part, counted: 0 };
         match &step.source {
             Some(source) => {
-                if !kept && !normalize_lexical(source).starts_with(&norm_root) {
-                    to_write = to_write.saturating_add(bytes32(entry.size));
+                if !kept && !(free_reuse && inside_root(source, &norm_root)) {
+                    needed = entry.size.saturating_add(needed);
                 }
                 locals.push(step);
             }
             None if first_fetch.contains_key(&entry.sha256) => {
                 let (from, mode) = &first_fetch[&entry.sha256];
-                twins.push((index, step.dest, from.clone(), *mode == entry.mode));
+                let same_mode = *mode == entry.mode;
+                if !kept && !(same_mode && free_reuse) {
+                    needed = needed.saturating_add(entry.size);
+                }
+                twins.push((index, step.dest, from.clone(), same_mode));
             }
             None => {
                 first_fetch.insert(entry.sha256.clone(), (step.dest.clone(), entry.mode));
-                let compressed = bytes32(entry.compressed_size.unwrap_or(entry.size));
-                fetch_total = fetch_total.saturating_add(compressed);
+                let compressed = entry.compressed_size.unwrap_or(entry.size);
+                fetch_total = fetch_total.saturating_add(bytes32(compressed));
                 if kept {
-                    fetch_have = fetch_have.saturating_add(compressed);
+                    fetch_have = fetch_have.saturating_add(bytes32(compressed));
                 } else {
-                    let part_len = fs::metadata(&step.part).map(|meta| bytes32(meta.len())).unwrap_or(0).min(compressed);
-                    step.counted = part_len;
-                    fetch_have = fetch_have.saturating_add(part_len);
-                    to_write = to_write.saturating_add(bytes32(entry.size)).saturating_add(compressed - part_len);
+                    let part_len = fs::metadata(&step.part).map(|meta| meta.len()).unwrap_or(0).min(compressed);
+                    step.counted = bytes32(part_len);
+                    fetch_have = fetch_have.saturating_add(step.counted);
+                    needed = needed.saturating_add(entry.size).saturating_add(compressed - part_len);
                 }
                 fetches.push(step);
             }
@@ -985,14 +1023,12 @@ where
 
     // A full disk is said in one line before anything is written.
     if let Ok(free) = fs4::available_space(&staging_root) {
-        let needed = to_write.saturating_add(SPACE_MARGIN);
-        if free < needed.into() {
-            let mb = |bytes: u32| bytes.div_ceil(1024 * 1024);
+        if free < needed {
             return Err(format!(
                 "{NO_SPACE}: the update needs {} MB free in {}, and there are {} MB",
-                mb(needed),
+                needed.div_ceil(1024 * 1024),
                 opts.root.display(),
-                mb(bytes32(free))
+                free.div_ceil(1024 * 1024)
             ));
         }
     }
@@ -1182,11 +1218,17 @@ where
     };
     let mut record_bytes = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
     record_bytes.push(b'\n');
-    File::create(stage_dir.join(INSTALL_RECORD))
-        .and_then(|mut file| file.write_all(&record_bytes).and_then(|()| file.sync_all()))
-        .map_err(|e| e.to_string())?;
+    let mut record_file = File::create(stage_dir.join(INSTALL_RECORD)).map_err(|e| e.to_string())?;
+    record_file.write_all(&record_bytes).map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "macos"))]
+    record_file.sync_all().map_err(|e| e.to_string())?;
     // Every name in the staging folder is on the disk before the folder gets its final name.
     sync_dirs_below(&stage_dir);
+    // One F_FULLFSYNC on a regular file after all staged data and directory fsyncs.
+    // Fall back to fsync only on volumes that reject the stronger request as unsupported.
+    #[cfg(target_os = "macos")]
+    super::bundle::sync_handle(&record_file, true).map_err(|e| e.to_string())?;
+    drop(record_file);
 
     let versions = versions_dir(&opts.root);
     fs::create_dir_all(&versions).map_err(|e| e.to_string())?;
@@ -1345,6 +1387,69 @@ mod tests {
             }
         });
         (address, sent)
+    }
+
+    #[test]
+    fn disk_check_counts_copies_twins_and_remaining_compressed_bytes_above_four_gib() {
+        let work = tempfile::tempdir().unwrap();
+        let root = work.path().join("root");
+        let local = root.join("versions/old");
+        fs::create_dir_all(&local).unwrap();
+        let mib = 1024 * 1024;
+        let reused = vec![1; 2 * mib];
+        fs::write(local.join("local"), &reused).unwrap();
+        let mut manifest = publish(&work.path().join("http"), &[
+            ("bfe-client", b"blob"), ("copy-client", b"blob"), ("different-mode", b"blob"),
+            ("local", &reused), ("kept-client", b"blob"),
+        ]);
+        // Force the space check to fail without allocating a huge file. The three new
+        // destinations share one compressed blob. Only one twin can share the inode.
+        for file in &mut manifest.files[..3] {
+            file.size = 1 << 50;
+            file.compressed_size = Some(1 << 33);
+        }
+        let staging = root.join("staging");
+        let stage = staging.join(&manifest.version);
+        let parts = staging.join(format!("{}.parts", manifest.version));
+        fs::create_dir_all(&stage).unwrap();
+        fs::create_dir_all(&parts).unwrap();
+        fs::write(stage.join("kept-client"), b"blob").unwrap();
+        fs::write(parts.join(format!("{}.zst", manifest.files[0].sha256)), vec![0; mib]).unwrap();
+        let mut opts = options(&root, String::new(), manifest, &Arc::default());
+        opts.local_trees = vec![local];
+        let error = install_release::<fn(InstallProgress)>(&opts, None).unwrap_err();
+        // Linux links and macOS clones what the update root holds already; Windows copies it.
+        let (copies, local_mb) = if cfg!(windows) { (3, 2) } else { (2, 0) };
+        let needed_mb = copies * (1usize << 30) + local_mb + 8192 - 1 + 64;
+        assert!(error.starts_with(&format!("{NO_SPACE}: the update needs {needed_mb} MB free in ")), "{error}");
+    }
+
+    #[test]
+    fn range_requests_reuse_one_connection_across_blobs() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            drop(listener);
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = std::io::BufReader::new(stream);
+            for name in ["first", "second"] {
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                assert!(request.starts_with(&format!("GET /{name} ")));
+                while !request.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut request).unwrap(), 0);
+                }
+                reader.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").unwrap();
+            }
+        });
+        for (name, stall) in [("first", 1500), ("second", 2000)] {
+            let mut reply = open_range(&format!("{base}/{name}"), 0, stall).unwrap();
+            let mut body = String::new();
+            reply.body.read_to_string(&mut body).unwrap();
+            assert_eq!(body, "ok");
+        }
+        server.join().unwrap();
     }
 
     #[test]

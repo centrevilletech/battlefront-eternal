@@ -10,6 +10,37 @@ by class. Manual roll and roll lock are available only in Battlefront II.
 Imported meshes, seats, hardpoints, weapons and collision geometry remain
 assets.
 
+## Changing ground vehicle seats
+
+In Battlefront II an armed ground seat keeps its own aim when its occupant
+leaves. An empty gun rides with the hull as it turns, pitches and banks.
+The next occupant takes that direction. A hull steers to its driver's
+heading, so a new driver keeps the gun's elevation and starts along the
+hull. Steering and pending mouse input still end with the old driver. Each
+viewer poses an empty gun directly from the seat angles, within each
+barrel's limits. On the hull a player drives, those angles turn with the
+hull as it is drawn. Target convergence and turn lag apply while the gun
+is manned.
+
+## Hover fins
+
+A Battlefront II hover with a `FinAnimation` of nine poses uses the clip in
+its side's animation bank. A clip can hold its last pose twice. Its forward and reverse motion selects a row
+either side of neutral. Strafing and turning blend the poses across the
+row. The client estimates both inputs from motion so passengers and
+observers can see the same response. The fin clip leaves gun and barrel
+nodes to the seat controls.
+
+## Moving tracks
+
+Battlefront II vehicle rigs keep the material names used by `WheelTexture`.
+Two tracks can use the same image and move independently. No other material
+name is written, so only a side whose vehicles have wheel sections
+changes. Each wheel section scales signed travel along the hull and its
+change in heading into texture offsets. Each drawn vehicle keeps its own offsets when stopped. An army
+prepared before the names were kept draws its tracks still. The next step
+of the preparation's generation repeats just those armies.
+
 ## Flight model
 
 Aircraft integrate at 60 Hz and render interpolated position and quaternion;
@@ -422,6 +453,62 @@ remount a respawned player while a valid seat for a new life in the same
 packet remains valid. Releasing a seat also clears queued player actions. E in
 flight bails out (below).
 
+## Whose a vehicle is
+
+A vehicle has one side, `Vehicle.team`, and everything asks that: damage and
+friendly fire, blasts, repair, the hit marker, weapon medals, bots' and turrets'
+targets, missile locks, mission scripts, the records sent to clients and the
+driver's own prediction. `rust/sim` (`seats::hulls::lease_views`) sets it when the crew
+changes:
+
+- With anyone aboard, in any seat, it is the side of the first occupied seat.
+- When the last of them is out, or before anyone boards, it is nobody's (0).
+  A mobile command post (a class whose base is one of the `command` vehicles)
+  keeps the side it had.
+- A script may give an empty vehicle a side. It holds until the crew changes.
+
+Both games have this rule.
+
+`Vehicle.pad_team` is the side the pad sent it for. It changes in its life only when a
+2005 post is captured whose pad makes the same vehicle for the new side (below).
+Two rules ask that instead: a bot takes an empty vehicle only from a pad of its own
+side, and the mission's destruction credit goes by it. A pad whose post is captured
+sends its next vehicle for the new side.
+
+## When an empty vehicle breaks down
+
+After Preview 508 both games follow the originals' one rule (`rust/sim`,
+`vehicles::abandoned`; the pads' part is `vehicles/module/f2/abandoned.rs`, the space
+craft's `space/abandoned.rs`). Classic and Enhanced are the same. A pad's vehicle
+that nobody sits in stands in one of three ways:
+
+- **Kept**, its count of seconds at 0: inside the map's boundary, while it is
+  somebody's (a mobile command post keeps its side) or its pad has no post.
+- **At home**, its count resting: in its post's `ControlRegion` (not the capture
+  region), while the pad makes the same class for whoever holds the post now. A 2005
+  vehicle then counts as the new side's (`pad_team`); a 2004 one stays its first side's.
+- **Left** otherwise. In the post's `ControlRegion` when the post makes another
+  vehicle, or none because it is nobody's, it breaks down after 10 counted seconds.
+  Anywhere else, with a destroyed post or outside the map, after 20.
+
+The count goes up once a second, but not while a person on foot who could board stands
+near: his sphere within 10 m of the vehicle's. Bots, droidekas and people in seats do not
+hold it. Past the limit the vehicle loses `MaxHealth` / `DecayTime` (the pad's, 10 where it
+names none) once a second, credited to nobody. A person near it stops that too, and somebody boarding
+starts the count afresh. In 2004 the count is the pad's and outlasts the vehicle; in 2005
+each vehicle has its own.
+
+A pad's `ExpireTimeEnemy` and `ExpireTimeField` do nothing, as in the original.
+
+The pad's next vehicle comes its `SpawnTime` after the last one was lost. When the post
+changes hands, is lost to nobody or is destroyed in that time, the time starts afresh.
+
+A 2005 mission's script can change who holds a post or destroy it on the first ticks.
+Ground pads wait for that setup. They take back an empty vehicle placed for the wrong
+side and can then make the new side's vehicle. A hangar pad has a single side and
+class. If its post is lost, replacement craft wait until that side holds the post
+again, then take the full spawn time.
+
 ## Boarding, leaving and seat controls
 
 `rust/sim` (`seats::boarding`) holds the rules for everyone who sits in a vehicle: the
@@ -435,9 +522,10 @@ through `Vehicles.board` and his seat lease) and the bots (the Classic AI's
   his feet.
 - Who may board (`boardingSeat`, as the original's eligibility test has it,
   docs/ai-vehicles.md): a hull anyone holds, in any seat, takes only that
-  crew's friends (team relation above 0). An empty hull of either team takes a
-  person. A bot boards only its own team's hulls, and only a free seat. A
-  person takes his last seat when it is free, else the earliest seat that is free
+  crew's friends (team relation above 0). An empty hull takes any person, from
+  either side's pad, unless it is somebody's: an empty mobile command post takes
+  only its own side's. A bot boards only an empty hull of its own side's pad or
+  one its own side holds, and only a free seat. A person takes his last seat when it is free, else the earliest seat that is free
   or a bot holds; the bot moves on to the next free seat or gets out. Nobody
   takes a seat another person holds.
 - Seat keys (`switchSeat`): on to the next seat that way that no other person
@@ -1379,7 +1467,8 @@ constructs its hulls as a 2004 battle does, after the 2005 props' bodies.
   the same rules the 2004 import follows (the earliest value of a setting wins, a seat's camera and aim keys are
   replaced by later ones). A hover's springs come from its `AddSpringBody` keys. A walker's leg pairs, the
   bottom of each foot, its dying (the death clip's length and the effects played over it) and its final blast
-  come from its keys and its model's primitives; its clips come from its side's animation bank.
+  come from its keys and its model's primitives. Each side's animation bank supplies its walkers' clips
+  and the `takeoff` clip that moves a terrain flyer's landing gear and S-foils.
 - A `CHUNKSECTION` only says which piece of debris the `Chunk*` keys after it describe. A hover's or walker's
   other keys count wherever they stand: a class may name its speed, camera, legs and weapons after its debris.
 - A map with no terrain (the mesh worlds such as Mygeeto and Utapau) still fields its hulls here. The flyers and
@@ -1420,11 +1509,7 @@ What differs from a 2004 battle, put behind the family:
   turn has come waits while any soldier on foot stands where its hull would appear.
 - A soldier who is told to board walks straight to the seat's reach, on his own side of the hull: a pad often lies
   off the planning graph, and a planned route to a point inside the hull's body does not exist.
-- A pad's `ExpireTimeEnemy` and `ExpireTimeField` are the times an empty hull may stand away from its pad before it
-  decays: past the enemy time while it stands on the ground of a command post an enemy holds, past the field time
-  anywhere else. It then loses its health over the pad's `DecayTime` and the pad starts its respawn time when it is gone.
-  A hull held by anyone, or within 8 m of its pad, never expires. This is read from the keys' names and the space
-  battlefield's rule for its craft, which is the same.
+- An empty hull breaks down by the rule of both games ("When an empty vehicle breaks down").
 
 ## 2005 space battlefields
 

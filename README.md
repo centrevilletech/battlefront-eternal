@@ -435,9 +435,11 @@ On first launch the app looks for each game in Steam, GOG Galaxy, Heroic,
 EA/Origin and Amazon installs, says what it found, asks before preparing
 anything, and then prepares the maps, armies, interface and sound into your
 user folder. This happens once per game. Battlefront (2004) takes about 9
-minutes on a 2011 quad-core PC (playable after about 5), longer with the
-optional Enhanced sound. For each game the preparing screen shows the time
-left, estimated for your computer. If it cannot find a game, choose the folder
+minutes on a 2011 quad-core PC, longer with the optional Enhanced sound. The
+game opens after about 5 of them and finishes the rest while you are in the
+menus. A computer with two cores or little memory finishes everything first,
+and offers PLAY NOW on the way. The preparing screen shows the time left,
+estimated for your computer. If it cannot find a game, choose the folder
 that holds `GameData`, or import data prepared on another computer.
 
 The app updates itself when it starts, without a reinstall or a password,

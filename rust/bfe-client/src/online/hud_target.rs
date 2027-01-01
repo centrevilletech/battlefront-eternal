@@ -15,7 +15,7 @@ use bfe_sim::units::shapes::{
     arr, bound_shapes, segment_shape, soldier_shapes, v3, Bounds, Half, HitPosture, HitShape, ShapePart, ShapeType, DROIDEKA_BALL, DROIDEKA_ORD_AT,
     DROIDEKA_ORD_HALF, DROIDEKA_ORD_RADIUS,
 };
-use three::{Matrix4, Quaternion, Vector3};
+use three::{Matrix4, Vector3};
 
 // ENTITY_SOLDIER_STATES: jump, fall,
 // thrown and jet are in the air, the two dives follow, then the two deaths.
@@ -322,6 +322,7 @@ struct SightLine<'a> {
     hulls: &'a [u32],
     collision: &'a mut CollisionOwner,
     world: u32,
+    ignore: i32,
     ray: ([f64; 3], [f64; 3]),
     craft: &'a [Ship<'a>],
 }
@@ -381,6 +382,7 @@ impl Targets {
     /// `weapons`: channel 0's weapon and, in a vehicle seat, channel 1's;
     /// `craft`: the craft of a Space battle that may stand between;
     /// `struck`: the destructible building the line meets first.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn find(
         &mut self,
@@ -395,8 +397,26 @@ impl Targets {
         craft: &[Ship<'_>],
         struck: Option<Struck>,
     ) -> Found {
+        self.find_ignoring(receiver, teams, bodies, collision, world, -1, ray, viewer, weapons, craft, struck)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn find_ignoring(
+        &mut self,
+        receiver: &Receiver,
+        teams: &Teams,
+        bodies: &Bodies,
+        collision: &mut CollisionOwner,
+        world: u32,
+        ignore: i32,
+        ray: ([f64; 3], [f64; 3]),
+        viewer: (u32, u32),
+        weapons: [Option<Aimed>; 2],
+        craft: &[Ship<'_>],
+        struck: Option<Struck>,
+    ) -> Found {
         self.rows(receiver, teams, bodies, viewer, struck);
-        let mut line = SightLine { receiver, hulls: bodies.kernels(), collision, world, ray, craft };
+        let mut line = SightLine { receiver, hulls: bodies.kernels(), collision, world, ignore, ray, craft };
         let mut found = Found { relations: [NOTHING; 2], hover: None };
         for (channel, aimed) in weapons.iter().enumerate() {
             let Some(aimed) = aimed else { continue };
@@ -438,7 +458,8 @@ impl Targets {
                 continue;
             }
             let key = (fact[r::ID] as u32, fact[r::GENERATION] as u32);
-            let relation = teams.relation(receiver.own.team, fact[r::TEAM] as usize);
+            let (team, source) = receiver.apparent(fact);
+            let relation = teams.relation(receiver.own.team, usize::from(team));
             if kind == k::SOLDIER && relation < 0. && receiver.swbf2_stealthed(key) {
                 continue;
             }
@@ -461,8 +482,8 @@ impl Targets {
             };
             let mut sight = Sight {
                 kind,
-                source: fact[r::CLASS_ID] as usize,
-                team: fact[r::TEAM] as u8,
+                source,
+                team,
                 health: fact[r::HEALTH],
                 shield: (kind == k::DROIDEKA && fact[r::SHIELD_ON] != 0. && fact[r::SHIELD] > 0.)
                     .then_some(fact[r::SHIELD]),
@@ -486,11 +507,10 @@ impl Targets {
                     // aimed at by its middle. A hull this client has no body
                     // for is no target.
                     let Some((body, b)) = bodies.hull(key) else { continue };
-                    let q = r::QUATERNION;
                     let mut matrix = Matrix4::default();
                     matrix.compose(
                         &Vector3::new(position[0], position[1], position[2]),
-                        &Quaternion::new(fact[q], fact[q + 1], fact[q + 2], fact[q + 3]),
+                        &super::collision::hull_rotation(fact, bodies.leans(key)),
                         &Vector3::new(1., 1., 1.),
                     );
                     let mut center = Vector3::new((b[0] + b[3]) / 2., (b[1] + b[4]) / 2., (b[2] + b[5]) / 2.);
@@ -594,13 +614,41 @@ impl Targets {
                 clear_swbf1(line.hulls, line.collision, line.world, start, to, inset)
             } else {
                 // Craft have no body in this world: the hull a round would meet hides a target too.
-                clear(line.collision, line.world, start, to, sight)
+                clear(line.collision, line.world, line.ignore, start, to, sight)
                     && first_craft(&line.collision.state, start, to, line.craft).is_none()
             }
         };
         let center = reaches(from, row.point);
-        if center || !sight.infantry() {
-            return center;
+        if center {
+            return true;
+        }
+        if !sight.infantry() {
+            // A low ridge or dune can hide a hull's geometric box centre while the
+            // aim line meets an exposed upper part of the same hull.
+            if first_game || sight.body.is_none() {
+                return false;
+            }
+            let mut dir = v3(direction);
+            if dir.length_sq() == 0. {
+                return false;
+            }
+            dir.normalize();
+            let origin = v3(from);
+            let mut to_center = v3(row.point);
+            to_center.sub(&origin);
+            let far = to_center.length() + row.radius;
+            let ray = Ray { ox: from[0], oy: from[1], oz: from[2], dx: dir.x, dy: dir.y, dz: dir.z };
+            let Some((body, hit)) = line.collision.ray_hit_masked(
+                line.world,
+                ray,
+                far,
+                line.ignore,
+                bfe_content::collision::mask::ORDNANCE,
+            ) else {
+                return false;
+            };
+            return sight.body == Some(body)
+                && first_craft(&line.collision.state, from, [hit.px, hit.py, hit.pz], line.craft).is_none();
         }
         // Low cover can hide the centre while the reticle is on an exposed head.
         let Some(fact) = line.receiver.record(sight.kind, sight.key.0.into(), sight.key.1.into()) else { return false };
@@ -648,14 +696,14 @@ fn clear_swbf1(hulls: &[u32], collision: &mut CollisionOwner, world: u32, from: 
 // first thing met is the target itself. A hull is known by its body. A
 // turret's building is part of the placed world here, so a ray that ends
 // within the turret's own sphere counts as ending on it.
-fn clear(collision: &mut CollisionOwner, world: u32, from: [f64; 3], to: [f64; 3], sight: &Sight) -> bool {
+fn clear(collision: &mut CollisionOwner, world: u32, ignore: i32, from: [f64; 3], to: [f64; 3], sight: &Sight) -> bool {
     let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
     let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
     if length < 1e-6 {
         return true;
     }
     let ray = Ray { ox: from[0], oy: from[1], oz: from[2], dx: d[0] / length, dy: d[1] / length, dz: d[2] / length };
-    match collision.ray_hit_masked(world, ray, length, -1, bfe_content::collision::mask::ORDNANCE) {
+    match collision.ray_hit_masked(world, ray, length, ignore, bfe_content::collision::mask::ORDNANCE) {
         None => true,
         // Negative codes (including STATIC = -1) can never be the target's hull.
         Some((body, hit)) => sight.body == Some(body) || (sight.reach > 0. && hit.distance >= length - sight.reach),
@@ -689,7 +737,11 @@ mod tests {
         let mut targets = Targets::new(vec![], vec![]);
         let def = bfe_content::json::parse(r#"{"ReticleRange":60}"#).unwrap();
         let aimed = Aimed { reticle: Reticle::new_for_family(family, &def), lock };
-        for (team, relation) in [(2., 2.), (1., 1.)] {
+        for (team, relation, disguised) in [(2., 2., false), (1., 1., false), (2., 1., true)] {
+            if disguised {
+                if family != bfe_family::GameFamily::Swbf2 { continue; }
+                receiver.set_test_disguise(3, 1, 0);
+            }
             let mut row = [0.; r::STRIDE];
             (row[r::KIND], row[r::ID], row[r::GENERATION], row[r::TEAM]) = (k::SOLDIER as f64, 3., 1., team);
             row[r::POSITION] = 1.5;
@@ -1408,9 +1460,9 @@ mod tests {
         bodies.frame(&receiver, &mut collision, world);
         let hulls = bodies.kernels();
         let from = [0., 0., 10.];
-        assert!(!clear(&mut collision, world, from, [0., 0., 2.], &Sight::default()), "the hull is in the way");
+        assert!(!clear(&mut collision, world, -1, from, [0., 0., 2.], &Sight::default()), "the hull is in the way");
         let hull = Sight { body: i32::try_from(bodies.hull((5, 9)).unwrap().0).ok(), ..Default::default() };
-        assert!(clear(&mut collision, world, from, [0., 0., 2.], &hull), "the hull itself is visible");
+        assert!(clear(&mut collision, world, -1, from, [0., 0., 2.], &hull), "the hull itself is visible");
         assert!(clear_swbf1(hulls, &mut collision, world, from, [0., 0., 2.], 0.5));
         assert!(!clear_swbf1(hulls, &mut collision, world, from, [0., 0., -3.], 0.5), "the wall is in the way");
         assert!(clear_swbf1(hulls, &mut collision, world, from, [0., 0., -3.], 3.5), "its ball reaches this side");

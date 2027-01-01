@@ -1098,7 +1098,7 @@ impl World for JsWorld<'_, '_> {
         if crate::units::f3::active_in(&self.w.units) { return crate::units::f3_items::watch_in(self.w, index,team); }
         let relation = self.relation(index, team);
         let t = self.target(index);
-        Watched { relation, center: t.center, radius: t.radius, velocity: t.velocity }
+        Watched { relation, immune: false, center: t.center, radius: t.radius, velocity: t.velocity }
     }
 
     fn standing(&mut self, index: usize) -> Vec3 {
@@ -1165,8 +1165,9 @@ impl World for JsWorld<'_, '_> {
         packet.damage * packet.scales[crate::combat::impacts::HealthScale::Building as usize]
     }
 
-    fn watched_hull(&mut self, index: usize) -> bool {
-        crate::units::f3::active_in(&self.w.units) && crate::units::f3::items_in(&mut self.w.units).targets[index].hull.is_some()
+    fn watched_hull(&mut self, index: usize) -> Option<Ref<Vehicle>> {
+        if !crate::units::f3::active_in(&self.w.units) { return None; }
+        crate::units::f3::items_in(&mut self.w.units).targets[index].hull
     }
     fn item_publishable(&mut self, def: DefId) -> bool {
         if self.w.item_publishable(def.0) {

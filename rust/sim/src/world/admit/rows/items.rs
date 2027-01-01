@@ -12,7 +12,7 @@ use bfe_content::value::{Object, Value};
 use std::rc::Rc;
 
 pub const ITEM_FIELDS: &[&str] = &["base", "Gravity", "Rebound", "Friction", "LifeSpan", "MaxHealth", "HealthType", "ExplosionDeath", "ExplosionTrigger", "ExplosionExpire", "TriggerRadius", "SuppressRadius",
-    "SoldierEnergy", "BuffOffenseTimer", "BuffOffenseMult", "BuffDefenseTimer", "BuffDefenseMult"];
+    "SoldierEnergy", "BuffOffenseTimer", "BuffOffenseMult", "BuffDefenseTimer", "BuffDefenseMult", "TriggerContact"];
 
 #[derive(Default)]
 pub struct ItemRows {

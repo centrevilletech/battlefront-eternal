@@ -714,6 +714,11 @@ impl Sound {
         self.ui_event(event_kind::INTERFACE, name, 0., 0.);
     }
 
+    /// The map's thunder: heard everywhere alike, at the player's ambience volume.
+    pub fn thunder(&mut self, name: &str) {
+        self.ui_event(event_kind::INTERFACE, name, 1., 0.);
+    }
+
     // The 2005 game answers every new target, picked or switched to, on foot and
     // in a craft, with one interface sound. Losing one is silent.
     fn target_sound(&mut self, receiver: &Receiver) {
@@ -838,8 +843,9 @@ impl Sound {
         &mut self,
         hero_class_hash: u32,
         kind: audio_control::swbf2::director::HeroVoKind,
+        position: Option<Point>,
     ) {
-        self.runtime.phase.notify_hero_event(hero_class_hash, kind);
+        self.runtime.phase.notify_hero_event(hero_class_hash, kind, position);
     }
     pub fn swbf2_play_vo_tag(
         &mut self,
@@ -2143,7 +2149,8 @@ impl Sound {
         {
             self.sync_hero_audio_wire(receiver, prediction);
         }
-        self.sync_swbf2_hero_presence(receiver);
+        let own_pos = [own_row[emitter::X], own_row[emitter::Y], own_row[emitter::Z]];
+        self.sync_swbf2_hero_presence(receiver, own_pos);
         let runtime = &mut self.runtime;
         // SceneSounds.updateStations: every supply station is an emitter the
         // shared scene keeps humming with its class AmbientSound while it
@@ -2523,12 +2530,12 @@ impl Sound {
             self.announced_hero_defeats.remove(0);
         }
         self.announced_hero_defeats.push(life);
-        swbf2.director.push_hero_vo(class, HeroVoKind::Killer);
+        swbf2.director.push_hero_vo(class, HeroVoKind::Killer, Some(hit.position));
     }
 
     /// Tracks 2005 hero spawns, defeats, and local-player hero music across
     /// both local Instant Action and online replicated receivers.
-    fn sync_swbf2_hero_presence(&mut self, receiver: &Receiver) {
+    fn sync_swbf2_hero_presence(&mut self, receiver: &Receiver, own_position: Point) {
         if self.runtime.phase.family() != bfe_family::GameFamily::Swbf2 {
             return;
         }
@@ -2549,7 +2556,7 @@ impl Sound {
                 .filter(|&class| class < swbf2.classes.len());
         }
         let cap = self.hero_lives.len();
-        let mut observe = |slot: usize, life: (f64, f64), raw_class: usize, alive: bool| {
+        let mut observe = |slot: usize, life: (f64, f64), raw_class: usize, alive: bool, pos: Point| {
             let class_id = self
                 .actors
                 .get(raw_class.wrapping_sub(1))
@@ -2570,7 +2577,7 @@ impl Sound {
                         self.announced_hero_spawns.remove(0);
                     }
                     self.announced_hero_spawns.push(life);
-                    swbf2.director.push_hero_vo(class_id, HeroVoKind::Spawned);
+                    swbf2.director.push_hero_vo(class_id, HeroVoKind::Spawned, Some(pos));
                 }
                 self.hero_lives[slot] = Some((life.0, life.1, true));
             } else {
@@ -2581,7 +2588,7 @@ impl Sound {
                         self.announced_hero_defeats.remove(0);
                     }
                     self.announced_hero_defeats.push(life);
-                    swbf2.director.push_hero_vo(class_id, HeroVoKind::Defeated);
+                    swbf2.director.push_hero_vo(class_id, HeroVoKind::Defeated, Some(pos));
                 }
                 self.hero_lives[slot] = Some((life.0, life.1, false));
             }
@@ -2596,16 +2603,17 @@ impl Sound {
                 continue;
             }
             if row[r::KIND] as u32 != k::SOLDIER {
-                observe(id, (0., 0.), 0, false);
+                observe(id, (0., 0.), 0, false, [0.; 3]);
                 continue;
             }
-            observe(id, (row[r::ID], row[r::GENERATION]), row[r::CLASS_ID] as usize, row[r::DEAD] == 0.);
+            let pos = [row[r::POSITION], row[r::POSITION + 1], row[r::POSITION + 2]];
+            observe(id, (row[r::ID], row[r::GENERATION]), row[r::CLASS_ID] as usize, row[r::DEAD] == 0., pos);
         }
 
         if receiver.own.id > 0. {
-            observe(OWN, (receiver.own.id, receiver.own.generation), receiver.own.class, receiver.own.alive);
+            observe(OWN, (receiver.own.id, receiver.own.generation), receiver.own.class, receiver.own.alive, own_position);
         } else {
-            observe(OWN, (0., 0.), 0, false);
+            observe(OWN, (0., 0.), 0, false, [0.; 3]);
         }
 
         swbf2.director.own_hero_class = if receiver.own.alive {
@@ -3820,8 +3828,8 @@ struct ItemFuses<'a> {
 /// id. Last frame's are cleared first, so a bomb that left the table
 /// stops ticking on the frame it goes; a re-used id under a new
 /// generation restarts its fuse state. `lives` and `fed` are the caller's
-/// kept buffers, re-used every frame. With no fuses (`timers` empty, the
-/// 2005 battles this release) nothing is fed.
+/// kept buffers, re-used every frame. With no fuses (`timers` empty)
+/// nothing is fed.
 fn feed_item_timers<'a>(
     items: &mut [[f64; item::STRIDE]],
     states: &mut [audio_control::scene::ItemState],
@@ -3931,7 +3939,7 @@ mod item_timer_tests {
         feed_item_timers(&mut items, &mut states, &mut count, rows.iter(), &fuses, &mut lives, &mut fed);
         assert_eq!(items[5][item::PRESENT], 1.);
         assert_eq!(lives[5], Some(2.));
-        // A 2005 battle carries no fuses this release: nothing is fed,
+        // With no fuses nothing is fed,
         // and last frame's rows are still cleared.
         feed_item_timers(&mut items, &mut states, &mut count, rows.iter(), &ItemFuses { timers: &[], ..fuses }, &mut lives, &mut fed);
         assert_eq!(items[5][item::PRESENT], 0.);
@@ -5750,11 +5758,11 @@ mod batch_tests {
         hull[r::GENERATION] = 2.;
         hull[r::CLASS_ID] = 1.;
         receiver.set_test_row(0, hull);
-        sound.sync_swbf2_hero_presence(&receiver);
+        sound.sync_swbf2_hero_presence(&receiver, [0.; 3]);
         assert_eq!(sound.runtime.phase.swbf2().unwrap().director.own_vehicle_class, Some(0));
         hull[r::GENERATION] = 3.;
         receiver.set_test_row(0, hull);
-        sound.sync_swbf2_hero_presence(&receiver);
+        sound.sync_swbf2_hero_presence(&receiver, [0.; 3]);
         assert_eq!(sound.runtime.phase.swbf2().unwrap().director.own_vehicle_class, None);
         drop(sound);
         let _ = std::fs::remove_file(path);
@@ -5852,6 +5860,102 @@ mod batch_tests {
         receiver.own.alive = true;
         step(&mut sound, &mut receiver);
         assert_eq!(sound.runtime.phase.swbf2().unwrap().director.own_hero_class, Some(1));
+        drop(sound);
+        let _ = std::fs::remove_file(&adpcm_path);
+    }
+
+    #[test]
+    fn swbf2_hero_spawn_and_defeat_spatialize_at_hero_position_and_cull_distant_heroes() {
+        let (mut sound, mut receiver, adpcm_path) = hero_fixture(true, true, "hero_3d");
+        // Match the authored 3D hero voice curve (MinDistance 16, Max/Mute 150, RollOff 3, Gain 0.7).
+        for s in &mut sound.runtime.phase.engine.sounds {
+            s.mode3d = true;
+            s.gain = 0.7;
+            s.bias = 0.7;
+            s.priority = 0.8;
+            s.curve = audio_control::engine::Curve { roll_in: 0., min: 16., mute: 150., max: 150., roll: 3. };
+        }
+        // Listener is an ordinary soldier at the origin looking down -Z.
+        receiver.own.class = 1;
+        step(&mut sound, &mut receiver);
+
+        // 1. Hero spawns and dies 200 m away (beyond MuteDistance 150 m): must not play or queue.
+        let mut hero_row = [0.; r::STRIDE];
+        hero_row[r::KIND] = k::SOLDIER as f64;
+        hero_row[r::ID] = 20.;
+        hero_row[r::GENERATION] = 1.;
+        hero_row[r::CLASS_ID] = 2.;
+        hero_row[r::POSITION] = 200.;
+        hero_row[r::HEALTH] = 100.;
+        receiver.set_test_row(0, hero_row);
+        step(&mut sound, &mut receiver);
+        assert!(!vo_active_or_queued(&sound, 0), "distant hero spawn beyond mute distance must not play");
+        hero_row[r::DEAD] = 1.;
+        receiver.set_test_row(0, hero_row);
+        step(&mut sound, &mut receiver);
+        assert!(!vo_active_or_queued(&sound, 1), "distant hero defeat beyond mute distance must not play");
+
+        // 2. Hero spawns 50 m to the right: plays spatially, attenuated, and panned right (no unattenuated spike).
+        hero_row[r::GENERATION] = 2.;
+        hero_row[r::DEAD] = 0.;
+        hero_row[r::POSITION] = 50.;
+        receiver.set_test_row(0, hero_row);
+        step(&mut sound, &mut receiver);
+        let (spatial, pos, target) = sound
+            .runtime
+            .phase
+            .streams
+            .active_sound_spatial(0)
+            .expect("hero spawn at 50 m must play");
+        assert!(spatial, "3D hero spawn stream must bind spatially");
+        assert_eq!(pos, Some([50., 0., 0.]), "hero spawn must carry the hero world position");
+        let gain = target.expect("3D hero spawn must compute attenuated target gain immediately");
+        assert!(
+            gain > 0.01 && gain < 0.15,
+            "hero spawn at 50 m must be attenuated with no full-volume spike, got {gain}"
+        );
+        let mut right_pan = sound.runtime.phase.engine.placements.as_chunks::<6>().0.iter().any(|p| p[1] > 0.9);
+        for _ in 0..3 {
+            if right_pan {
+                break;
+            }
+            sound.runtime.phase.streams.invalidate_placement();
+            step(&mut sound, &mut receiver);
+            right_pan = sound.runtime.phase.engine.placements.as_chunks::<6>().0.iter().any(|p| p[1] > 0.9);
+        }
+        assert!(right_pan, "hero spawn at +50 X must pan right");
+
+        // 3. Hero dies 40 m to the left: defeat cue plays spatially at the death position and pans left.
+        sound.runtime.phase.streams.stop_all(&mut sound.runtime.phase.engine, 0.0);
+        step(&mut sound, &mut receiver);
+        hero_row[r::DEAD] = 1.;
+        hero_row[r::POSITION] = -40.;
+        receiver.set_test_row(0, hero_row);
+        step(&mut sound, &mut receiver);
+        let (spatial, pos, target) = sound
+            .runtime
+            .phase
+            .streams
+            .active_sound_spatial(1)
+            .expect("hero defeat at 40 m must play");
+        assert!(spatial, "3D hero defeat stream must bind spatially");
+        assert_eq!(pos, Some([-40., 0., 0.]), "hero defeat must carry the hero death position");
+        let defeat_gain = target.expect("3D hero defeat must compute attenuated target gain immediately");
+        assert!(
+            defeat_gain > 0.02 && defeat_gain < 0.25,
+            "hero defeat at 40 m must be attenuated with no full-volume spike, got {defeat_gain}"
+        );
+        let mut left_pan = sound.runtime.phase.engine.placements.as_chunks::<6>().0.iter().any(|p| p[1] < -0.9);
+        for _ in 0..3 {
+            if left_pan {
+                break;
+            }
+            sound.runtime.phase.streams.invalidate_placement();
+            step(&mut sound, &mut receiver);
+            left_pan = sound.runtime.phase.engine.placements.as_chunks::<6>().0.iter().any(|p| p[1] < -0.9);
+        }
+        assert!(left_pan, "hero defeat at -40 X must pan left");
+
         drop(sound);
         let _ = std::fs::remove_file(&adpcm_path);
     }

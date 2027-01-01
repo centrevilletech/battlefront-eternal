@@ -60,10 +60,12 @@ pub struct Shooter {
 }
 
 /// A target of the items (watch): its side toward the item's team and,
-/// unless that is 0, where it is, its size and its velocity.
+/// unless that is 0, where it is, its size, its velocity and whether its
+/// class sets off no enemy's mine.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Watched {
     pub relation: f64,
+    pub immune: bool,
     pub center: Vec3,
     pub radius: f64,
     pub velocity: Vec3,
@@ -316,6 +318,6 @@ pub trait World {
     /// What a round of `def` fired by `owner` does to a turret of `team`: its
     /// damage at the building scale, none from a friend without friendly fire.
     fn turret_damage(&mut self, _def: DefArg, _owner: OrdnanceOwner, _team: f64) -> f64 { 0.0 }
-    /// Whether the watched target `index` is a hull (else a soldier or droid).
-    fn watched_hull(&mut self, _index: usize) -> bool { false }
+    /// The watched target `index`'s hull (none: a soldier or droid).
+    fn watched_hull(&mut self, _index: usize) -> Option<Ref<Vehicle>> { None }
 }

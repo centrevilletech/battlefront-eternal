@@ -130,7 +130,7 @@ fn sight(aim: Vec3, to: Vec3) -> Option<f64> {
 
 /// A follower may have stopped to fight. His saved order still occupies a
 /// squad place and only the same leader, in the same life, can dismiss him.
-fn following(orders: &CommandQueue) -> Option<EntRef> {
+pub(super) fn following(orders: &CommandQueue) -> Option<EntRef> {
     std::iter::once(&orders.current).filter(|_| !orders.current_done)
         .chain(orders.queue.iter()).find(|order| order.kind == goal::FOLLOW)?.ref_a
 }
@@ -167,10 +167,10 @@ impl Core {
         let (ci, unit, order) = best?;
         let kind = if let Some(current) = order {
             if current != leader { return None; }
-            self.dismiss(ci);
+            self.dismiss(w, ci);
             command::MOVE_OUT
         } else {
-            self.dismiss(ci);
+            self.dismiss(w, ci);
             let orders = &mut self.controllers[ci].commands;
             // Commit the order before acknowledging it. Preserve a pending
             // change of post and resume it when the player lets him go.
@@ -184,7 +184,7 @@ impl Core {
                 orders.prepend_two(orders.current_copy(), follow);
             }
             if count >= w.squad_limit() {
-                if let Some(previous) = first { self.dismiss(previous); }
+                if let Some(previous) = first { self.dismiss(w, previous); }
             }
             command::FOLLOW
         };
@@ -210,7 +210,7 @@ impl Core {
         self.command_vo(w, command, 0.);
         for i in 0..released.len() {
             let ci = released[i];
-            self.dismiss(ci);
+            self.dismiss(w, ci);
             self.controllers[ci].last_command = Some(command);
             if let Some(unit) = self.controllers[ci].unit {
                 w.emit_vo(unit, "tac_yes", swbf2_voice(command.kind)[1], command.kind, None, None, None);
@@ -219,7 +219,11 @@ impl Core {
         released
     }
 
-    fn dismiss(&mut self, ci: usize) {
+    pub(super) fn dismiss<W: AiWorld + ?Sized>(&mut self, w: &mut W, ci: usize) {
+        self.stop_running(w, ci);
+        if self.controllers[ci].trail.take().is_some() {
+            goal_orders::cancel(&mut self.controllers[ci].commands, |order| order.kind == goal::RECOVERY);
+        }
         goal_orders::cancel(&mut self.controllers[ci].commands, |order| order.kind == goal::FOLLOW);
     }
 }

@@ -149,6 +149,22 @@ mod tests {
     }
 
     #[test]
+    fn moving_materials_with_a_shared_image_remain_separate() {
+        use serde_json::json;
+        let part = |name: &str| json!({"data": [0,0,0, 0,1,0, 0,0], "index": [],
+            "texture": "shared", "materialName": name});
+        let input = json!({
+            "rig":{"bones":[{"name":"root", "parent":-1, "local":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]}]},
+            "separate":[], "parts":[part("left"),part("right"),part("left")]
+        });
+        let bytes = super::batches(&serde_json::to_vec(&input).unwrap()).unwrap();
+        let batches: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(batches.as_array().unwrap().len(), 2);
+        assert_eq!(batches[0]["positions"].as_array().unwrap().len(), 6);
+        assert_eq!(batches[1]["part"], 1);
+    }
+
+    #[test]
     fn an_unusable_mesh_skeleton_keeps_the_hulls_joints() {
         use serde_json::json;
         let bone = |name: &str, parent: i32| json!({
@@ -303,6 +319,7 @@ struct Part {
     data: Vec<f32>,
     index: Vec<u32>,
     texture: Option<Record>,
+    material_name: Option<String>,
     flags: Option<u32>,
     scroll: Option<Record>,
     bone: Option<String>,
@@ -416,7 +433,7 @@ fn build_batches(bytes: &[u8], materials: Option<&[usize]>) -> Result<Vec<u8>, S
     for (i,p) in input.parts.iter().enumerate() {
         let node=attach(p);
         if let Some(group)=groups.iter_mut().find(|g| {
-            let first=&input.parts[g.first];materials.is_none_or(|m| m[g.first] == m[i]) && g.attach==node && first.texture==p.texture && first.flags==p.flags && first.scroll==p.scroll
+            let first=&input.parts[g.first];materials.is_none_or(|m| m[g.first] == m[i]) && g.attach==node && first.texture==p.texture && first.material_name==p.material_name && first.flags==p.flags && first.scroll==p.scroll
         }) {group.parts.push(i);} else {groups.push(Batch {first:i,attach:node,parts:vec![i]});}
     }
     let mut result=Vec::new();

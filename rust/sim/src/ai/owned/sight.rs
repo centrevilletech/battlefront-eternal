@@ -83,24 +83,27 @@ pub fn clear_above(w: &mut crate::world::owner::World, world: &mut impl World, f
     clear_above_unit(w, world, from, Ref::new(unit.slot, unit.generation))
 }
 
+/// The collision body of the hull, gun or craft a unit is aboard.
+pub(crate) fn ridden_body(w: &crate::world::owner::World, reference: Ref<crate::gen::Unit>) -> Option<Ref<Body>> {
+    let lease = sight_store!(w, store).unit.get(reference)?.seat.and_then(|r| sight_store!(w, store).seat_lease.get(r));
+    lease
+        .and_then(|l| {
+            if let Some(hull) = l.vehicle {
+                sight_store!(w, store).vehicle.get(hull).map(|h| h.body)
+            } else {
+                l.turret
+                    .and_then(|r| sight_seats!(w, seats).crews.turrets.iter().find(|t| t.turret == r))
+                    .and_then(|t| t.desc.body)
+            }
+        })
+        .or_else(|| w.space.as_ref().and_then(|_| crate::space::craft_body_in(w, reference)))
+}
+
 pub fn clear_above_unit(w: &mut crate::world::owner::World, world: &mut impl World, from: &Vector3, reference: Ref<crate::gen::Unit>) -> bool {
-    let ignore = {
-        let Some(row) = sight_store!(w, store).unit.get(reference) else {
-            return false;
-        };
-        let lease = row.seat.and_then(|r| sight_store!(w, store).seat_lease.get(r));
-        lease
-            .and_then(|l| {
-                if let Some(hull) = l.vehicle {
-                    sight_store!(w, store).vehicle.get(hull).map(|h| h.body)
-                } else {
-                    l.turret
-                        .and_then(|r| sight_seats!(w, seats).crews.turrets.iter().find(|t| t.turret == r))
-                        .and_then(|t| t.desc.body)
-                }
-            })
-            .or_else(|| w.space.as_ref().and_then(|_| crate::space::craft_body_in(w, reference)))
-    };
+    if sight_store!(w, store).unit.get(reference).is_none() {
+        return false;
+    }
+    let ignore = ridden_body(w, reference);
     let direction = Vector3::new(0., 1., 0.);
     if sight_call!(world, cast, w, store, seats, from, &direction, 40., ignore).is_some() {
         return false;

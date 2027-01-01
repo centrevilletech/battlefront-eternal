@@ -15,6 +15,7 @@ use bfe_content_native::{
     loader::{Blend, MaterialKind},
     Loader,
 };
+use bfe_presentation::cameras::lens::Arms;
 use bfe_render::{shader, static_layout as L};
 use glow::HasContext;
 use std::path::Path;
@@ -23,6 +24,7 @@ use three::{CoordinateSystem, Matrix4, Vector3};
 mod chart;
 mod far_ground;
 mod infantry;
+mod lightning;
 mod targets;
 mod terrain;
 
@@ -823,6 +825,8 @@ pub struct Scene {
     profile_start: Option<std::time::Instant>,
     /// This frame's last passes draw into the window itself, not the canvas (see `set_direct`).
     pub direct: bool,
+    /// The last drawn frame's `direct`: that one is cleared before each battle step.
+    drawn_direct: bool,
     /// The battle is the spawn stage's backdrop this frame: the command posts' holograms stay
     /// out of it (the picked post's one stood in the screen's middle, behind the soldier).
     pub stage_backdrop: bool,
@@ -884,6 +888,7 @@ pub struct Scene {
     // The soldiers on foot, gathered each frame for the water's waders.
     water_soldiers: Vec<(u32, [f64; 3], [f64; 3])>,
     storm: Option<crate::storm_host::StormHost>,
+    lightning: Option<lightning::Sky>,
     flyers: Option<crate::sky_host::SkyHost>,
     sun: Option<crate::sun_host::SunHost>,
     pub online: Option<Box<crate::online::replicas::Replicas>>,
@@ -2442,6 +2447,9 @@ impl Scene {
             if let Some(reach) = ground_reach(&content.map, is_swbf2).filter(|_| live && water_record["look"].is_object()) {
                 water_record["look"]["groundReach"] = serde_json::json!(reach);
             }
+            if is_swbf2 && water_record["look"].is_object() {
+                water_record["look"]["nearFog"] = true.into();
+            }
             let mut host = crate::water_host::WaterHost::new(
                 &mut bridge,
                 &mut resources,
@@ -2765,6 +2773,7 @@ impl Scene {
                 water_time: f64::NAN,
                 water_soldiers: Vec::new(),
                 storm,
+                lightning: lightning::Sky::new(is_swbf2, &content.map["weather"]),
                 flyers,
                 sun,
                 online,
@@ -2780,7 +2789,7 @@ impl Scene {
                 depth_target,
                 depth_source, depth_color_source, depth_sample, depth_color,
                 render_scale: 1., render_size: size, adaptive_scale:1., resolution_target:0.,resolution_limit:0.,resolution_configured:false,resolution_last_frame:None, resolution:bfe_sim::client::timing::Timing::new(), resolution_fence:None,resolution_queries:None,resolution_query_active:false,modern_resolution:None,resolution_gpu_ms:f64::NAN,resolution_scene_ms:f64::NAN,resolution_cpu_ms:f64::NAN,resolution_cpu_sample:None,resolution_timestamps:None,
-                profile_start: None, profile_rss_after: false, direct: false, stage_backdrop: false,
+                profile_start: None, profile_rss_after: false, direct: false, drawn_direct: false, stage_backdrop: false,
                 post_images, post_mode: 0, aa_wanted: -1, upscaler_wanted: 0, temporal_refused: false, temporal_motion:None, blur_downsize:content.map["post"]["blur"]["downsize"].as_f64().filter(|v|v.is_finite()&&*v>0.).unwrap_or(0.25), bloom_downsize: hdr.map_or(0.25, |h| h.downsize), bloom: false, mod_post: ModPost { bloom: look.as_ref().is_some_and(|l| !l.game_bloom) }, look, soft_focus: false, vehicle_blur:false,vehicle_speed:0.,
                 reduced_far_terrain: false, shadows_enabled: shadow_count>0, shadow_bones:bones, shadow_groups, shadow_size, features, bump_mapping: true, terrain_detail: true, mod_own,
                 depth_texture,
@@ -2861,9 +2870,10 @@ impl Scene {
     /// otherwise copy into the window: one window-sized copy less a frame, plus the
     /// interface's own clear and draw. Only a frame whose scene has its own target
     /// (nothing reads the canvas back); the caller asks only when no interface is shown
-    /// over the battle. Returns whether the frame draws direct.
+    /// over the battle, and `draws_into_window` keeps the temporal picture on the canvas.
+    /// Returns whether the frame draws direct.
     pub fn set_direct(&mut self, wanted: bool) -> bool {
-        self.direct = wanted && self.frame.is_some();
+        self.direct = targets::draws_into_window(wanted, self.frame.is_some(), self.post_mode, self.look.is_some());
         let target = if self.direct { None } else { Some(self.canvas.framebuffer) };
         self.resources.canvas = target;
         self.bridge.r.core.canvas_framebuffer = target;
@@ -3613,6 +3623,8 @@ impl Scene {
                     .killer()
                     .and_then(|(id, generation)| resources.drawn_feet(id, generation)),
             };
+            resources.cameras.arms_close = resources.first_person.arms_close(receiver.own.class);
+            resources.cameras.arms_bazooka = resources.first_person.drawn_is_bazooka(&resources.units);
             let cue = resources.cameras.frame(
                 receiver,
                 replay,
@@ -3688,7 +3700,7 @@ impl Scene {
             resources.first_person.select_cockpit(seat, &world, 1. / camera.snapshot().values[0], camera_dt, body);
             if resources.first_person.cockpit_active() {
                 // The vehicle around the eye is not drawn behind its own cockpit, whether its crew shows or not.
-                resources.cameras.arms_scale = 1.;
+                resources.cameras.arms = Arms::OWN;
                 let [hull, turret] = resources.cameras.mounted;
                 resources.hulls.hidden = hull;
                 resources.turrets.hidden = turret;
@@ -4056,7 +4068,7 @@ impl Scene {
                 self.lamps.instances(&mut bridge.r.core, count, true, &mut |from, to| online.lamp_visible(from, to));
             }
             bridge.actors.cockpit = self.infantry.cockpit_active(online);
-            bridge.actors.append_view(&bridge.r.core.input, &bridge.r.core.bones, count, online.cameras.arms_scale);
+            bridge.actors.append_view(&bridge.r.core.input, &bridge.r.core.bones, count, online.cameras.arms);
             bridge.actors.append_view_effects(&bridge.r.view.input, &bridge.r.effects.data, &bridge.r.effects.matrices);
         }
         bridge.actors.set_views(None);
@@ -4418,19 +4430,21 @@ impl Scene {
         }
         if let Some(online)=&self.online{let (view_records,view_bones)=(self.infantry.append)(&self.infantry,online,&mut self.bridge);if component==Component::All{crate::app::bench::drawn_arms(&self.bridge,view_records);}if view_records!=0{
                 // Graphics.render gives the view camera the drawn camera's own
-                // field of view and aspect each frame (near 0.3, far 10), so the
+                // field of view and aspect each frame (far 10), so the
                 // arms narrow with the first-person lens instead of keeping 60 degrees.
                 // The player's on-foot field of view widens the scene only: the arms
                 // keep the class's own angle unless the player chose to scale them too.
+                // A drawn whole view brings the near plane to the eye (`Arms::whole`).
                 let mut projection = Matrix4::default();
-                let arms = online.cameras.arms_scale;
-                let top = 0.3 / (view.values[5] * arms);
-                let right = 0.3 / (view.values[0] * arms);
+                let arms = online.cameras.arms;
+                let near = arms.near();
+                let top = near / (view.values[5] * arms.scale);
+                let right = near / (view.values[0] * arms.scale);
                 if self.infantry.cockpit_active(online) {
                     // Hull windows and wings can extend well beyond the arms' far plane.
                     projection.elements.copy_from_slice(&view.values[..16]);
                 } else {
-                    projection.make_perspective(-right, right, top, -top, 0.3, 10., CoordinateSystem::WebGL);
+                    projection.make_perspective(-right, right, top, -top, near, 10., CoordinateSystem::WebGL);
                     projection.elements[8]=view.values[8];projection.elements[9]=view.values[9];
                 }
                 let source=&self.online;self.lamps.instances(&mut self.bridge.r.core,view_records,true,&mut |from,to|source.as_ref().is_none_or(|online|online.lamp_visible(from,to)));
@@ -4456,6 +4470,7 @@ impl Scene {
                 .frame_error_frame()
                 .unwrap_or("native map frame failed".into()));
         }
+        self.drawn_direct = self.direct;
         self.draws += self
             .bridge
             .r
@@ -5004,15 +5019,22 @@ fn environment(camera: &mut MapCamera, map: &serde_json::Value, swbf2: bool) {
 /// The far scene's fog: its colour (0 to 1) when the map sets one, and its range ([1e9, 2e9]
 /// when it has none). The 2004 game fogs the far scene by its low-resolution terrain's fog.
 /// The 2005 game takes no fog from that block (only its pictures, scales, patch size and
-/// reach), so a 2005 sky that carries one, as a mod's copy of a 2004 sky can, fogs nothing.
+/// reach): it draws both scenes in the sky's own fog, so the near scene's runs on past its end.
 fn far_fog(map: &serde_json::Value, swbf2: bool) -> (Option<[f64; 3]>, [f64; 2]) {
-    let low = if swbf2 { &serde_json::Value::Null } else { &map["distance"]["lowRes"] };
-    let color = serde_json::from_value::<[f64; 3]>(low["fog"].clone()).ok().map(|fog| fog.map(|v| v / 255.));
-    let range = serde_json::from_value::<[f64; 2]>(low["fogRange"].clone())
-        .ok()
-        .filter(|r| !low["fog"].is_null() && r[0] >= 0. && r[0] < r[1])
-        .unwrap_or([1e9, 2e9]);
-    (color, range)
+    let (low, sky) = (&map["distance"]["lowRes"], &map["lighting"]);
+    let (color, range) = if swbf2 {
+        (&sky["fogColor"], [&sky["fogNear"], &sky["fogFar"]].map(|v| v.as_f64().filter(|v| v.is_finite())))
+    } else {
+        // Only the 2004 game asks for a start in front of the eye.
+        (&low["fog"], [0, 1].map(|i| low["fogRange"][i].as_f64()))
+    };
+    // A 2005 colour may carry an alpha, which the game leaves out.
+    let color = color.as_array().filter(|c| c.len() == 3 || (swbf2 && c.len() > 3))
+        .map(|c| std::array::from_fn(|i| c[i].as_f64().unwrap_or(0.) / 255.));
+    match (color, range) {
+        (Some(color), [Some(near), Some(far)]) if near < far && (swbf2 || near >= 0.) => (Some(color), [near, far]),
+        (color, _) => (color.filter(|_| !swbf2), [1e9, 2e9]),
+    }
 }
 
 /// Whether a 2005 map's sky has the game's star field (a `Stars` block in its
@@ -6170,6 +6192,21 @@ mod camera_tests {
     fn only_a_2004_sky_fogs_the_far_scene_by_its_low_resolution_terrain() {
         let map = serde_json::json!({"distance": {"lowRes": {"fog": [51.0, 102.0, 204.0], "fogRange": [300.0, 1100.0]}}});
         assert_eq!(far_fog(&map, false), (Some([0.2, 0.4, 0.8]), [300.0, 1100.0]));
+        assert_eq!(far_fog(&map, true), (None, [1e9, 2e9]));
+    }
+
+    #[test]
+    fn a_2005_far_scene_goes_on_in_the_near_scenes_fog() {
+        let mut map = serde_json::json!({"distance": {"lowRes": {"fog": [51.0, 102.0, 204.0], "fogRange": [300.0, 1100.0]}},
+            "lighting": {"fogColor": [0.0, 0.0, 51.0, 128.0], "fogNear": -100.0, "fogFar": 2700.0}});
+        assert_eq!(far_fog(&map, true), (Some([0., 0., 0.2]), [-100., 2700.]));
+        // The same colour at the same depth on both sides of the near scene's end.
+        let (l2, _) = build_light2(&map, &bfe_content::Value::Null, None);
+        assert_eq!(l2[shader::LIGHT2_NEAR_FOG_COLOR..shader::LIGHT2_NEAR_FOG_COLOR + 3], [0., 0., 0.2]);
+        assert_eq!(l2[shader::LIGHT2_NEAR_FOG_RANGE..shader::LIGHT2_NEAR_FOG_RANGE + 2], [-100., 2700.]);
+        assert_eq!(far_fog(&map, false).1, [300., 1100.]);
+        // A range that does not open is no fog.
+        map["lighting"]["fogFar"] = serde_json::json!(-100.0);
         assert_eq!(far_fog(&map, true), (None, [1e9, 2e9]));
     }
 

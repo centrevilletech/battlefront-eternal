@@ -2068,6 +2068,12 @@ impl MapAdmission {
                     }
                 }
             }
+            // The ground its vehicles are at home in: a post naming a region this mission does not place has none.
+            if let Some(control) = cp.get("controlRegion").and_then(Value::as_str).filter(|s| !s.is_empty())
+                .and_then(|name| region_by_lower.get(&name.to_ascii_lowercase()))
+            {
+                cp_obj.set(Rc::from("control"), control.clone());
+            }
             // Simulation expects `killRegion` to be either Null or a region object,
             // whereas 2005 stores a region name string. Resolve to the region object
             // (preserving the name under `killRegionName`).
@@ -2629,7 +2635,7 @@ mod tests {
                     "regions": [{"name": "deathregion_a", "type": "cylinder", "matrix": [1,0,0,0,0,1,0,0,0,0,1,0,0,-200,0,1], "size": [5,5,5]}],
                     "paths": [],
                     "spawns": {"Obj_Spawn": [[10, -218, 0, 1.5]]},
-                    "commandPosts": [{"name": "cp_obj", "team": 1, "spawnPath": "obj_spawn", "captureRegion": "HANGAR_CAP", "killRegion": "deathregion_a", "matrix": [1,0,0,0,0,1,0,0,0,0,1,0,10,-218,0,1]}],
+                    "commandPosts": [{"name": "cp_obj", "team": 1, "spawnPath": "obj_spawn", "captureRegion": "HANGAR_CAP", "controlRegion": "Hangar_Cap", "killRegion": "deathregion_a", "matrix": [1,0,0,0,0,1,0,0,0,0,1,0,10,-218,0,1]}],
                     "placedObjects": [
                         {"name": "pad1", "class": "veh_pad", "base": "vehiclespawn", "matrix": [1,0,0,0,0,1,0,0,0,0,1,0,1,2,3,1], "properties": [["Team", "1"]]}
                     ]
@@ -2691,12 +2697,13 @@ mod tests {
         assert!(rig.get("box").unwrap().as_array().is_some());
         assert!(rig.get("sphere").unwrap().as_array().is_some());
 
-        // Layer deathregion promoted, CP captureRegion and killRegion resolved,
+        // Layer deathregion promoted, CP captureRegion, controlRegion and killRegion resolved,
         // and `spawns` retains only CP-named spawn paths.
         assert_eq!(admitted.death_regions.len(), 1);
         assert_eq!(admitted.command_posts.len(), 1);
         assert_eq!(admitted.command_posts[0].get("spawnPath").unwrap().as_str(), Some("Obj_Spawn"));
         assert!(admitted.command_posts[0].get("capture").unwrap().as_object().is_some());
+        assert!(admitted.command_posts[0].get("control").unwrap().as_object().is_some());
         assert!(admitted.command_posts[0].get("killRegion").unwrap().as_object().is_some());
         assert!(admitted.spawns.get("Obj_Spawn").is_some());
         assert!(admitted.spawns.get("base_spawn").is_none());

@@ -196,6 +196,22 @@ pub struct ClipRef {
     /// `clip.duration`.
     pub duration: f64,
 }
+/// A hover's fin clip and the speeds corresponding to full travel.
+#[derive(Deserialize, Clone, Copy)]
+pub struct FinInput {
+    pub handle: u32,
+    pub forward: f64,
+    pub reverse: f64,
+    pub strafe: f64,
+    pub turn: f64,
+}
+
+#[derive(Default, Clone, Copy)]
+struct FinState {
+    yaw: Option<f64>,
+    side: f64,
+}
+
 /// An object of the hull's tree that is neither its root nor a bone (a fire
 /// point marker, the static bone, a mesh), in three's traverse order: its
 /// parent (0 the root, 1.. the bones, then these) and its own transform.
@@ -246,6 +262,7 @@ pub struct RigInput {
     pub death: Option<ClipRef>,
     /// The gear's takeoff clip.
     pub takeoff: Option<ClipRef>,
+    pub fins: Option<FinInput>,
     /// The bone /^dummyroot$/i gear posing puts back, or -1.
     pub gear_root: i32,
     /// A craft's flight rules (None: its gear holds where it was).
@@ -365,6 +382,8 @@ struct Rig {
     /// A craft's flight rules, and each slot's gear clock.
     flight: Option<FlightInput>,
     gear_clock: [GearClock; lim::SLOTS],
+    fins: Option<FinInput>,
+    fin_state: [FinState; lim::SLOTS],
     /// Leg pairs, a walker's.
     legs: Option<LegsInput>,
     /// The seats, then every aimer and kicking muzzle in order.
@@ -532,6 +551,9 @@ impl Vehicles {
         // Different hull ids can have the same generation.
         let r = &mut self.rigs[rig];
         r.gear_clock.fill(GearClock::default());
+        r.fin_state.fill(FinState::default());
+        for a in &mut r.aimers { (a.yaw, a.pitch) = (0.0, 0.0); }
+        for s in &mut r.seats { s.ring_corr = 0.0; }
         let kicks = r.in_kicks();
         let count = r.muzzles.len();
         for &(input, _) in &r.slots {
@@ -540,6 +562,7 @@ impl Vehicles {
     }
     /// A clip, loaded once (its frames for the sampler). Returns its handle.
     pub fn load_clip(&mut self, frames: usize, fps: f64, root_motion: bool, tracks: Vec<i32>, data: Vec<f32>) -> u32 {
+        assert_eq!(data.len(), frames * tracks.len() * 7, "samples of a clip");
         self.clips.push(Clip { frames, fps, root_motion, tracks, data });
         (self.clips.len() - 1) as u32
     }
@@ -651,6 +674,8 @@ impl Vehicles {
             gear_root: (d.gear_root >= 0 && (d.gear_root as usize) < count).then_some(d.gear_root as usize),
             flight: d.flight,
             gear_clock: [GearClock::default(); lim::SLOTS],
+            fins: d.fins,
+            fin_state: [FinState::default(); lim::SLOTS],
             legs,
             seats,
             aimers,
@@ -1120,6 +1145,33 @@ fn apply(pose: &mut Pose, tree: &mut TransformTree, bones: &[NodeId]) {
     }
 }
 
+/// The rows of the nine poses are forward, neutral and reverse (a tenth frame repeats the last). Across
+/// each row are left, centred and right. Remote drivers publish motion
+/// only, so use the same drawn velocity and heading for every viewer.
+fn pose_fins(r: &mut Rig, slot: usize, clips: &[Clip], x: &[f64]) {
+    let Some(f) = r.fins else { return };
+    let Some(c) = clips.get(f.handle as usize).filter(|c| c.frames >= 9 && c.fps > 0.) else { return };
+    let dt = x[ve::DT];
+    let yaw = r.tree.node_mut(r.root).rotation().y;
+    let v = v3(&x[ve::VELOCITY..]);
+    let along = v.x * math::sin(yaw) + v.z * math::cos(yaw);
+    let across = v.z * math::sin(yaw) - v.x * math::cos(yaw);
+    let scaled = |n: f64, limit: f64| if limit > 0. { clamp(n / limit, -1., 1.) } else { 0. };
+    let drive = scaled(along, if along >= 0. { f.forward } else { f.reverse });
+    let state = &mut r.fin_state[slot];
+    let last = state.yaw.replace(yaw).unwrap_or(yaw);
+    if dt > 0. {
+        let steer = scaled(angle(last - yaw), dt * f.turn);
+        let side = clamp(scaled(across, f.strafe) * 0.5 + steer, -1., 1.);
+        state.side = lerp(state.side, side, v8math::min(1., dt * 5.));
+    }
+    r.gear.clear();
+    let row = if drive > 0. { 1. } else { 7. };
+    r.gear.add(c, (4. + state.side) / c.fps, 1. - drive.abs(), false);
+    r.gear.add(c, (row + state.side) / c.fps, drive.abs(), false);
+    apply(&mut r.gear, &mut r.tree, &r.bones);
+}
+
 /// Vehicle.present (or render) from feelLegs on: the legs, the walk pose, the gear,
 /// the held seats, the barrels and the wheels.
 fn pose_alive(r: &mut Rig, slot: usize, clips: &[Clip], x: &[f64], sin: &[f64], ground: f64, out: &mut [f64]) {
@@ -1179,14 +1231,19 @@ fn pose_alive(r: &mut Rig, slot: usize, clips: &[Clip], x: &[f64], sin: &[f64], 
             }
         }
     }
-    // poseSeat for each seat present() poses (held) or render() does (the
-    // player's and each crewed one); the rest leave their aimers as the
-    // host holds them.
+    pose_fins(r, slot, clips, x);
+    // Pose empty guns first. An occupied seat can own a shared node.
     let base = r.in_seats();
     for s in 0..r.seats.len() {
         let seat = &sin[base + s * si::STRIDE..];
+        if seat[si::POSE] != 0.0 && seat[si::HELD] == 0.0 {
+            pose_seat(r, s, sin, 0.0, out);
+        }
+    }
+    for s in 0..r.seats.len() {
+        let seat = &sin[base + s * si::STRIDE..];
         if seat[si::POSE] != 0.0 {
-            pose_seat(r, s, sin, dt, out);
+            if seat[si::HELD] != 0.0 { pose_seat(r, s, sin, dt, out); }
         } else {
             for wk in 0..r.seats[s].weapons.len() {
                 for a in r.seats[s].weapons[wk].clone() {
@@ -1377,7 +1434,11 @@ fn pose_seat(r: &mut Rig, s: usize, sin: &[f64], dt: f64, out: &mut [f64]) {
     let seat = &sin[seat_at..seat_at + si::STRIDE];
     // The seat's aim and the point its guns turn to (seat.target).
     let (aim_yaw, pitch) = (seat[si::AIM_YAW], seat[si::PITCH]);
-    let target = (seat[si::TARGET] != 0.0).then(|| v3(&seat[si::TARGET_POINT..]));
+    // A late viewer only has the seat direction. Resolve independent
+    // aimers from it without inheriting a previous target or turn lag.
+    let empty = seat[si::HELD] == 0.0;
+    if empty { r.seats[s].ring_corr = 0.0; }
+    let target = (!empty && seat[si::TARGET] != 0.0).then(|| v3(&seat[si::TARGET_POINT..]));
     let root = r.root;
     let turret = r.seats[s].turret;
     // The turret node: the aim in the hull's local frame by the turn factors,
@@ -1478,7 +1539,7 @@ fn pose_seat(r: &mut Rig, s: usize, sin: &[f64], dt: f64, out: &mut [f64]) {
             yaw_now = 0.0;
             pitch_now = clamp(math::atan2(v.y, v8math::hypot(v.x, v.z)), lo, hi);
             r.aimers[k].in_limits = true;
-        } else if dt > 0.0 {
+        } else if empty || dt > 0.0 {
             let mut v;
             let mut q = Quaternion::default();
             if let Some(target) = target {
@@ -1498,7 +1559,8 @@ fn pose_seat(r: &mut Rig, s: usize, sin: &[f64], dt: f64, out: &mut [f64]) {
             // (0..2pi for an arc round the back).
             let ([y0, y1], [p0, p1]) = (a.yaw_limits, a.pitch_limits);
             let step = a.yaw_rate * dt;
-            let mut yaw = yaw_now + clamp(angle(math::atan2(v.x, v.z) - yaw_now), -step, step);
+            let want_yaw = math::atan2(v.x, v.z);
+            let mut yaw = if empty { want_yaw } else { yaw_now + clamp(angle(want_yaw - yaw_now), -step, step) };
             if a.wrap_yaw && yaw < 0.0 {
                 yaw += 2.0 * PI;
             }
@@ -1507,7 +1569,7 @@ fn pose_seat(r: &mut Rig, s: usize, sin: &[f64], dt: f64, out: &mut [f64]) {
             } else {
                 math::atan2(v.y, v8math::hypot(v.x, v.z))
             };
-            let p = approach(pitch_now, want_pitch, a.pitch_rate * dt);
+            let p = if empty { want_pitch } else { approach(pitch_now, want_pitch, a.pitch_rate * dt) };
             r.aimers[k].in_limits = (y0 == y1 || (y0..=y1).contains(&yaw)) && (p0 == p1 || (p0..=p1).contains(&p));
             yaw_now = clamp(yaw, y0, y1);
             pitch_now = clamp(p, p0, p1);

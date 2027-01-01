@@ -47,8 +47,8 @@ pub struct SlotDesc {
     pub team: Option<f64>,
     pub classes: Vec<(String, String)>,
     pub respawn_time: f64,
-    /// A 2005 pad's own times, in seconds (None where the content names none): how long a hull left empty away
-    /// from its pad stands in enemy ground and in the field before it decays, and how long its decay takes.
+    /// The pad's own times, in seconds (None where the content names none). Its `DecayTime` is how long a vehicle left
+    /// empty takes to break down; the two expiry times say nothing, as in the original (`vehicles::abandoned`).
     pub expire_enemy: Option<f64>,
     pub expire_field: Option<f64>,
     pub decay_time: Option<f64>,
@@ -186,7 +186,8 @@ impl Hull {
     // The owned fleet resolves it at construction; replay callers can still
     // supply their captured definition through spawn above.
     pub fn spawn_prepared<W: VehicleWorld>(&mut self, w: &mut W, team: f64, matrix: &[f64; 16], class: crate::flight::FlightClass, config: crate::flight::Config) {
-        self.flight.team = Some(team);
+        self.pad_team = Some(team);
+        self.flight.team = super::hull::left_team(self.neutral_empty, self.pad_team);
         self.position = Vector3::new(matrix[12], matrix[13], matrix[14]);
         self.yaw = math::atan2(matrix[8], matrix[10]);
         // The player's seat's aim (aimYaw, pitch, lookYaw, lookPitch are
@@ -238,7 +239,10 @@ impl Hull {
         let yaw = self.yaw;
         for seat in &mut self.seats {
             seat.lease = None;
-            seat.aim_yaw = yaw;
+            seat.aim_yaw = yaw + match seat.yaw_limits {
+                Some([lo, hi]) if self.keep_guns && (lo > 0.0 || hi < 0.0) => (lo + hi) * 0.5,
+                _ => 0.0,
+            };
             seat.pitch = 0.0;
             seat.look_yaw = None;
             seat.look_pitch = None;

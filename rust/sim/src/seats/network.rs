@@ -215,6 +215,7 @@ impl<W: SeatWorld + ?Sized> CycleAccess for NativeCycle<'_, W> {
     }
     fn copy_aim(&mut self, hull: usize, from: f64, to: f64) -> Result<(), Self::Error> {
         let v = self.st.vehicle.get_mut(self.hulls.hulls[hull].vehicle).unwrap();
+        if self.hulls.hulls[hull].keeps_gun(v, to as usize, self.hulls.level_seat_pitch) { return Ok(()); }
         let a = &v.seats[from as usize];
         let (yaw, pitch, look_yaw, look_pitch) = (a.aim_yaw, a.pitch, a.look_yaw, a.look_pitch);
         let b = &mut v.seats[to as usize];
@@ -223,6 +224,7 @@ impl<W: SeatWorld + ?Sized> CycleAccess for NativeCycle<'_, W> {
     fn move_lease(&mut self, lease: Self::Lease, to: f64) -> Result<(), Self::Error> { self.hulls.move_seat(self.st, self.world, lease, to as usize); Ok(()) }
     fn aim(&mut self, hull: usize, to: f64) -> Result<(), Self::Error> {
         let v = self.st.vehicle.get_mut(self.hulls.hulls[hull].vehicle).unwrap();
+        if self.hulls.hulls[hull].keeps_gun(v, to as usize, self.hulls.level_seat_pitch) { return Ok(()); }
         if to == 0.0 { rest_aim_with(v, 0, self.hulls.level_seat_pitch); } else { clamp_aim(v, to as usize); } Ok(())
     }
     fn clear_sticks(&mut self, hull: usize) -> Result<(), Self::Error> {

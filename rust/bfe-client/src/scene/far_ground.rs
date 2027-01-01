@@ -41,11 +41,21 @@ impl Layer {
         Some(Self { side, colors: sums.into_iter().map(|(c, n)| c.map(|v| v / n.max(1.))).collect(), tile })
     }
 
+    /// Blended between texels: the nearest one alone beats against the far picture's own
+    /// texels, and the ground shows a coarse grid the layer does not have.
     fn at(&self, p: [f32; 3]) -> [f32; 3] {
         let [u, v, along, across] = self.tile;
         let (u, v) = (p[u as usize], p[v as usize]);
-        let cell = |v: f32| ((v.rem_euclid(1.) * self.side as f32) as usize).min(self.side - 1);
-        self.colors[cell(v * along + u * across) * self.side + cell(u * along - v * across)]
+        let cell = |v: f32| {
+            let v = v * self.side as f32 - 0.5;
+            let low = v.floor();
+            let first = (low as i32).rem_euclid(self.side as i32) as usize;
+            (first, if first + 1 == self.side { 0 } else { first + 1 }, v - low)
+        };
+        let ((x0, x1, fx), (z0, z1, fz)) = (cell(u * along - v * across), cell(v * along + u * across));
+        let texel = |x: usize, z: usize| self.colors[z * self.side + x];
+        let (a, b, c, d) = (texel(x0, z0), texel(x1, z0), texel(x0, z1), texel(x1, z1));
+        std::array::from_fn(|i| (a[i] * (1. - fx) + b[i] * fx) * (1. - fz) + (c[i] * (1. - fx) + d[i] * fx) * fz)
     }
 }
 
@@ -232,6 +242,17 @@ mod tests {
         let middle = texel(500, SIZE / 2);
         assert!((138..=142).contains(&middle[0]) && (118..=122).contains(&middle[1]), "{middle:?}");
         assert!(painted.data.as_chunks::<4>().0.iter().all(|t| t[2] <= 100), "no texel of the map's blue picture");
+    }
+
+    #[test]
+    fn a_layer_is_blended_between_its_texels_and_across_its_edges() {
+        let rgba: Vec<u8> = (0..16).flat_map(|i| [[0, 100, 200, 100][i % 4], 0, 0, 255]).collect();
+        // Four texels of a metre each.
+        let layer = Layer::new(&rgba, [4, 4], [0., 2., 0.25, 0.], 1.).unwrap();
+        assert_eq!(layer.side, 4);
+        let red = |x: f32| layer.at([x, 0., 1.])[0];
+        assert_eq!([0.5, 1., 1.5, 2.5, 4., 4.5].map(|x| red(x).round()), [0., 50., 100., 200., 50., 0.]);
+        assert!((0..800).all(|i| (red(i as f32 * 0.01 + 0.01) - red(i as f32 * 0.01)).abs() < 1.1));
     }
 
     #[test]

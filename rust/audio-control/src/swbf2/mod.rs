@@ -153,6 +153,8 @@ pub struct Swbf2Class {
     pub vo_rules: Vec<VoRule>,
     /// A foot rising from below this height above the soldier's origin has stepped (metres).
     pub min_foot_height: f64,
+    /// The class whose steps this one makes in Enhanced, when the battle has none of its own (`NONE`: its own).
+    pub steps_like: usize,
     /// Linked ordnance class index resolved from `OrdnanceName` (`NONE` when absent).
     pub ordnance_class: usize,
     /// Linked explosion class index resolved from `ExplosionName` / `ExplosionDestruct` / `Explosion`.
@@ -198,6 +200,7 @@ impl Default for Swbf2Class {
             vo_unit_type: 0,
             vo_rules: Vec::new(),
             min_foot_height: 0.17,
+            steps_like: NONE,
             ordnance_class: NONE,
             explosion_class: NONE,
             expire_explosion_class: NONE,
@@ -533,12 +536,18 @@ impl Phase {
         }
     }
 
-    /// Script-host / combat API: queues a hero spawn, defeat, or killer announcement
-    /// for `hero_class_hash` (`zero_hash` of the hero ODF class name).
-    pub fn notify_hero_event(&mut self, hero_class_hash: u32, kind: director::HeroVoKind) {
+    /// Script-host / combat API: queues a hero spawn, defeat, or killer cue
+    /// for `hero_class_hash` (`zero_hash` of the hero ODF class name) at
+    /// `position` (used for 3D-authored hero lines).
+    pub fn notify_hero_event(
+        &mut self,
+        hero_class_hash: u32,
+        kind: director::HeroVoKind,
+        position: Option<Point>,
+    ) {
         if let Some(swbf2) = self.swbf2_mut() {
             if let Some(hero_class) = swbf2.class_by_hash(hero_class_hash) {
-                swbf2.director.push_hero_vo(hero_class, kind);
+                swbf2.director.push_hero_vo(hero_class, kind, position);
             }
         }
     }

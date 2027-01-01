@@ -58,8 +58,10 @@ fn a_rocket_locks_on_the_marked_walker_only() {
                     let v = st.vehicle.get(r).unwrap();
                     v.alive && v.name == name
                 }).expect("an AT-TE");
-                let v = st.vehicle.get(hull).unwrap();
-                assert!(v.team.is_some_and(|team| team != own), "an enemy's");
+                let v = st.vehicle.get_mut(hull).unwrap();
+                assert!(v.pad_team.is_some_and(|team| team != own), "an enemy's");
+                // Somebody of its pad's side holds it: an empty one is nobody's.
+                v.team = v.pad_team;
                 let ([x, y, z], radius) = (v.item_center, v.radius);
                 let UnitBody::Soldier(s) = &mut st.unit.get_mut(unit).unwrap().soldier else { panic!() };
                 s.air = None;

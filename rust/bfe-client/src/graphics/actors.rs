@@ -7,6 +7,7 @@ use bfe_content_native::{
     geometry::{Geometry, Group},
     loader,
 };
+use bfe_presentation::cameras::lens::Arms;
 use bfe_render::{cameras::layout::shader_frame as frame, instances as draw, math};
 use std::{collections::HashMap, ops::Range};
 
@@ -15,7 +16,7 @@ mod glow;
 mod motion;
 mod pose;
 mod skin;
-mod sleeve;
+pub(crate) mod sleeve;
 mod source;
 mod stream;
 #[cfg(test)]
@@ -108,12 +109,12 @@ pub(super) struct Draw {
     pub order: Option<u32>,
 }
 
-/// The arms pass has a separate depth buffer. Its desktop near plane cuts
-/// across the forearm on wide headset lenses and as the player leans in.
+/// The arms pass has a separate depth buffer. The games' near plane cuts
+/// across the forearm on wide lenses and as a headset leans in.
 /// Use the same lens here for CPU visibility and for both raster matrices.
 #[derive(Clone, Copy)]
 pub(super) enum ViewLens {
-    Desktop(f64),
+    Desktop(Arms),
     Headset,
 }
 
@@ -122,7 +123,7 @@ impl ViewLens {
 
     pub(super) fn projection(self, source: &[f64]) -> [f64; 16] {
         let (near, scale) = match self {
-            Self::Desktop(scale) => (0.3, scale),
+            Self::Desktop(arms) => (arms.near(), arms.scale),
             Self::Headset => (0.03, 1.),
         };
         let far = Self::FAR;
@@ -172,7 +173,7 @@ pub(crate) struct Actors {
     pub(super) indices: Vec<u32>,
     pub(super) draws: Vec<Draw>,
     pub(super) order: order::Publication,
-    pub(super) arms_scale: f64,
+    pub(super) arms: Arms,
     pub(crate) cockpit: bool,
     /// The Short scenery setting leaves live actors on the normal near band.
     pub(crate) fade: Option<[f64; 2]>,
@@ -216,6 +217,11 @@ impl Actors {
 
     pub(crate) fn set_views(&mut self, eyes: Option<&[crate::scene::View; 2]>) {
         self.eyes = eyes.map(|pair| pair.each_ref().map(|v| pose::Lens::read(&v.values)));
+    }
+
+    /// Whether this frame is drawn for a headset's two eyes.
+    pub(crate) fn stereo(&self) -> bool {
+        self.eyes.is_some()
     }
 
     pub(crate) fn enabled(&self) -> bool {
@@ -413,7 +419,7 @@ impl Actors {
         self.indices.clear();
         self.draws.clear();
         self.order.clear();
-        self.arms_scale = 1.;
+        self.arms = Arms::OWN;
         self.cockpit = false;
     }
 
@@ -424,11 +430,11 @@ impl Actors {
         input: &[f64],
         bones: &[f32],
         count: usize,
-        arms_scale: f64,
+        arms: Arms,
     ) {
         self.order.begin_view();
         if count != 0 {
-            self.arms_scale = arms_scale;
+            self.arms = arms;
             self.append(input, bones, 0..count, Batch::FirstPerson);
         }
     }
@@ -452,7 +458,7 @@ impl Actors {
         };
         let culling = pose::Culling::new(
             input,
-            (first_person && !self.cockpit).then_some(self.arms_scale),
+            (first_person && !self.cockpit).then_some(self.arms),
             self.eyes.as_ref(),
             self.fade,
         );

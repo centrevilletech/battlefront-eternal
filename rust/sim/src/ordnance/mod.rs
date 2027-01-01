@@ -540,6 +540,11 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             velocity,
             gravity,
             slow: 0.0,
+            carrier: None,
+            carrier_life: 0.0,
+            carrier_matrix: [0.0; 16],
+            carried: [0.0; 3],
+            carried_rotation: QUAT_IDENTITY,
             resting: false,
             flight: 0.0,
             fuse: None,
@@ -568,6 +573,11 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             velocity: [0.0; 3],
             gravity,
             slow: 0.0,
+            carrier: None,
+            carrier_life: 0.0,
+            carrier_matrix: [0.0; 16],
+            carried: [0.0; 3],
+            carried_rotation: QUAT_IDENTITY,
             resting: true,
             flight: 0.0,
             fuse: Some(fuse),
@@ -674,17 +684,17 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         let (start, velocity, life, owner, ignore) =
             (round.position, round.velocity, round.life, round.owner, round.ignore_body);
         let end = add_scaled(start, velocity, js_min(dt, life));
-        if end[1] < FLOOR || end[0].abs() > LIMIT || end[2].abs() > LIMIT
-            || self.w.water_crossing(start, end).is_some() {
+        if end[1] < FLOOR || end[0].abs() > LIMIT || end[2].abs() > LIMIT {
             return false;
         }
-        let segment = sub(end, start);
+        let wet = self.w.water_crossing(start, end);
+        let segment = sub(wet.unwrap_or(end), start);
         let far = math::length(segment);
         if far <= 1e-6 {
             return false;
         }
         let direction = divide(segment, far);
-        let rider_far = far + js_max(life - dt, 0.0) * math::length(velocity);
+        let rider_far = if wet.is_some() { far } else { far + js_max(life - dt, 0.0) * math::length(velocity) };
         self.guard_hit(start, direction, far, rider_far, owner, ignore, None)
             .is_some_and(|hit| self.w.redirect_projectile(GuardProjectile::Bullet(r), hit))
     }
@@ -741,18 +751,11 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             self.remove_round(r);
             return;
         }
-        // Everything meets water coming down through it.
-        if let Some(wet) = self.w.water_crossing(previous, position) {
-            let blast = self.ord(def).explosion_impact.clone();
-            if blast.truthy() {
-                self.w.explosion(&blast, add_scaled(wet, UP, 0.2), owner);
-            }
-            self.remove_round(r);
-            return;
-        }
+        // A fast round can cross a room in one step. Test the part above water before ending it there.
+        let wet = self.w.water_crossing(previous, position);
         // Curved rounds test all geometry; straight rounds test moving
         // bodies over each segment in addition to their cached static impact.
-        let ray = sub(position, previous);
+        let ray = sub(wet.unwrap_or(position), previous);
         let length = math::length(ray);
         if length > 1e-6 {
             let ray = divide(ray, length);
@@ -770,7 +773,14 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
                 match self.cast_units(previous, ray, hit.map_or(length, |h| h.distance), owner, None, ignore_body, None, true) {
                     Some(u) => Some(u),
                     None => {
-                        let far = if kind == RoundKind::Bullet { length + js_max(life, 0.0) * math::length(velocity) } else { f64::INFINITY };
+                        // Looking through a mount can extend beyond this step, but never through water.
+                        let far = if wet.is_some() {
+                            length
+                        } else if kind == RoundKind::Bullet {
+                            length + js_max(life, 0.0) * math::length(velocity)
+                        } else {
+                            f64::INFINITY
+                        };
                         self.rider_behind(previous, ray, hit, far, owner, None, ignore_body, kind == RoundKind::Bullet)
                     }
                 }
@@ -818,6 +828,14 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
                 self.remove_round(r);
                 return;
             }
+        }
+        if let Some(wet) = wet {
+            let blast = self.ord(def).explosion_impact.clone();
+            if blast.truthy() {
+                self.w.explosion(&blast, add_scaled(wet, UP, 0.2), owner);
+            }
+            self.remove_round(r);
+            return;
         }
         if life <= 0.0 {
             // A round that has reached the impact its launch found bursts there a tick on, by its
@@ -1199,8 +1217,52 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         }
     }
 
+    /// The collision matrix includes a ground vehicle's pitch and roll.
+    /// Its heading alone would leave the contact behind on a slope.
+    fn attach_to_hull(&mut self, r: Ref<Grenade>, hull: Ref<Vehicle>) {
+        let Some(v) = self.s().vehicle.get(hull).filter(|v| v.alive) else { return };
+        let (life, matrix) = (v.target_generation, v.matrix);
+        let mut inverse = three::Matrix4 { elements: matrix };
+        if inverse.determinant() == 0.0 { return; }
+        inverse.invert();
+        let g = self.grenade(r);
+        g.carrier = Some(hull);
+        g.carrier_life = life;
+        g.carrier_matrix = matrix;
+        g.carried = crate::collision::apply_matrix4(&inverse.elements, g.position);
+        g.carried_rotation = multiply(hull_rotation(&inverse), g.quaternion);
+    }
+
+    /// Move before checking the fuse so even the final tick's blast is on the hull.
+    fn carry_grenade(&mut self, r: Ref<Grenade>, hull: Ref<Vehicle>, dt: f64) {
+        let store = self.s();
+        let g = store.grenade.get_mut(r).expect("a live grenade");
+        let Some(v) = store.vehicle.get(hull).filter(|v| v.alive && v.target_generation == g.carrier_life) else {
+            // Resume flight from the last contact with its last velocity.
+            g.carrier = None;
+            g.resting = false;
+            g.slow = 0.0;
+            return;
+        };
+        g.previous = g.position;
+        if v.matrix == g.carrier_matrix {
+            // No round trip through the inverse for a stationary vehicle.
+            g.velocity = [0.0; 3];
+            return;
+        }
+        g.carrier_matrix = v.matrix;
+        g.position = crate::collision::apply_matrix4(&v.matrix, g.carried);
+        g.quaternion = multiply(hull_rotation(&three::Matrix4 { elements: v.matrix }), g.carried_rotation);
+        if dt > 0.0 {
+            g.velocity = divide(sub(g.position, g.previous), dt);
+        }
+    }
+
     /// stepGrenade.
     fn step_grenade(&mut self, r: Ref<Grenade>, dt: f64) {
+        if let Some(hull) = self.grenade(r).carrier {
+            self.carry_grenade(r, hull, dt);
+        }
         let def = self.grenade(r).def;
         let fuse_life = self.ord(def).life_span.or(0.0);
         let (resting, age) = {
@@ -1349,8 +1411,12 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             }
             g.velocity = [0.0, 0.0, 0.0];
             g.resting = true;
-            if let Some(body) = hit.body.filter(|_| swbf2) {
-                self.w.attach_grenade(r, body);
+            if let Some(body) = hit.body {
+                if let Some(hull) = self.w.hull_of(body) {
+                    self.attach_to_hull(r, hull);
+                } else if swbf2 {
+                    self.w.attach_grenade(r, body);
+                }
             }
             return;
         }
@@ -1464,6 +1530,12 @@ fn orient(velocity: Vec3, quaternion: &mut Quat) {
     *quaternion = from_basis(right, up, forward);
 }
 
+fn hull_rotation(matrix: &three::Matrix4) -> Quat {
+    let mut q = three::Quaternion::default();
+    q.set_from_rotation_matrix(matrix).normalize();
+    [q.x, q.y, q.z, q.w]
+}
+
 /// healthScale for the share of an item's blast.
 pub fn blast_distance(position: Vec3, center: Vec3, radius: f64) -> f64 {
     distance_to(center, position) - 0.5 * radius
@@ -1498,9 +1570,14 @@ mod beam_tests {
         // Where each blast went off.
         blasts: Vec<Vec3>,
         body_hits: Vec<(Ref<Body>, DefArg)>,
+        // A saber turns rounds away, and has turned away this many (none: nobody guards).
+        deflected: Option<u32>,
     }
 
     impl World for FakeBeamWorld {
+        fn infantry_projectiles(&self) -> bool { true }
+        fn guard_active(&self) -> bool { self.deflected.is_some() }
+        fn redirect_projectile(&mut self, _: GuardProjectile, _: UnitHit) -> bool { self.deflected = self.deflected.map(|n| n + 1); true }
         fn battle_family(&self) -> bfe_family::GameFamily { self.family.unwrap_or(bfe_family::GameFamily::Swbf1) }
         fn hull_of(&mut self, _: Ref<Body>) -> Option<Ref<Vehicle>> { self.hull }
         fn building_state(&mut self, _: Ref<Body>) -> Option<crate::battle::props::State> { self.building }
@@ -1510,18 +1587,23 @@ mod beam_tests {
         fn store_mut(&mut self) -> &mut Store { &mut self.store }
         fn strings_mut(&mut self) -> &mut Strings { &mut self.strings }
         fn definitions(&self) -> &Defs { &self.defs }
-        fn cast(&mut self, _: Vec3, _: Vec3, far: f64, _: Out, _: Nullable<Ref<Body>>, _: Option<bool>) -> Option<Hit> {
+        fn cast(&mut self, _: Vec3, _: Vec3, far: f64, out: Out, _: Nullable<Ref<Body>>, fixed: Option<bool>) -> Option<Hit> {
             self.cast_far = Some(far);
-            self.static_hit.filter(|hit| hit.distance <= far)
+            self.static_hit.filter(|hit| hit.distance <= far && out == Out::Hit && !(fixed == Some(true) && self.hull.is_some()))
         }
-        fn cast_moving(&mut self, _: Vec3, _: Vec3, _: f64, _: Out, _: Nullable<Ref<Body>>) -> Option<Hit> { None }
+        fn cast_moving(&mut self, _: Vec3, _: Vec3, far: f64, out: Out, _: Nullable<Ref<Body>>) -> Option<Hit> {
+            self.static_hit.filter(|hit| self.hull.is_some() && hit.distance <= far && out == Out::Hit)
+        }
         fn raycast_units(&mut self, _: Vec3, _: Vec3, far: f64, _: OrdnanceOwner, _: Option<f64>, _: Option<Ref<Body>>, _: Option<Ref<Vehicle>>, _: bool) -> Option<UnitHit> {
             self.pierce_hits.first().copied().filter(|u| u.distance < far)
         }
         fn raycast_units_piercing(&mut self, _: Vec3, _: Vec3, far: f64, _: OrdnanceOwner, _: Option<f64>, _: Option<Ref<Body>>) -> Vec<UnitHit> {
             self.pierce_hits.iter().copied().filter(|u| u.distance <= far).collect()
         }
-        fn rider_mount(&mut self, _: Nullable<Ref<Body>>) -> Option<RiderMount> { None }
+        fn rider_mount(&mut self, body: Nullable<Ref<Body>>) -> Option<RiderMount> {
+            let Nullable::Value(_) = body else { return None };
+            Some(RiderMount { vehicle: self.hull?, bound_radius: 1.0, body })
+        }
         fn fat_query(&mut self, _: Vec3, _: f64, _: OrdnanceOwner, _: &RefSet<Unit>, _: Option<Ref<Body>>) -> Option<Vec<Ref<Unit>>> { None }
         fn unit_sphere(&mut self, _: Ref<Unit>) -> Option<(Vec3, f64)> { None }
         fn is_droid(&mut self, _: Ref<Unit>) -> bool { false }
@@ -1560,7 +1642,7 @@ mod beam_tests {
         fn owner_key(&mut self, _: ItemOwner) -> String { String::new() }
         fn drop_roll(&mut self) -> f64 { 1.0 }
         fn explode(&mut self, _: &Field, _: Vec3, _: ItemOwner) {}
-        fn watch(&mut self, _: usize, _: f64) -> Watched { Watched { relation: 0.0, center: [0.0; 3], radius: 0.0, velocity: [0.0; 3] } }
+        fn watch(&mut self, _: usize, _: f64) -> Watched { Watched { relation: 0.0, immune: false, center: [0.0; 3], radius: 0.0, velocity: [0.0; 3] } }
         fn standing(&mut self, _: usize) -> Vec3 { [0.0; 3] }
         fn give(&mut self, _: usize, _: DefId) -> bool { false }
         fn pickup(&mut self, _: DefId, _: Vec3) {}
@@ -1596,7 +1678,7 @@ mod beam_tests {
                 UnitHit { unit: u3, distance: 75.0, point: [0.0, 1.0, 75.0], normal: [0.0, 0.0, -1.0], part: Nullable::Value(HitPart::Body) },
             ],
             damaged: Vec::new(),
-            turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new(), body_hits: Vec::new(),
+            turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new(), body_hits: Vec::new(), deflected: None,
         };
         let mut cx = Cx::new(&mut world);
         cx.fire_round(DefId(0), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 0.0, None, None);
@@ -1632,7 +1714,7 @@ mod beam_tests {
             let static_hit = floor.map(|y| Hit { distance: 1. - y, point: [0., y, 0.], normal: UP, terrain: true, body: None });
             let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
                 static_hit, pierce_hits: vec![hit], damaged: Vec::new(), turrets: Vec::new(), family: Some(bfe_family::GameFamily::Swbf2),
-                hull: None, building: None, water: Some([0., 0.4, 0.]), blasts: Vec::new(), body_hits: Vec::new() };
+                hull: None, building: None, water: Some([0., 0.4, 0.]), blasts: Vec::new(), body_hits: Vec::new(), deflected: None };
             let mut cx = Cx::new(&mut world);
             cx.fire_round(DefId(0), [0., 1., 0.], [0., -1., 0.], OrdnanceOwner::Player, None, None, BeamSource::Null, 0., None, None);
             cx.update(1. / 60.);
@@ -1673,7 +1755,7 @@ mod beam_tests {
             let static_hit = Some(Hit { distance: 0.5, point: [0., 0., 0.], normal: UP, terrain: false, body: Some(body) });
             let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
                 static_hit, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: Some(bfe_family::GameFamily::Swbf2),
-                hull: hull.then(|| Ref::new(2, 1)), building, water: None, blasts: Vec::new(), body_hits: Vec::new() };
+                hull: hull.then(|| Ref::new(2, 1)), building, water: None, blasts: Vec::new(), body_hits: Vec::new(), deflected: None };
             let mut cx = Cx::new(&mut world);
             cx.fire_round(DefId(0), [0., 0.5, 0.], [0., -1., 0.], OrdnanceOwner::Player, None, None, BeamSource::Null, 0., None, None);
             cx.update(1. / 60.);
@@ -1710,7 +1792,7 @@ mod beam_tests {
                 normal: [0., 0., -1.], part: Nullable::Value(HitPart::Body) };
             let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
                 static_hit: None, pierce_hits: vec![hit], damaged: Vec::new(), turrets: Vec::new(), family: Some(family),
-                hull: None, building: None, water: None, blasts: Vec::new(), body_hits: Vec::new() };
+                hull: None, building: None, water: None, blasts: Vec::new(), body_hits: Vec::new(), deflected: None };
             let mut cx = Cx::new(&mut world);
             cx.fire_round(DefId(0), [0., 1., 0.], [0., 0., 1.], OrdnanceOwner::Player, None, None, BeamSource::Null, 0., None, None);
             cx.update(1. / 60.);
@@ -1745,7 +1827,7 @@ mod beam_tests {
         let static_hit = floor.map(|_| Hit { distance: 0.2, point: [0.0, 0.0, 0.0], normal: [0.0, 1.0, 0.0], terrain, body: body.then(|| Ref::new(1, 1)) });
         let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None, static_hit,
             pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family, hull: hull.then(|| Ref::new(2, 1)), building, water,
-            blasts: Vec::new(), body_hits: Vec::new() };
+            blasts: Vec::new(), body_hits: Vec::new(), deflected: None };
         let mut cx = Cx::new(&mut world);
         cx.fire_round(DefId(0), [0.0, 0.3, 0.0], [0.0, -1.0, 0.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 0.0, None, None);
         cx.update(1.0 / 60.0);
@@ -1772,7 +1854,7 @@ mod beam_tests {
             FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
                 static_hit: wall.then_some(Hit { distance: 1.0, point: [0.0, 1.0, 1.0], normal: [0.0, 0.0, -1.0], terrain: false, body: None }),
                 pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None, water: None,
-                blasts: Vec::new(), body_hits: Vec::new() }
+                blasts: Vec::new(), body_hits: Vec::new(), deflected: None }
         };
         let fly = |world: &mut FakeBeamWorld| {
             let mut cx = Cx::new(world);
@@ -1788,6 +1870,64 @@ mod beam_tests {
         fly(&mut world);
         assert_eq!(world.blasts.len(), 1, "one expiry: {:?}", world.blasts);
         assert!((world.blasts[0][2] - 4.0).abs() < 1e-9, "where its life ran out: {:?}", world.blasts);
+    }
+
+    /// A bullet crosses 33 m in one step, so the step can meet a soldier and then the water behind him: the
+    /// soldier is hit (or his saber turns the round away), and only what lies past the waterline is spared.
+    #[test]
+    fn a_bullet_hits_who_stands_before_the_water_it_would_reach_in_the_same_step() {
+        let fired = |distance: f64, deflected: Option<u32>| {
+            let mut defs = Defs::default();
+            defs.ordnance.push(OrdnanceDef::read(|k| match k {
+                "base" => Field::Str("bullet".into()),
+                "Velocity" => Field::Num(2000.0),
+                "LifeSpan" => Field::Num(0.1),
+                "Damage" => Field::Num(65.0),
+                "ExplosionImpact" => Field::Explosion(DefId(0)),
+                _ => Field::Undefined,
+            }));
+            let hit = UnitHit { unit: Ref::new(1, 1), distance, point: [0.0, 1.0, distance], normal: [0.0, 0.0, -1.0], part: Nullable::Value(HitPart::Body) };
+            let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None, static_hit: None,
+                pierce_hits: vec![hit], damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None,
+                water: Some([0.0, 0.0, 20.0]), blasts: Vec::new(), body_hits: Vec::new(), deflected };
+            let mut cx = Cx::new(&mut world);
+            cx.fire_round(DefId(0), [0.0, 1.0, 0.0], [0.0, -0.05, 1.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 0.0, None, None);
+            cx.update(1.0 / 60.0);
+            (world.damaged.len(), world.blasts.iter().map(|b| b[2]).collect::<Vec<_>>(), world.deflected)
+        };
+        assert_eq!(fired(3.0, None), (1, vec![2.8], None), "the soldier before the water is hit");
+        assert_eq!(fired(3.0, Some(0)), (0, vec![], Some(1)), "his saber turns it away");
+        assert_eq!(fired(25.0, None), (0, vec![20.0], None), "it ends in the water before the soldier behind it");
+    }
+
+    #[test]
+    fn the_waterline_limits_the_search_for_a_rider_through_a_mount() {
+        // The mount is 1 m away and the rider 1.5 m away. Move the water across the rider.
+        for (base, guard) in [("bullet", None), ("bullet", Some(0)), ("shell", None)] {
+            for level in [0.0, 0.75] {
+                let mut defs = Defs::default();
+                defs.ordnance.push(OrdnanceDef::read(|k| match k {
+                    "base" => Field::Str(base.into()),
+                    "Velocity" => Field::Num(180.0),
+                    "LifeSpan" => Field::Num(1.0),
+                    "Damage" => Field::Num(10.0),
+                    _ => Field::Undefined,
+                }));
+                let mount = Hit { distance: 1.0, point: [0., 1., 0.], normal: UP, terrain: false, body: Some(Ref::new(1, 1)) };
+                let rider = UnitHit { unit: Ref::new(1, 1), distance: 1.5, point: [0., 0.5, 0.], normal: UP, part: Nullable::Value(HitPart::Body) };
+                let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
+                    static_hit: Some(mount), pierce_hits: vec![rider], damaged: Vec::new(), turrets: Vec::new(),
+                    family: Some(bfe_family::GameFamily::Swbf2), hull: Some(Ref::new(1, 1)), building: None,
+                    water: Some([0., level, 0.]), blasts: Vec::new(), body_hits: Vec::new(), deflected: guard };
+                let mut cx = Cx::new(&mut world);
+                cx.fire_round(DefId(0), [0., 2., 0.], [0., -1., 0.], OrdnanceOwner::Player, None, None, BeamSource::Null, 0., None, None);
+                cx.update(1. / 60.);
+                let dry = level < rider.point[1];
+                assert_eq!(world.deflected, guard.map(|_| u32::from(dry)));
+                assert_eq!(world.damaged.len(), usize::from(dry && guard.is_none()), "{base} at {level}");
+                assert_eq!(world.body_hits.len(), usize::from(!dry));
+            }
+        }
     }
 
     /// The 2005 sticky class holds 1 cm off what it meets and sinks in water at 2 m/s; the 2004 game's
@@ -1825,6 +1965,100 @@ mod beam_tests {
         assert!(bounced(thermal_on_floor(None, true, false, false, None)), "the 2004 rule: the terrain by StickTerrain");
     }
 
+    /// Drive a throw through the normal hit, fuse and explosion paths.
+    fn throw_on_hull(family: bfe_family::GameFamily, building: f64, vehicle: f64) -> FakeBeamWorld {
+        let mut defs = Defs::default();
+        defs.ordnance.push(OrdnanceDef::read(|k| match k {
+            "base" => Field::Str("sticky".into()),
+            "Velocity" => Field::Num(25.0),
+            "LifeSpan" => Field::Num(0.6),
+            "StickBuilding" => Field::Num(building),
+            "StickVehicle" => Field::Num(vehicle),
+            "ExplosionExpire" => Field::Explosion(DefId(0)),
+            _ => Field::Undefined,
+        }));
+        let mut store = Store::default();
+        let body = Ref::new(1, 1);
+        let hull = store.vehicle.insert(Vehicle {
+            body, alive: true, target_generation: 1.0,
+            matrix: three::Matrix4::default().elements, ..Default::default()
+        });
+        let mut world = FakeBeamWorld {
+            store, strings: Strings::default(), defs, cast_far: None,
+            static_hit: Some(Hit { distance: 0.4, point: [1., 0., 0.], normal: UP, terrain: false, body: Some(body) }),
+            pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(),
+            family: Some(family), hull: Some(hull), building: None, water: None,
+            blasts: Vec::new(), body_hits: Vec::new(), deflected: None,
+        };
+        let mut cx = Cx::new(&mut world);
+        cx.fire_round(DefId(0), [1., 0.3, 0.], [0., -1., 0.], OrdnanceOwner::Player, None, None, BeamSource::Null, 0., None, None);
+        cx.update(1. / 60.);
+        world.static_hit = None;
+        world
+    }
+
+    #[test]
+    fn sticky_grenade_follows_the_hull_through_the_blast_tick() {
+        use bfe_family::GameFamily::{Swbf1, Swbf2};
+        let dt = 1. / 60.;
+        for family in [Swbf1, Swbf2] {
+            let mut world = throw_on_hull(family, 1., 1.);
+            let hull = world.hull.unwrap();
+            let r = world.store.ordnance.grenades[0];
+            let contact = world.store.grenade.get(r).unwrap().position;
+            Cx::new(&mut world).update(dt);
+            assert_eq!(world.store.grenade.get(r).unwrap().position, contact);
+            // Quarter turn around Z, including the surface clearance in the turn.
+            let mut matrix = [0., 1., 0., 0., -1., 0., 0., 0., 0., 0., 1., 0., 3., 2., 0., 1.];
+            world.store.vehicle.get_mut(hull).unwrap().matrix = matrix;
+            Cx::new(&mut world).update(dt);
+            let g = world.store.grenade.get_mut(r).unwrap();
+            assert_eq!(g.position, [3. - contact[1], 3., 0.]);
+            assert!(distance_to(apply_quaternion([1., 0., 0.], g.quaternion), UP) < 1e-12);
+            g.fuse = Some(dt);
+            matrix[12] += 5.;
+            world.store.vehicle.get_mut(hull).unwrap().matrix = matrix;
+            Cx::new(&mut world).update(dt);
+            assert_eq!(world.blasts, vec![[8. - contact[1], 3., 0.]]);
+            assert!(world.store.ordnance.grenades.is_empty());
+        }
+    }
+
+    #[test]
+    fn sticky_grenade_drops_when_the_hull_dies_or_its_slot_is_reused() {
+        let dt = 1. / 60.;
+        for next_life in [None, Some(false), Some(true)] {
+            let mut world = throw_on_hull(bfe_family::GameFamily::Swbf2, 1., 1.);
+            let hull = world.hull.unwrap();
+            let r = world.store.ordnance.grenades[0];
+            world.store.vehicle.get_mut(hull).unwrap().matrix[12] = 0.5;
+            Cx::new(&mut world).update(dt);
+            let last = world.store.grenade.get(r).unwrap().position;
+            if let Some(replacement) = next_life {
+                let v = world.store.vehicle.get_mut(hull).unwrap();
+                v.alive = replacement;
+                if replacement { v.target_generation += 1.; }
+                v.matrix[12] = 500.;
+            } else {
+                world.store.vehicle.remove(hull).unwrap();
+            }
+            Cx::new(&mut world).update(dt);
+            let g = world.store.grenade.get(r).unwrap();
+            assert!(!g.resting && g.position[1] < last[1]);
+            assert_eq!(g.position[0], last[0] + 0.5);
+        }
+    }
+
+    #[test]
+    fn bouncing_grenades_keep_the_existing_surface_rules() {
+        use bfe_family::GameFamily::{Swbf1, Swbf2};
+        for (family, building, vehicle) in [(Swbf1, 0., 0.), (Swbf1, 0., 1.), (Swbf2, 1., 0.)] {
+            let world = throw_on_hull(family, building, vehicle);
+            let g = world.store.grenade.get(world.store.ordnance.grenades[0]).unwrap();
+            assert!(!g.resting && g.velocity[1] > 0.);
+        }
+    }
+
     /// A 2005 auto turret standing at `z` on the beam's or round's line (50
     /// health, a half-metre sphere about 0.5 m up), in `world`.
     fn stand_turret(world: &mut FakeBeamWorld, z: f64) -> Ref<crate::gen::Item> {
@@ -1835,7 +2069,7 @@ mod beam_tests {
             base: Field::Str("portableturret".into()), gravity: num(1.0), rebound: num(0.0), friction: num(1.0),
             life_span: Field::Undefined, max_health: num(50.0), health_type: Field::Undefined,
             explosion_death: Field::Undefined, explosion_trigger: Field::Undefined, explosion_expire: Field::Undefined,
-            trigger_radius: Field::Undefined, suppress_radius: Field::Undefined, gifts: Default::default(),
+            trigger_radius: Field::Undefined, suppress_radius: Field::Undefined, trigger_contact: Field::Undefined, gifts: Default::default(),
         });
         world.defs.turrets.resize(def.0 as usize + 1, None);
         world.defs.turrets[def.0 as usize] = Some(TurretDef::from_row(&[0.0; TurretDef::WORDS]));
@@ -1860,7 +2094,7 @@ mod beam_tests {
         }));
         defs.swbf2_tuning.push(Swbf2OrdnanceTuning { range: Some(250.0), pass_through: true, ..Default::default() });
         let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
-            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new(), body_hits: Vec::new() };
+            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new(), body_hits: Vec::new(), deflected: None };
         let near = stand_turret(&mut world, 20.0);
         let far = stand_turret(&mut world, 40.0);
         let mut cx = Cx::new(&mut world);
@@ -1882,7 +2116,7 @@ mod beam_tests {
         }));
         defs.swbf2_tuning.push(Swbf2OrdnanceTuning::default());
         let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
-            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new(), body_hits: Vec::new() };
+            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new(), body_hits: Vec::new(), deflected: None };
         let turret = stand_turret(&mut world, 10.0);
         let mut cx = Cx::new(&mut world);
         cx.fire_round(DefId(0), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 0.0, None, None);
@@ -1906,7 +2140,7 @@ mod beam_tests {
         }));
         defs.swbf2_tuning.push(Swbf2OrdnanceTuning { acceleration: 0.0, ..Default::default() });
         let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
-            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new(), body_hits: Vec::new() };
+            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new(), body_hits: Vec::new(), deflected: None };
         let turret = stand_turret(&mut world, 10.0);
         let mut cx = Cx::new(&mut world);
         cx.fire_round(DefId(0), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 0.0, None, None);
@@ -1942,7 +2176,7 @@ mod beam_tests {
             static_hit: None,
             pierce_hits: Vec::new(),
             damaged: Vec::new(),
-            turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new(), body_hits: Vec::new(),
+            turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new(), body_hits: Vec::new(), deflected: None,
         };
         let mut cx = Cx::new(&mut world);
         cx.fire_round(DefId(0), [0.0, 2.0, 0.0], [0.0, 0.0, 1.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 1.0, None, None);
@@ -2028,7 +2262,7 @@ mod beam_tests {
             fn owner_key(&mut self, _: ItemOwner) -> String { String::new() }
             fn drop_roll(&mut self) -> f64 { 1.0 }
             fn explode(&mut self, _: &Field, _: Vec3, _: ItemOwner) {}
-            fn watch(&mut self, _: usize, _: f64) -> Watched { Watched { relation: 0.0, center: [0.0; 3], radius: 0.0, velocity: [0.0; 3] } }
+            fn watch(&mut self, _: usize, _: f64) -> Watched { Watched { relation: 0.0, immune: false, center: [0.0; 3], radius: 0.0, velocity: [0.0; 3] } }
             fn standing(&mut self, _: usize) -> Vec3 { [0.0; 3] }
             fn give(&mut self, _: usize, _: DefId) -> bool { false }
             fn pickup(&mut self, _: DefId, _: Vec3) {}

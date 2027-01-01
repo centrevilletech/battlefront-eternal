@@ -753,6 +753,10 @@
           "type": "rec:Built|null",
           "mirror": false
         },
+        "control": {
+          "type": "rec:Built|null",
+          "mirror": false
+        },
         "valueBleed": {
           "type": "f64|undefined",
           "js": "desc.valueBleed",

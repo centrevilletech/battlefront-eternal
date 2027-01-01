@@ -86,6 +86,11 @@ pub(super) fn leg_floor(world: &mut World, p: Vec3) -> Option<Vec3> {
     (hit.normal.y > GROUND_NORMAL).then_some(Vec3::new(p.x, hit.point.y, p.z))
 }
 
+/// [`leg_floor`] for a flag carrier's way (not counted in the ray room: `unbudgeted`).
+pub(super) fn carrier_floor(world: &mut World, p: Vec3) -> Option<Vec3> {
+    unbudgeted(world, |world| leg_floor(world, p))
+}
+
 pub(super) fn support(world: &mut World, p: Vec3, above: f64, below: f64) -> Option<Vec3> {
     let hit = cast(
         world,
@@ -155,6 +160,14 @@ fn wall_between_in(world: &mut World, a: Vec3, b: Vec3, within: f64) -> bool {
 /// [`wall_between`] toward `b` standing on its floor already (`b.y`): the one wall ray, counted in the ray room (a
 /// corner step's search, which checks the room first).
 pub(super) fn wall_toward(world: &mut World, a: Vec3, b: Vec3, within: f64) -> bool {
+    wall_ray(world, a, b, within, None)
+}
+
+pub(super) fn exit_wall(world: &mut World, a: Vec3, b: Vec3, feet: Vec3) -> bool {
+    wall_ray(world, a, b, f64::INFINITY, Some(feet))
+}
+
+fn wall_ray(world: &mut World, a: Vec3, b: Vec3, within: f64, feet: Option<Vec3>) -> bool {
     const KNEE: f64 = 0.6;
     if ![a.x, a.y, a.z, b.x, b.y, b.z].into_iter().all(f64::is_finite) {
         return false;
@@ -165,10 +178,21 @@ pub(super) fn wall_toward(world: &mut World, a: Vec3, b: Vec3, within: f64) -> b
     let length = v8math::hypot(v8math::hypot(delta[0], delta[2]), delta[1]);
     let reach = v8math::min(length, within);
     // Points far apart enough to overflow the length give no direction: no ray, no wall.
-    length.is_finite()
-        && length > 0.05
-        && reach > 0.0
-        && cast(world, start, delta.map(|x| x / length), reach).is_some_and(|hit| hit.normal.y.abs() < 0.3)
+    if !(length.is_finite() && length > 0.05 && reach > 0.0) {
+        return false;
+    }
+    let d = delta.map(|x| x / length);
+    let hit = if let Some(p) = feet {
+        count_ray(world);
+        let id = crate::units::f3::collision_world_in(&world.units);
+        crate::units::native::cast_approach_in(
+            world, id, &Vector3::new(start.x, start.y, start.z),
+            &Vector3::new(d[0], d[1], d[2]), reach, [p.x, p.y, p.z],
+        )
+    } else {
+        cast(world, start, d, reach)
+    };
+    hit.is_some_and(|hit| hit.normal.y.abs() < 0.3)
 }
 
 /// Spacing of the drop samples along a short walk.

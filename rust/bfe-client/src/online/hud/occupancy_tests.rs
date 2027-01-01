@@ -394,6 +394,22 @@ fn a_hull_on_the_map_shows_by_whoever_holds_it() {
     }
 }
 
+/// Team zero stays visible on the map even outside sensor range. Boarding restores the crew's visibility rules.
+#[test]
+fn neutral_vehicles_show_even_outside_sensor_range() {
+    for local in [true, false] {
+        let (mut hud, mut model) = (hud(), screen());
+        let (mut world, mut receiver) = (Authority::default(), client(local));
+        let mut look = |team: f64, seat: Option<(u32, usize)>, x: f64, expected: &[Color], what: &str| {
+            world.tick(&mut receiver, local, &[rider(OWN, 1., None), rider(2, 1., seat), hull(20, 1, TANK, team, x, 2)]);
+            same(&draw(&mut hud, &mut model, &receiver), 0, &[], expected, &format!("{what} (local: {local})"));
+        };
+        look(0., None, 100., &[GRAY], "far away");
+        look(1., Some((20, 0)), 100., &[GREEN], "a friend drives it");
+        look(0., None, 100., &[GRAY], "left out of sensor range");
+    }
+}
+
 #[test]
 fn an_enemy_who_takes_our_hull_out_of_sensor_range_is_not_given_away() {
     for (local, class) in [(true, TANK), (false, TANK), (false, WALKER)] {
@@ -1111,6 +1127,26 @@ fn a_player_who_changes_sides_does_not_still_see_his_old_sides_vehicles() {
         assert_eq!(tick(2, 100., Some(now)).0, 1);
         assert_eq!([tick(2, 40., None).0, tick(2, 100., None).0], [1, 1]);
         assert_eq!(tick(1, 100., None).0, 1);
+    }
+}
+
+#[test]
+fn the_radar_uses_the_disguise_only_for_the_opposing_army() {
+    let mut hud = hud();
+    hud.unit_defs[1] = hud.unit_defs[0];
+    hud.unit_defs[1][U::TEXTURE] = 42.;
+    let mut receiver = client(false);
+    receiver.control_family = Swbf2;
+    let mut row = [0.; r::STRIDE];
+    (row[r::KIND], row[r::ID], row[r::GENERATION], row[r::TEAM], row[r::HEALTH]) = (k::SOLDIER.into(), 3., 1., 2., 80.);
+    receiver.set_test_row(1, row);
+    receiver.set_test_disguise(3, 1, 1);
+    let mut x = vec![0.; hud_model::INPUT_LEN];
+    for (viewer, expected) in [(1, (1., 42.)), (2, (2., 0.)), (0, (2., 0.))] {
+        receiver.own.team = viewer;
+        hud.publish_units(&mut x, &receiver);
+        let shown = &x[hud_model::UNITS..];
+        assert_eq!((shown[U::TEAM], shown[U::TEXTURE]), expected);
     }
 }
 

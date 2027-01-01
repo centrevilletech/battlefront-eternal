@@ -13,11 +13,18 @@ use std::time::{Duration, Instant};
 
 const YARD: &str = "swbf2/yard:cw:eli";
 
+// Win on the first 40-point turn (1.5 s). Game over and the end sequence
+// still take nine seconds of simulation before the 3.5 s wait for a ballot.
+fn short_battle() -> bfe_server::config::ModeRules {
+    bfe_server::config::ModeRules { hero_assault_score: Some(40), ..Default::default() }
+}
+
 /// The service binary on a rotation, on ports of its own.
 struct Service {
     child: std::process::Child,
     dir: PathBuf,
     admin: u16,
+    _reservation: UdpSocket,
     game: SocketAddr,
     key: [u8; 32],
 }
@@ -35,16 +42,24 @@ impl Service {
         common::invented_mission(&bfe_family::GameFamily::Swbf2.content_dir(&root), &["cw", "gcw"]);
         Self::run(dir, &root, rotation, ServerConfig {
             ai: "off".into(),
-            // Forty points every second and a half: won six seconds in.
-            mode_rules: bfe_server::config::ModeRules { hero_assault_score: Some(160), ..Default::default() },
+            mode_rules: short_battle(),
             ..settings
         }, env!("CARGO_BIN_EXE_bfeserver").as_ref())
     }
 
     /// `binary` serving `rotation` from the prepared `root`, with the rules of `config`.
     fn run(dir: PathBuf, root: &std::path::Path, rotation: &[&str], config: ServerConfig, binary: &std::ffi::OsStr) -> Self {
-        let game = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap();
-        let admin = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
+        // Keep the pair reserved across processes on the one socket the child
+        // never needs (admin UDP). Stay below the usual ephemeral range so an
+        // outgoing /info connection cannot take the game port during startup.
+        let (admin, game, reservation) = (20_000..30_000).step_by(2).find_map(|admin| {
+            let reservation = UdpSocket::bind((Ipv4Addr::LOCALHOST, admin)).ok()?;
+            let game = SocketAddr::from((Ipv4Addr::LOCALHOST, admin + 1));
+            TcpListener::bind((Ipv4Addr::LOCALHOST, admin)).ok()?;
+            TcpListener::bind(game).ok()?;
+            UdpSocket::bind(game).ok()?;
+            Some((admin, game, reservation))
+        }).expect("free operator and game ports");
         ServerConfig {
             data: root.to_string_lossy().into_owned(),
             rotation: rotation.iter().map(|entry| entry.to_string()).collect(),
@@ -69,7 +84,7 @@ impl Service {
             .stderr(log)
             .spawn()
             .unwrap();
-        Self { child, dir, admin, game, key }
+        Self { child, dir, admin, game, key, _reservation: reservation }
     }
 
     fn info(&self) -> Option<Value> {
@@ -270,16 +285,46 @@ fn the_operators_skip_during_the_results_is_next_for_everyone() {
 }
 
 #[test]
+fn a_press_accepted_before_a_load_failure_is_kept_for_the_replacement() {
+    use bfe_server::{next_battle::Tally, udp_server::UdpGameServer};
+
+    let mut server = UdpGameServer::bind(
+        0, Some("127.0.0.1"), Identity::generate().unwrap(), 1, 1, 100_000, String::new(), String::new(),
+    ).unwrap();
+    let mut tally = Tally::new("broken", [("player".into(), 1)].into_iter());
+    assert!(tally.press("player", 1, "broken"));
+    server.next_battle = Some(tally);
+    server.await_next_battle("replacement");
+    let kept = server.next_battle.unwrap();
+    assert!(kept.everyone());
+    let message = kept.message("player", 3000.);
+    assert_eq!(message["match"], "replacement");
+    assert_eq!(message["pressed"], true);
+}
+
+#[test]
 fn a_next_battle_that_does_not_load_gives_way_to_the_one_after_it() {
     let service = Service::start("broken", &[YARD, "swbf1/nab2:rep:conquest", YARD]);
     let mut one = service.join(&mut []);
     // The map breaks while the battle before it is played.
     std::fs::write(service.dir.join("content/maps/nab2/map.json"), "{").unwrap();
     let ended = results(&mut [&mut one], &service, 1);
-    let announced = |p: &Player, map: &str| p.last("match").unwrap()["query"].as_str().unwrap().contains(map);
-    one.press();
-    until(10, &mut [&mut one], &service, "another battle", |p| announced(p[0], "swbf2/yard").then_some(()));
-    until(5, &mut [&mut one], &service, "the press kept", |p| (p[0].last("next-battle").unwrap()["match"] == p[0].next() && p[0].tally() == Some((1, 1))).then_some(()));
+    let pressed = one.last("next-battle").unwrap()["match"].clone();
+    one.send(json!({"type": "next-battle", "match": pressed}));
+    until(10, &mut [&mut one], &service, "another battle", |p| {
+        (p[0].announced("swbf2/yard") && p[0].last("next-battle")?["match"] == p[0].next()).then_some(())
+    });
+    // The load can fail before the press reaches the server. Only press for
+    // the replacement if the first press was stale. If the server already
+    // shortened the wait for that press, the replacement must keep it.
+    if pressed != one.next() && one.tally() == Some((0, 1)) {
+        assert!(!service.log().contains("every player is ready"), "lost an accepted press");
+        one.press();
+    }
+    until(5, &mut [&mut one], &service, "the press kept", |p| {
+        let tally = p[0].last("next-battle")?;
+        (tally["match"] == p[0].next() && tally["pressed"] == true && p[0].tally() == Some((1, 1))).then_some(())
+    });
     let took = next_runs(&mut [&mut one], &service, ended);
     println!("the battle after a broken one {took:.1} s after the end");
     assert!(took < 13., "{took}");
@@ -515,7 +560,7 @@ fn a_voted_battle_that_is_gone_or_refused_gives_way_and_the_rotation_goes_on() {
         std::fs::write(&map, yard.to_string()).unwrap();
         let service = Service::run(dir, &root, &rotation, ServerConfig {
             ai: "off".into(),
-            mode_rules: bfe_server::config::ModeRules { hero_assault_score: Some(160), ..Default::default() },
+            mode_rules: short_battle(),
             map_vote: config.map_vote, scenarios: config.scenarios.clone(), ..Default::default()
         }, env!("CARGO_BIN_EXE_bfeserver").as_ref());
         let saved = std::fs::read(bfe_server::config::config_path_in(&service.dir)).unwrap();
@@ -555,7 +600,7 @@ fn the_operators_skip_ends_a_vote_with_the_choice_so_far_and_a_restart_overrides
     until(5, &mut [&mut one, &mut two], &service, "the vote", |p| (p[1].last("map-ballot")?["vote"]["counts"]["votes"].as_array()?.iter().any(|n| n == 1)).then_some(()));
     assert!(ask("restart", &one.token).is_err(), "the battle is over");
     assert_eq!(ask("skip", &one.token).unwrap()["ok"], true);
-    until(3, &mut [&mut one, &mut two], &service, "the choice so far", |p| p[1].announced("side=all").then_some(()));
+    until(3, &mut [&mut one, &mut two], &service, "the choice so far", |p| p.iter().all(|player| player.announced("side=all")).then_some(()));
     assert!(opened.elapsed() < Duration::from_secs(3), "{:?}", opened.elapsed());
     next_runs(&mut [&mut one, &mut two], &service, opened);
     // The next vote, which the operator's restart of the battle ends.

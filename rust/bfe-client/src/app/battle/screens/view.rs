@@ -825,7 +825,7 @@ pub(super) fn observed<R>(
             boost: g.boost.map(|v| gauge(v as f32, v as f32, 1.)),
             slots: std::array::from_fn(|channel| {
                 let loadout = loadouts[channel].as_ref()?;
-                Some(seat_slot(loadout, g.weapons[channel]?, seated.seated_at))
+                Some(seat_slot(loadout, g.weapons[channel]?, seated.seated_at, hud.enhanced_reticle()))
             }),
             landing,
             flight: match g.flight_state {
@@ -1033,7 +1033,7 @@ fn recon_body<'a>(droid: &ReconHud, guns: &'a [Option<Loadout>; 2], role: Role, 
         yaw: Sample::steady(droid.yaw),
         reticle: guns[0].as_ref().map_or("", |l| l.reticle.as_str()),
         slots: std::array::from_fn(|i| {
-            let mut slot = seat_slot(guns[i].as_ref()?, droid.weapons[i]?, 0);
+            let mut slot = seat_slot(guns[i].as_ref()?, droid.weapons[i]?, 0, false);
             slot.changed_at = None;
             Some(slot)
         }),
@@ -1043,18 +1043,21 @@ fn recon_body<'a>(droid: &ReconHud, guns: &'a [Option<Loadout>; 2], role: Role, 
 /// A weapon of the player's hull seat as the screens draw it: its 2005 name, picture and
 /// count from its definition's loadout, heat and refire from this frame's prediction. Its name
 /// shows from when he took the seat.
-fn seat_slot<'a>(loadout: &'a Loadout, weapon: SeatWeapon, changed: u32) -> Slot<'a> {
+fn seat_slot<'a>(loadout: &'a Loadout, weapon: SeatWeapon, changed: u32, enhanced: bool) -> Slot<'a> {
     let unlimited = loadout.rounds <= 0. || weapon.bottomless || weapon.reserve.is_infinite();
     let count = |share: f64| (!unlimited && share.is_finite()).then(|| (share * loadout.rounds.max(1.) + 0.5).floor() as u32);
     let share = |value: f64| {
         let value = value.clamp(0., 1.) as f32;
         gauge(value, value, 1.)
     };
+    // Keep the heat display legible between rapid shots. Classic follows
+    // DisplayRefire even when the entire countdown lasts only a few frames.
+    let rapid = enhanced && weapon.heats && weapon.bottomless && weapon.shot_delay < 0.45;
     let refire = if weapon.heats && weapon.overheated {
         Some(share(weapon.heat))
     } else if weapon.reload_left > 0. && weapon.reload_time > 0. {
         Some(share(weapon.reload_left / weapon.reload_time))
-    } else if loadout.display_refire && weapon.shot_delay > 0. && weapon.wait > 0. {
+    } else if !rapid && loadout.display_refire && weapon.shot_delay > 0. && weapon.wait > 0. {
         Some(share(weapon.wait / weapon.shot_delay))
     } else {
         None
@@ -1456,6 +1459,32 @@ mod tests {
     }
 
     #[test]
+    fn rapid_heat_guns_keep_their_heat_without_flashing_the_enhanced_refire_ring() {
+        let gun = loadout(0., true);
+        let shot = SeatWeapon {
+            definition: 1, clip: 1., reserve: f64::INFINITY, bottomless: true,
+            heats: true, heat: 0.125, overheated: false, wait: 0.15, shot_delay: 0.15,
+            reload_left: 0., reload_time: 0., charging: false, charge: 0.,
+        };
+        for (wait, heat, fraction) in [(0.15, 0.125, 1.), (0.075, 0.09, 0.5), (0.15, 0.175, 1.)] {
+            let state = SeatWeapon { wait, heat, ..shot };
+            let classic = seat_slot(&gun, state, 0, false);
+            assert_eq!(classic.refire.unwrap().value.current, fraction);
+            let enhanced = seat_slot(&gun, state, 0, true);
+            assert!(enhanced.clip.is_none() && enhanced.rounds.is_none());
+            assert_eq!(enhanced.heat.unwrap().value.current, heat as f32);
+            assert!(enhanced.refire.is_none());
+        }
+        for state in [
+            SeatWeapon { overheated: true, ..shot },
+            SeatWeapon { reload_left: 0.3, reload_time: 0.6, ..shot },
+            SeatWeapon { shot_delay: 0.45, ..shot },
+        ] {
+            assert!(seat_slot(&gun, state, 0, true).refire.is_some());
+        }
+    }
+
+    #[test]
     fn seat_slot_respects_infinite_reserve_clip_ring_and_display_refire() {
         let base_weapon = SeatWeapon {
             definition: 10,
@@ -1474,7 +1503,7 @@ mod tests {
         };
         // Infinite reserve shows infinity disc (rounds = None), keeps clip ring, and obeys DisplayRefire.
         let chin_loadout = loadout(2.0, true);
-        let chin = seat_slot(&chin_loadout, base_weapon, 100);
+        let chin = seat_slot(&chin_loadout, base_weapon, 100, true);
         assert_eq!(chin.rounds, None);
         assert!(chin.clip.is_some());
         assert!((chin.refire.unwrap().value.current - 0.5).abs() < 1e-6);
@@ -1484,6 +1513,7 @@ mod tests {
             &laser_loadout,
             SeatWeapon { heats: true, heat: 0.4, bottomless: true, ..base_weapon },
             100,
+            true,
         );
         assert_eq!(laser.rounds, None);
         assert!(laser.heat.is_some());
@@ -1492,13 +1522,14 @@ mod tests {
             &laser_loadout,
             SeatWeapon { heats: true, heat: 0.9, overheated: true, bottomless: true, ..base_weapon },
             100,
+            true,
         );
         assert!(hot.overheated && hot.refire.is_some());
         // The anti-air cannon (two rounds a clip, no heat, endless reserve): the
         // ticks follow the clip round by round, full before the salvo's first
         // round, half with one round left, and the refire ring counts its delay.
         let aa_loadout = loadout(2.0, true);
-        let aa = |clip: f64, wait: f64| seat_slot(&aa_loadout, SeatWeapon { clip, wait, shot_delay: 4.0, ..base_weapon }, 100);
+        let aa = |clip: f64, wait: f64| seat_slot(&aa_loadout, SeatWeapon { clip, wait, shot_delay: 4.0, ..base_weapon }, 100, true);
         assert_eq!(aa(1.0, 0.0).clip.map(|g| g.value.current), Some(1.0), "full clip before the left round");
         assert_eq!(aa(0.5, 0.0).clip.map(|g| g.value.current), Some(0.5), "half with one round left");
         assert_eq!(aa(0.0, 4.0).clip.map(|g| g.value.current), Some(0.0), "spent clip");

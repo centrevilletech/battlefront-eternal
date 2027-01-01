@@ -12,6 +12,7 @@
 //! rate with zero per-frame heap allocations once warm.
 
 use super::{checkpoint::Arsenal, receiver::Receiver};
+use crate::graphics::actors::sleeve::{self, ArmEnd, Cuff};
 use crate::render_bridge::Bridge;
 use bfe_content::{battle::SideFiles, Value as Source};
 use bfe_content_native::{
@@ -836,29 +837,38 @@ fn resolve_weapon_texture(
     path.map(|p| library.load(&p)).transpose()
 }
 
+fn model_records<'a>(side: &'a SideFiles, name: &str) -> Option<&'a [Source]> {
+    let models = side.weapons.get("models")?.as_object()?;
+    models.get(name).or_else(|| {
+        models.entries().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|p| p.1)
+    })?.as_array()
+}
+
+/// The battle moves the played side to the front. Recover the authored
+/// order once for dedicated first-person models shared across packages.
+fn weapon_sides<'a>(sides: &'a [SideFiles], mission: Option<&Source>) -> Vec<&'a SideFiles> {
+    let mut ordered: Vec<_> = sides.iter().collect();
+    if let Some(names) = mission.and_then(|m| m.get("sides")).and_then(Source::as_array) {
+        ordered.sort_by_key(|side| names.iter().position(|n| {
+            n.as_str().is_some_and(|name| name.eq_ignore_ascii_case(&side.name))
+        }).unwrap_or(names.len()));
+    }
+    ordered
+}
+
+/// The first package to supply a dedicated model owns its geometry and
+/// muzzle. A model shared with third person stays with the soldier's side.
+fn weapon_owner<'a>(holder: &'a SideFiles, ordered: &[&'a SideFiles], hires: &str, geom: &str) -> &'a SideFiles {
+    if hires.is_empty() || hires.eq_ignore_ascii_case(geom) { return holder; }
+    ordered.iter().copied().find(|side| model_records(side, hires).is_some()).unwrap_or(holder)
+}
+
 fn find_model_records<'a>(
     side: &'a SideFiles,
     all_sides: &'a [SideFiles],
     model_name: &str,
 ) -> Option<(&'a SideFiles, &'a [Source])> {
-    let lookup = |s: &'a SideFiles| -> Option<&'a [Source]> {
-        let models = s.weapons.get("models")?.as_object()?;
-        models
-            .get(model_name)
-            .or_else(|| {
-                models
-                    .entries()
-                    .find(|(k, _)| k.eq_ignore_ascii_case(model_name))
-                    .map(|p| p.1)
-            })?
-            .as_array()
-    };
-    if let Some(records) = lookup(side) {
-        return Some((side, records));
-    }
-    all_sides
-        .iter()
-        .find_map(|other| lookup(other).map(|records| (other, records)))
+    std::iter::once(side).chain(all_sides).find_map(|s| model_records(s, model_name).map(|records| (s, records)))
 }
 
 fn load_weapon_parts(
@@ -1198,6 +1208,8 @@ impl Prepared {
         }
 
         // Load high-res weapon parts and metadata for every weapon in the battle.
+        let battle = &content.content.battle;
+        let ordered = weapon_sides(&battle.sides, battle.mission());
         let mut weapons = Vec::with_capacity(defs.weapons.len());
         let mut by_weapon_id = vec![Vec::new(); classes.len()];
         for (idx, weapon) in defs.weapons.iter().enumerate() {
@@ -1236,7 +1248,8 @@ impl Prepared {
             let chosen_model = if !hires.is_empty() { hires } else { geom };
             let all_sides = &content.content.battle.sides;
             let texture_paths = &content.texture_paths;
-            let mut parts = if let Some(s) = side {
+            let owner = side.map(|s| weapon_owner(s, &ordered, hires, geom));
+            let mut parts = if let Some(s) = owner {
                 load_weapon_parts(s, all_sides, texture_paths, chosen_model, &mut content.textures, &mut budget)?
             } else {
                 Vec::new()
@@ -1246,7 +1259,7 @@ impl Prepared {
                     parts = load_weapon_parts(s, all_sides, texture_paths, geom, &mut content.textures, &mut budget)?;
                 }
             }
-            let fire_point = side
+            let fire_point = owner
                 .and_then(|s| weapon_fire_point(s, all_sides, hires, geom))
                 .or_else(|| muzzle_point(weapon.muzzle.as_ref()));
             let flash_length = def["FlashLength"]
@@ -1346,7 +1359,12 @@ impl Prepared {
                 bridge.r.core.state.reset();
             }
             let mut parts = Vec::with_capacity(rig.parts.len());
+            let mut ends = Vec::new();
             for part in rig.parts {
+                if let Some((cuff, mesh)) = rig.bones.get(part.bone).and_then(|bone| Cuff::admit(&part.geometry, &bone.name)) {
+                    let (row, blended) = register_view_part(bridge, textures, mesh, part.material.clone(), Cuff::JOINTS)?;
+                    ends.push(ArmEnd::new(cuff, part.bone, row, blended));
+                }
                 let (row, blended) = register_view_part(bridge, textures, part.geometry, part.material, rig.bones.len())?;
                 if let Some(bone) = rig.bones.get(part.bone) {
                     bridge.actors.admit_arm(&bone.name, &row);
@@ -1357,7 +1375,12 @@ impl Prepared {
                     blended,
                 });
             }
+            let closes = sleeve::closes(parts.iter().filter_map(|part| {
+                Some((rig.bones.get(part.bone)?.name.as_str(), ends.iter().any(|end| end.at == part.bone)))
+            }));
             rigs.push(RigGpu {
+                ends,
+                closes,
                 bones: rig.bones,
                 root: rig.root,
                 hand: rig.hand,
@@ -1576,6 +1599,9 @@ struct GpuPart {
 }
 
 struct RigGpu {
+    /// What continues the open arm ends in a view wider than the game's own.
+    ends: Vec<ArmEnd>,
+    closes: bool,
     bones: Vec<Bone>,
     root: Option<usize>,
     hand: usize,
@@ -2500,6 +2526,16 @@ impl Views {
         self.classes.get(class)?.map(|binding| binding.fov)
     }
 
+    /// Whether the class's arms can be drawn wider than the game's own picture shows them.
+    pub(crate) fn arms_close(&self, class: usize) -> bool {
+        self.classes.get(class).copied().flatten().is_some_and(|binding| self.rigs[binding.rig].closes)
+    }
+
+    /// Whether the weapon in the hand is held like a launcher.
+    pub(crate) fn drawn_is_bazooka(&self) -> bool {
+        self.weapons.get(self.drawn_weapon).is_some_and(|weapon| weapon.set == SET_BAZOOKA)
+    }
+
     pub fn is_visible(&self) -> bool {
         self.enabled && self.rendered && self.active_class.is_some()
     }
@@ -3391,7 +3427,8 @@ impl Views {
     }
 
     /// Submit the active cockpit or infantry arms and weapon to the view pass.
-    pub fn append(&self, bridge: &mut Bridge) -> (usize, usize) {
+    /// `sleeves`: the view is not the game's own, so the arms' open ends are closed.
+    pub fn append(&self, bridge: &mut Bridge, sleeves: bool) -> (usize, usize) {
         let cockpit = self.cockpits.current();
         if cockpit.is_none() && !self.is_visible() {
             return (0, 0);
@@ -3402,14 +3439,14 @@ impl Views {
         let mut records = 0usize;
         let mut blended_idx = 0usize;
 
-        let bones = if let Some(rig) = rig.filter(|r| r.parts.iter().any(|p| p.row[draw::REC_BONES] != 0.)) {
+        let mut bones = if let Some(rig) = rig.filter(|r| r.parts.iter().any(|p| p.row[draw::REC_BONES] != 0.)) {
             for (i, m) in self.model_mat[..rig.bones.len()].iter().enumerate() {
                 bridge.r.core.bones[i * 16..(i + 1) * 16].copy_from_slice(&m.elements.map(|x| x as f32));
             }
             rig.bones.len()
         } else { 0 };
         let cloak_fade = self.cloak_fade;
-        let mut push_part = |template: &Row, blended: bool, matrix: &[f64; 16], part_id: usize| {
+        let mut push_part = |bridge: &mut Bridge, template: &Row, blended: bool, matrix: &[f64; 16], part_id: usize| {
             if records >= draw::MAX_RECORDS {
                 bridge.r.instances.overflow.note_record_drop(1);
                 return;
@@ -3436,7 +3473,7 @@ impl Views {
 
         if let Some(parts) = cockpit {
             for (i, (row, blend)) in parts.iter().enumerate() {
-                push_part(row, *blend, &self.cockpits.world.elements, i);
+                push_part(bridge, row, *blend, &self.cockpits.world.elements, i);
             }
             return (records, 0);
         }
@@ -3444,7 +3481,7 @@ impl Views {
         for (pi, part) in rig.parts.iter().enumerate() {
             if part.bone < self.world_mat.len() {
                 let world = if part.row[draw::REC_BONES] != 0. { &self.root_world } else { &self.world_mat[part.bone] };
-                push_part(&part.row, part.blended, &world.elements, pi);
+                push_part(bridge, &part.row, part.blended, &world.elements, pi);
             }
         }
 
@@ -3452,7 +3489,22 @@ impl Views {
         if let (Some(hand), Some(weapon)) = (self.hand_world, self.weapons.get(weapon_idx)) {
             let base_id = rig.parts.len();
             for (wi, (row, blended)) in weapon.parts.iter().enumerate() {
-                push_part(row, *blended, &hand, base_id + wi);
+                push_part(bridge, row, *blended, &hand, base_id + wi);
+            }
+        }
+
+        // A headset closes the ends itself, from its own tracked shoulders.
+        if sleeves && !bridge.actors.stereo() {
+            let base_id = rig.parts.len() + self.weapons.get(weapon_idx).map_or(0, |w| w.parts.len());
+            for (i, end) in rig.ends.iter().enumerate().filter(|(_, end)| end.at < self.world_mat.len()) {
+                if bones + Cuff::JOINTS > draw::MAX_BONES {
+                    bridge.r.instances.overflow.note_bone_drop(1);
+                    break;
+                }
+                let part = &self.world_mat[end.at].elements;
+                let row = end.place(part, &bridge.r.core.input, &mut bridge.r.core.bones, bones);
+                bones += Cuff::JOINTS;
+                push_part(bridge, &row, end.blended, part, base_id + i);
             }
         }
 
@@ -4706,6 +4758,23 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(weapon_fire_point(&all_sides[0], &all_sides, "proto_blaster", ""), Some([0.1, 0.2, 0.3]));
         assert_eq!(texture_in_side(&all_sides[1], "shared_tex").as_deref(), Some("sides/side_b/textures/shared_tex.png"));
+
+        let mut played = primary;
+        played.weapons = bfe_content::json::parse(r#"{"models":{"proto_blaster":[{}]},"firePoints":{"proto_blaster":[0.05,0.1,0.15]}}"#).unwrap();
+        let sides = [played, all_sides[1].clone()];
+        for (names, expected, muzzle) in [
+            (r#"{"sides":["SIDE_B","side_a"]}"#, "side_b", [0.1, 0.2, 0.3]),
+            (r#"{"sides":["side_a","side_b"]}"#, "side_a", [0.05, 0.1, 0.15]),
+        ] {
+            let mission = bfe_content::json::parse(names).unwrap();
+            let ordered = weapon_sides(&sides, Some(&mission));
+            let owner = weapon_owner(&sides[0], &ordered, "proto_blaster", "low");
+            assert_eq!(find_model_records(owner, &sides, "proto_blaster").unwrap().0.name, expected);
+            assert_eq!(weapon_fire_point(owner, &sides, "proto_blaster", "low"), Some(muzzle));
+            for high in ["", "PROTO_BLASTER", "missing"] {
+                assert_eq!(weapon_owner(&sides[0], &ordered, high, "proto_blaster").name, "side_a");
+            }
+        }
     }
 
     #[test]

@@ -66,6 +66,9 @@ as complete without them: the desktop app's PLAY NOW, once the core is done.
 The Enhanced sound is recorded as missing (extras), so a later run adds it.
 BFE_LOW_PRIORITY=1 runs the tools at a lower priority (below normal on
 Windows, niceness 10 elsewhere); the steps they start inherit it.
+BFE_CLIENT_PID=<process> ends the run, with every tool it started, soon after
+that program is gone: one that crashed or was ended cannot stop its tools, and
+they would keep the cores, the memory and the folder's lock (follow_client).
 BFE_KEEP_COMPLETE=1 (the menu's background run of the optional work) keeps a
 complete record complete while the run goes on, so a run stopped for a battle
 does not leave the game looking unfinished; the end of the run records as usual.
@@ -103,6 +106,7 @@ import os
 import queue
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -323,7 +327,7 @@ def run_tool(script, *args, prefix="", env=None):
     child = subprocess.Popen(command, cwd=TOOLS.parent, env=env, stdin=subprocess.DEVNULL if client_lock_requested() else None,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              text=True, encoding="utf-8", errors="replace", bufsize=1, creationflags=step_priority())
-    tail = deque(maxlen=12)
+    tail, full = deque(maxlen=12), []
     for line in child.stdout:
         part = progress_of(line) if item else None
         if part is not None:
@@ -332,8 +336,10 @@ def run_tool(script, *args, prefix="", env=None):
         say(prefix + line.rstrip("\n"))
         if line.strip():
             tail.append(line.strip())
+        if says_full(line):
+            full = [line.strip()]  # an encoder's own words, before its tool's long last ones
     returncode = child.wait()
-    return Ran(returncode == 0, tail, returncode)
+    return Ran(returncode == 0, [*full, *tail], returncode)
 
 
 def why(result):
@@ -345,12 +351,35 @@ def why(result):
     return "It stopped with an error. The preparation log has the details."
 
 
+# What a system says when the drive is full.
+NO_SPACE = ("no space left", "errno 28", "winerror 112", "not enough space on the disk", "disk full", "disk quota",
+            "errno 122")
 # What a system says when it, not the game's files and not these tools, stopped a step: no room, no
 # permission, a file another program holds, no memory.
-COMPUTER_FAULTS = ("no space left", "errno 28", "winerror 112", "disk full", "disk quota", "errno 122",
-                   "permission denied", "errno 13", "access is denied", "winerror 5]", "being used by another process",
+COMPUTER_FAULTS = (*NO_SPACE, "permission denied", "errno 13", "access is denied", "winerror 5]", "being used by another process",
                    "winerror 32", "read-only file system", "errno 30", "write protected", "winerror 19]",
                    "memoryerror", "cannot allocate memory", "winerror 8]", "winerror 1455")
+
+
+# A step that failed with less than this free failed for want of room, whatever it said: the sound
+# library only says "System error".
+LEAST_ROOM = 32 * 1024 * 1024
+
+
+def says_full(line):
+    return any(mark in str(line).lower() for mark in NO_SPACE)
+
+
+def drive_full(result):
+    """Whether a step failed because the drive is full."""
+    if result:
+        return False
+    if any(says_full(line) for line in getattr(result, "tail", None) or ()):
+        return True
+    try:
+        return shutil.disk_usage(PUBLIC).free < LEAST_ROOM
+    except OSError:
+        return False
 
 
 def cause(result):
@@ -649,6 +678,15 @@ def tool_budget(jobs, free=None, total=None):
     return min(zero_memory.budget(free, total), ceiling(jobs))
 
 
+def sound_ceiling(jobs, budget):
+    """Only sound can borrow half the room above 14 GiB *after* the desktop reserve.
+    Even an idle 16 GiB computer (or cgroup) has at most that much, and an unknown
+    budget is only 4 GiB. Cap the increase at 512 MiB per core and 12 GiB in all."""
+    usual = ceiling(jobs)
+    extra = max(0, budget - 14 * zero_memory.GB) // 2
+    return max(usual, min(usual + extra, 512 * jobs * zero_memory.MB, 12 * zero_memory.GB))
+
+
 # The sound process's own memory beside its items (its interpreter and libraries, the battles in hand).
 SOUND_SERVICE_MB = 160
 
@@ -667,7 +705,8 @@ def sound_plan(jobs, free=None, total=None, width=None, held=None):
     # the free memory only the service still to start does (counting it twice there planned a 12-core
     # computer with 2.6 GB free at 256 MB, one item at a time).
     service = min(held, SOUND_SERVICE_MB * zero_memory.MB)
-    room = min(zero_memory.budget(free, total) - service, ceiling(jobs) - held)
+    budget = zero_memory.budget(free, total)
+    room = min(budget - service, sound_ceiling(jobs, budget) - held)
     room = max(256 * zero_memory.MB, int(room * width))
     workers = max(1, round(jobs * width))
     if jobs <= SOUND_SPARE_BELOW:
@@ -681,12 +720,30 @@ SOUND_SPARE_BELOW = 4
 
 
 def sound_most(jobs, width=None, held=None):
-    """The most the sound service's memory may widen to as memory frees up after it started (other
-    steps beside it ending): sound_plan's share of the ceiling, as if all of that were free."""
+    """A tight start can grow to the usual ceiling as other steps finish. Only a larger
+    measured starting plan may exceed this (SoundStage takes the greater of the two)."""
     width = zero_memory.width() if width is None else width
     if held is None:
         held = zero_memory.own_private() + SOUND_SERVICE_MB * zero_memory.MB
     return max(256 * zero_memory.MB, int((ceiling(jobs) - held) * width))
+
+
+def prewarm_sound():
+    """Populate this run's bytecode cache once before workers import their libraries together.
+    A forked pool already imports in its parent. Keep the libraries (and any import failure)
+    out of the long-lived preparation process."""
+    if not os.environ.get("PYTHONPYCACHEPREFIX"):
+        return
+    import multiprocessing
+    if multiprocessing.get_all_start_methods()[0] == "fork":
+        return
+    load = "import sys; sys.path.insert(0, sys.argv[1]); import enhance_audio; enhance_audio.load_libraries()"
+    try:
+        subprocess.run([sys.executable, "-c", load, str(TOOLS)], cwd=TOOLS.parent,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=60, check=True)
+    except (OSError, subprocess.SubprocessError) as error:
+        say(f"Could not prewarm Enhanced sound imports; continuing with normal startup: {error}")
 
 
 class SoundStage:
@@ -724,8 +781,11 @@ class SoundStage:
     def plan_streams(self):
         """enhance_audio.py --plan-streams, once: so the battles may start in any order."""
         with self.planned:
-            if not self.streams_planned and self.session and self.battles:
+            if self.streams_planned:
+                return
+            if self.session and self.battles:
                 run_tool("enhance_audio.py", "--plan-streams", *self.battles, "--stream-session", self.session)
+            prewarm_sound()
             self.streams_planned = True
 
     def at_once(self):
@@ -771,7 +831,7 @@ class SoundStage:
     def _read(self, service):
         """The service's output: each battle's progress and end to the step waiting for it, the rest
         to the log; when it ends, its end to every battle still in its hands."""
-        tail = deque(maxlen=12)
+        tail, full = deque(maxlen=12), []
         for line in service.stdout:
             event = None
             if line.startswith("@@"):
@@ -785,14 +845,16 @@ class SoundStage:
                 if owner is service:
                     if event.get("event") == "battle":
                         ok = bool(event.get("ok"))
-                        answers.put(("end", Ran(ok, event.get("tail") or [], 0 if ok else 1)))
+                        answers.put(("end", Ran(ok, [*full, *(event.get("tail") or [])], 0 if ok else 1)))
                     elif event.get("event") == "progress":
                         answers.put(("progress", event.get("progress")))
                 continue
             say(line.rstrip("\n"))
             if line.strip():
                 tail.append(line.strip())
-        ended = Ran(False, list(tail) or ["The Enhanced sound stopped."], service.wait())
+            if says_full(line):
+                full = [line.strip()]  # the encoder's words: its battle only says that it failed
+        ended = Ran(False, [*full, *tail] or ["The Enhanced sound stopped."], service.wait())
         with self.lock:
             self.finished.add(service)
             if self.service is service:
@@ -1020,19 +1082,23 @@ def in_step(item):
     return run
 
 
-def run_steps(steps, jobs, finish, workers=None, *, require_success=False):
+def run_steps(steps, jobs, finish, workers=None, *, require_success=False, stop_when_full=False):
     """Runs the steps as their needs and the cores allow: a step starts
     once every step it is after has finished (done or failed), while the
     cores it keeps busy fit in jobs, and never more extractions at once than
     memory allows (workers, by default extraction_workers). Ready steps start in
     plan order. finish(step, ok, started) is called for each as it ends.
     With require_success, failed prerequisites also fail their consumers
-    without invoking them. Other steps can still finish and be saved."""
+    without invoking them. Other steps can still finish and be saved.
+    With stop_when_full, no step starts once one failed for want of room on the
+    drive (every other one would fail too): the running ones end, then the run
+    stops with that error. finish may return the result it came to itself."""
     zero_memory.give_back()  # the planning's garbage, before the steps plan with what is free
     pending = list(steps)
     unfinished = {item[0] for item in pending}
     failed = set()
     running = {}
+    full = False
     with ThreadPoolExecutor(max_workers=max(2, jobs * 2)) as pool:
         while pending or running:
             used = sum(needs(item)["cores"] for item, _ in running.values())
@@ -1083,11 +1149,16 @@ def run_steps(steps, jobs, finish, workers=None, *, require_success=False):
                     ok = future.result()
                 except Exception as error:  # noqa: BLE001 - reported, the rest go on
                     say(f"[{item[0]}] {error}")
-                    ok = False
+                    ok = Ran(False, [str(error)])
                 unfinished.discard(item[0])
                 if not ok:
                     failed.add(item[0])
-                finish(item, ok, began)
+                told = finish(item, ok, began)
+                full = full or stop_when_full and (drive_full(ok) or isinstance(told, Ran) and drive_full(told))
+            if full:
+                pending.clear()
+    if full:
+        raise OSError(errno.ENOSPC, "No space left on device", str(PUBLIC))
 
 
 ANNOUNCED = []
@@ -1282,8 +1353,9 @@ def plan_counts(report):
 
 def check_install(jobs):
     """--check: the installation's check (tools/prepare_check.py), with the
-    size of the work (plan_counts) and the extractions that would run side
-    by side (extraction_workers)."""
+    size of the work (plan_counts), the extractions that would run side
+    by side (extraction_workers) and the computer's memory: the desktop app
+    finishes everything before the menus on a small one."""
     from prepare_check import check
     report = check(GAME)
     if report["ok"] and "counts" not in report:
@@ -1292,6 +1364,7 @@ def check_install(jobs):
         except Exception as error:  # noqa: BLE001 - the estimate is optional
             say(f"counting the work: {error}")
     report["workers"] = extraction_workers(jobs)
+    report["memory"] = zero_memory.installed()
     return report
 
 
@@ -1510,6 +1583,71 @@ def deferring_extras():
     return os.environ.get("BFE_DEFER_EXTRAS") == "1"
 
 
+def follow_client():
+    """BFE_CLIENT_PID: a thread ends this run and every tool it started once the program that asked for it
+    is gone. The program stops its tools itself when it closes; one that crashed or was ended cannot."""
+    try:
+        client = int(os.environ.pop("BFE_CLIENT_PID", ""))
+    except ValueError:
+        return
+    follow = follow_client_on_windows(client) if os.name == "nt" else follow_client_on_unix(client)
+    if follow:
+        threading.Thread(target=follow, daemon=True).start()
+
+
+def follow_client_on_unix(client):
+    """The parent changes when it ends. Started through another program, the process itself is looked for."""
+    child = os.getppid() == client
+
+    def there():
+        if child:
+            return os.getppid() == client
+        try:
+            os.kill(client, 0)
+        except ProcessLookupError:
+            return False
+        except OSError:
+            pass
+        return True
+
+    def follow():
+        while there():
+            time.sleep(0.5)
+        # As the program stops its tools: their process group, which it makes for them.
+        if os.getpgrp() == os.getpid():
+            os.killpg(os.getpid(), signal.SIGTERM)
+        os.kill(os.getpid(), signal.SIGKILL)
+    return follow
+
+
+def follow_client_on_windows(client):
+    """A job holds this process and every one it starts from now on, and ends them together."""
+    import ctypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle, number = ctypes.c_void_p, ctypes.c_uint32
+    for name, result, arguments in (("OpenProcess", handle, [number, ctypes.c_int, number]),
+                                    ("CreateJobObjectW", handle, [handle, ctypes.c_wchar_p]),
+                                    ("AssignProcessToJobObject", ctypes.c_int, [handle, handle]),
+                                    ("GetCurrentProcess", handle, []),
+                                    ("WaitForSingleObject", number, [handle, number]),
+                                    ("TerminateJobObject", ctypes.c_int, [handle, number])):
+        call = getattr(kernel, name)
+        call.restype, call.argtypes = result, arguments
+    process = kernel.OpenProcess(0x00100000, 0, client)  # SYNCHRONIZE
+    if not process and ctypes.get_last_error() != 87:  # ERROR_INVALID_PARAMETER: gone already
+        return None
+    job = kernel.CreateJobObjectW(None, None)
+    held = job and kernel.AssignProcessToJobObject(job, kernel.GetCurrentProcess())
+
+    def follow():
+        if process and kernel.WaitForSingleObject(process, 0xFFFFFFFF) != 0:  # INFINITE; not WAIT_OBJECT_0: no answer
+            return
+        if held:
+            kernel.TerminateJobObject(job, 1)
+        os._exit(1)
+    return follow
+
+
 def lower_priority():
     """BFE_LOW_PRIORITY=1: this process and every tool it starts run below normal priority."""
     if os.environ.get("BFE_LOW_PRIORITY") != "1":
@@ -1581,6 +1719,12 @@ def describe_computer():
 
 
 def main():
+    # Preparation already parallelizes across processes. A second thread pool per
+    # worker can exhaust Windows commit just importing NumPy and SciPy. Set the
+    # defaults before either game's tools, prewarm or sound service start.
+    for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        os.environ.setdefault(name, "1")
+    follow_client()
     lower_priority()
     try:
         say(describe_computer())
@@ -1836,15 +1980,19 @@ def prepare_all(args, *, stream_session=None):
         # The plan itself says which steps an earlier run left done: a run that continues or updates
         # a library would else show every step as still to do until the catalog step has run. The
         # steps a later decision of this run can send round again are left unsaid.
-        def kept(key):
-            return (key not in ("catalog", "catalog-update", "environment", "textures")
-                    and state.done(key) and not needs_output_repair(key))
+        def planned_status(key, phase):
+            if (key not in ("catalog", "catalog-update", "environment", "textures")
+                    and state.done(key) and not needs_output_repair(key)):
+                return {"status": "done", "cached": True}
+            # The first plan lasts through catalog extraction. Don't count deferred work
+            # in its ETA while waiting for the second plan's individual step events.
+            return {"status": "off"} if phase == "extra" and deferring_extras() else {}
 
         # The sound upkeep the run ends with is in the plan from its start: the time left counts it.
         upkeep = planned_sound_upkeep(args, steps)
         emit("plan", total=sum(item[3] for item in steps) + sum(row["weight"] for row in upkeep), steps=[
             {"key": k, "phase": p, "label": l, "weight": w, "available": a,
-             **({"status": "done", "cached": True} if kept(k) else {})} for k, p, l, w, a, *_ in steps] + upkeep)
+             **planned_status(k, p)} for k, p, l, w, a, *_ in steps] + upkeep)
 
         def runnable(item):
             key, phase, label, weight, available, *_ = item
@@ -1916,7 +2064,7 @@ def prepare_all(args, *, stream_session=None):
             if attempt:
                 announce_playable(state)
 
-        run_steps([item for item in steps if runnable(item)], args.jobs, finish_announcing)
+        run_steps([item for item in steps if runnable(item)], args.jobs, finish_announcing, stop_when_full=True)
         if attempt:
             announce_playable(state)
 

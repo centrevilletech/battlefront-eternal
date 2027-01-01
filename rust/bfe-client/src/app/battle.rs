@@ -3409,6 +3409,7 @@ impl BattleController {
         let saved_upscaler = settings.interface.get_string("upscaler");
         let upscaler = saved_upscaler.as_str();
         if let Err(err)=self.scene.set_post_effects(settings.interface.get_bool("bloom"), settings.interface.get_bool("bloomSwbf2"), settings.interface.get_bool("softFocus"), upscaler){eprintln!("battle settings: post effects not applied: {err}");}
+        self.scene.set_lightning_flashes(settings.interface.get_bool("lightningFlashes"));
         self.scene.loading_step().await;
         if let Err(err)=self.scene.set_tree_detail(settings.interface.get_string("treeDetail")!="original"){eprintln!("battle settings: tree detail not applied: {err}");}
         if let Err(err)=self.scene.set_vehicle_blur(settings.interface.get_bool("vehicleMotionBlur")){eprintln!("battle settings: vehicle blur not applied: {err}");}
@@ -3595,7 +3596,10 @@ impl BattleController {
             camera[1],
             camera[2],
         );
-        super::bug_report::Moment { battle, player, controls: self.input.controls_line(), title: format!("{game} {map} {}", self.authority.mode()) }
+        // Pause draws another world frame before the screenshot. Sample the
+        // retained targets now, while they still contain the playing frame.
+        let playing = if self.frames > 0 { self.scene.frame_report() } else { String::new() };
+        super::bug_report::Moment { battle, player, playing, controls: self.input.controls_line(), title: format!("{game} {map} {}", self.authority.mode()) }
     }
 
     /// Either report text field is ready for keyboard or controller input.
@@ -4408,8 +4412,8 @@ impl BattleController {
         // this frame, and the next step's command carries the same counts.
         let mut loose = if active_gameplay { self.input.device.loose_look() } else { ClientLook::default() };
         let (mouse_scale, invert_mouse) = (settings.interface.mouse_scale(), settings.player.shell.invert_y);
-        if let Some(share) = self.gunner_share().filter(|_| !settings.interface.get_bool("turretTurnAssist")) {
-            crate::input::TurnAssist::hold_to_speed(&mut loose, mouse_scale, share);
+        if let Some(share) = self.gunner_share() {
+            crate::input::TurnAssist::shape(&mut loose, mouse_scale, settings.interface.get_bool("turretTurnAssist"), share);
         }
         if self.live_turret_input(active_gameplay) {
             if let Some(online) = &self.scene.online {
@@ -5016,6 +5020,12 @@ impl BattleController {
                 else if tracked { Output::Tracked { eyes: eyes.as_ref(), direct: self.direct_allowed } }
                 else if self.direct_allowed { Output::Direct }
                 else { Output::StereoCanvas };
+            let mut view = view;
+            for thunder in self.scene.lightning(&mut view).map(|name| name.map(str::to_owned)).into_iter().flatten() {
+                if let Some(replicas) = self.scene.online.as_mut() {
+                    replicas.sound.thunder(&thunder);
+                }
+            }
             graphics.draw_world(&mut self.scene, &view, output)?;
             if screenshot {
                 self.screenshots.capture(self.scene.pixels(), self.scene.size, &settings.paths.user_data);

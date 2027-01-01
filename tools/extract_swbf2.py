@@ -1221,6 +1221,20 @@ def _post_bleed(class_props, instance_props):
     return bleed
 
 
+def _defined_placed(records, classes_by_lower):
+    """The placed records whose class a loaded package defines, and the names
+    of the rest. A world object exists by its class: with no definition in
+    anything the battle loads the original makes nothing there, however its
+    model is spelled, so an undefined placement is neither drawn nor solid."""
+    kept, dropped = [], set()
+    for rec in records:
+        if rec["class"].lower() in classes_by_lower:
+            kept.append(rec)
+        else:
+            dropped.add(rec["class"].lower())
+    return kept, dropped
+
+
 def _summarize_placed_objects(records, classes_by_lower, locl, world_regions, animated_names):
     """Export every live/special placed instance (command posts, turrets,
     destructible systems, shields, vehicle spawns, flags, lights, doors,
@@ -1649,7 +1663,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
 
     if terrain is not None and not value(dome_info, "TerrainEnable", [1])[0]:
         terrain = None
-    weather = parse_weather(configs(data, b"fx__"))
+    weather = parse_weather(configs(data, b"fx__"), swbf2=True)
 
     # Base world records, regions, lights, paths, portals
     world_name = base_sec["worlds"][0][0] if base_sec["worlds"] else name
@@ -1658,6 +1672,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     for _, wb, we in base_sec["worlds"]:
         base_records.extend(instance_records(data, wb, we, zero_swbf2.property_name))
         base_regions.extend(regions(data, wb, we))
+    base_records, undefined_placed = _defined_placed(base_records, classes_by_lower)
     chains = []
     index = None
     for manifest in manifests:
@@ -1770,7 +1785,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     creatures.add(base_records, base_placed)
 
     # Export all packages, including unreferenced packages whose spelling did not survive.
-    all_class_names = {r["class"].lower() for r in base_records}
+    all_class_names = {r["class"].lower() for r in base_records} | undefined_placed
     layers_out = {}
     layers_dir = out / "layers"
     layer_index = {}
@@ -1793,9 +1808,11 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
         for _, wb, we in lsec["worlds"]:
             l_records.extend(instance_records(data_l, wb, we, zero_swbf2.property_name))
             l_regions.extend(regions(data_l, wb, we))
+        l_records, l_undefined = _defined_placed(l_records, classes_by_lower)
         _mark_script_props(l_records, classes_by_lower, script_props)
         scenery_records.extend((lname, rec) for rec in l_records)
         all_class_names.update(r["class"].lower() for r in l_records)
+        all_class_names.update(l_undefined)
         l_lights = []
         for lrec in lsec["lights"]:
             l_lights.extend(lrec["lights"])
@@ -2616,6 +2633,19 @@ def selected_side_classes(data, sections, requests, catalog, *, whole=False):
     return selected, via_package
 
 
+def name_only_tracks(defs, rigs):
+    """Keep a rig part's material name only where a wheel section of its class moves that material."""
+    moving = {}
+    for unit in defs.values():
+        for key, value in unit.get("properties") or ():
+            if key.lower() in ("wheeltexture", f"{fnv1a('WheelTexture'):08x}"):
+                moving.setdefault((unit.get("model") or "").lower(), set()).add(value.strip().lower())
+    for model, parts in rigs.items():
+        for part in parts:
+            if part.get("materialName") not in moving.get(model, ()):
+                part.pop("materialName", None)
+
+
 def _craft_rig_models(defs, models, skeletons, animation_banks):
     """Only bind named model skeletons. A bank name or a root node is not a model alias."""
     banks = {k.lower(): v for k, v in animation_banks.items()}
@@ -2870,6 +2900,7 @@ def extract_side_swbf2(side, units, shared, manifest=None, *, whole=False):
         rigged = {m: rig_parts(folded_models[m], folded_skeletons[m], keep_hard_skin=True)
                   for m in craft_models}
         rig_records = write_meshes(rigged, craft_models, out, "craftrigs", local=True, swbf2=True)
+        name_only_tracks(defs, rig_records)
         for m, parts in rigged.items():
             for part, record in zip(parts, rig_records.get(m, [])):
                 if part.get("bone") is None and part.get("joints"):

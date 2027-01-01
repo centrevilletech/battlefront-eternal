@@ -1,4 +1,4 @@
-//! The battle's AI entry points. Core decisions, mounted aim, hull decay and
+//! The battle's AI entry points. Core decisions, mounted aim and
 //! Enhanced objectives run at their source points within one native phase.
 //! World implements the services over the battle's canonical owners; it must
 //! not export individual controller calls or defer their effects to phase end.
@@ -18,9 +18,6 @@ pub trait World: AiWorld {
     /// The post-movement aim hook also serves mounted controls before F2
     /// latches their intents. The controller's current fields have been fed.
     fn aim_controller(&mut self, controller: usize, dt: f64);
-    /// A decay hit can synchronously kill crew and change live controllers.
-    /// The active Core and shared generators are explicit through that call.
-    fn decay(&mut self, core: &mut Core, random: &mut RandomState, dt: f64);
 }
 
 pub struct Runtime {
@@ -57,9 +54,6 @@ impl Runtime {
                 }
                 at += 1;
             }
-        }
-        if self.core.options.bind.vehicles {
-            world.decay(&mut self.core, &mut self.random, dt);
         }
         self.core.enhanced_objectives_tick(world, &mut self.random);
     }

@@ -95,3 +95,17 @@ fn a_hull_leaving_the_feed_takes_its_engine_with_it() {
     for n in 3..6 { p.frame[frame::DT] = 1.0/60.0; p.frame[frame::NOW] = n as f64/60.0; p.frame[frame::WALL_NOW] = n as f64/60.0; p.step(&mut Room, &[]); }
     assert_eq!(engines(p), 0, "the engine ends with the hull");
 }
+
+#[test]
+fn thunder_plays_everywhere_at_the_ambience_volume_and_the_menus_at_their_own() {
+    let mut runtime = Runtime::new(7); bank(&mut runtime, 0.4);
+    let p = &mut runtime.phase; p.engine.running = true;
+    p.effects.push((99, 0));
+    let mut row = [0.; event::STRIDE];
+    row[event::KIND] = event_kind::INTERFACE as f64; row[event::SOUND] = 99.;
+    for (value, category) in [(1., audio_control::engine::AMBIENCE), (0., audio_control::engine::INTERFACE)] {
+        row[event::VALUE] = value; p.event(&row);
+        let voice = p.engine.voices.iter().filter(|v| v.sound != usize::MAX && !v.done).max_by_key(|v| v.serial).unwrap();
+        assert_eq!((voice.category, voice.position), (category, None));
+    }
+}

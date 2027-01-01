@@ -148,7 +148,7 @@ impl Pipeline {
                 let lens = if sample.headset {
                     ViewLens::Headset
                 } else {
-                    ViewLens::Desktop(world.arms_scale)
+                    ViewLens::Desktop(world.arms)
                 };
                 if let Some(lights) = world.view_lights.as_ref() {
                     lights.apply(&mut camera);

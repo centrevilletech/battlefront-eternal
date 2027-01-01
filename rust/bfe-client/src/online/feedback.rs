@@ -25,12 +25,10 @@ pub struct Results {
 impl Results {
     /// Acknowledge every outcome. Expiry on arrival is not a receipt.
     /// A deployment can retry that ID until accepted or finally refused.
-    pub fn record(&self, received: &mut Ids, outcomes: &mut Ids) {
+    pub fn record(&self, received: &mut Ids, outcomes: &mut Ids, expired: &mut Ids) {
         for (index, &id) in self.ids.values[..self.ids.count].iter().enumerate() {
             outcomes.add(id);
-            if self.expired & (1 << index) == 0 {
-                received.add(id);
-            }
+            if self.expired & (1 << index) == 0 { received.add(id); } else { expired.add(id); }
         }
     }
 }

@@ -540,6 +540,7 @@ fn mounted_policy_reads_current_f2_rows_and_preserves_frozen_fire_edges() {
     let control=Ref::new(0,1);
     let lease=store.seat_lease.insert(SeatLease {unit:Some(unit),generation:4.,vehicle:Some(hull),controllable:Some(control),team:2.,..SeatLease::default()});
     store.unit.get_mut(unit).unwrap().seat=Some(lease);store.vehicle.get_mut(hull).unwrap().seats[0].lease=Some(lease);
+    bfe_sim::seats::hulls::lease_views(&mut store,hull);
     let mut mounts=Mounts::new(16,3);
     mounts.register(&store,&mut entities,hull,HullClass {name:"craft".into(),seats:vec![SeatView {yaw_limits:Some(" -30 30".into()),..SeatView::default()};2],..HullClass::default()});
     let towed=store.vehicle.insert(Vehicle::default());let tow_object=entities.register(Entity::Hull(towed));store.vehicles.vehicles.extend([hull,towed]);store.vehicle.get_mut(hull).unwrap().tow_target=1.;
@@ -553,8 +554,6 @@ fn mounted_policy_reads_current_f2_rows_and_preserves_frozen_fire_edges() {
     ALLOCATIONS.with(|c|c.set(0));COUNTING.with(|c|c.set(true));
     for tick in 0..120 {
         store.vehicle.get_mut(hull).unwrap().position[0]=tick as f64;
-        let clock=bfe_sim::ai::vehicles::service::Decay {idle:tick as f64,sample:tick as f64+0.5};
-        assert!(mounts.write_decay(hull,clock));assert_eq!(mounts.decay(hull),Some(Some(clock)));
         let body=store.vehicle.get_mut(hull).unwrap();body.matrix=three::Matrix4::default().elements;body.matrix[12]=tick as f64;body.center=[0.,2.,0.];body.bound_radius=3.;
         let policy=mounts.policy_target(&store,&entities,hull).unwrap();assert_eq!(policy.key,entry);assert_eq!(policy.id,9.);assert_eq!(policy.team,2.);assert_eq!(policy.kind,6.);assert_eq!(policy.sphere_radius,Some(3.));
         let target=mounts.combat_target(&store,&entities,hull).unwrap();assert_eq!(target.team,2.);assert_eq!(target.category,Some(3.));assert!(target.tow_on);assert_eq!(target.towed,Some(tow_object));assert!(target.body_leases.is_none());assert!(target.arsenal.is_none());
@@ -569,9 +568,7 @@ fn mounted_policy_reads_current_f2_rows_and_preserves_frozen_fire_edges() {
     }
     COUNTING.with(|c|c.set(false));assert_eq!(ALLOCATIONS.with(Cell::get),0);
     store.vehicle.get_mut(hull).unwrap().target_generation+=1.;
-    assert_eq!(mounts.decay(hull).unwrap().unwrap().idle,119.);assert_eq!(mounts.policy_target(&store,&entities,hull).unwrap().generation,3.);
-    assert!(mounts.decay(Ref::new(hull.slot,hull.gen+1)).is_none());
-    assert!(!mounts.write_decay(Ref::new(hull.slot,hull.gen+1),Default::default()));
+    assert_eq!(mounts.policy_target(&store,&entities,hull).unwrap().generation,3.);
     let previous=entities.life(&store,person).unwrap();
     store.unit.get_mut(unit).unwrap().generation=5.;
     assert!(previous.unit(&store).is_none());assert!(!mounts.lease(&store,&entities,lease).unwrap().live);
@@ -1865,8 +1862,7 @@ fn native_combat_row_scope_reads_and_writes_one_canonical_body() {
             assert!(vehicles.boarded(&frame,Some(controller)));assert_eq!(vehicles.boarded_vehicle(&frame,Some(controller)),Some(hull_target));
             assert_eq!(vehicles.empty_seats(&frame,Some(hull_target)),0.);
             vehicles.reserve(&frame,hull_target,obj,1.);assert_eq!(vehicles.free_seats(&frame,hull_target,0.,1.),0.);
-            assert_eq!(vehicles.notify(&mut frame),0.);vehicles.update_decay(&mut frame,1./60.);
-            assert_eq!(frame.read_decay(raw_hull).unwrap().idle,0.);
+            assert_eq!(vehicles.notify(&mut frame),0.);
             assert_eq!(frame.tow_weapon(obj),Some((0,0.)));
             assert!(frame.helper_traversal(agent,false)>0.);assert_eq!(frame.helper_traversal(agent,true),0.);
             helper.kind=Some(bfe_sim::ai::control::world::HelperKind::Fly);frame.rows.state.controllers.helper_created(0,helper);

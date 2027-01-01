@@ -170,6 +170,10 @@ impl CombatRows {
         if let Some(sphere) = def.get("sphere").filter(|value| value.as_array().is_some()) {
             fields.push(("sphere", Some(sphere)));
         }
+        // Whether the class sets off no enemy's mine: only a class that says so sends it.
+        if let Some(immune) = def.get("ImmuneToMines") {
+            fields.push(("ImmuneToMines", Some(immune)));
+        }
         let mut row = vec![7.0, (fields.len() + usize::from(awards.is_some())) as f64];
         for (key, value) in fields {
             row.push(strings.intern_str(key).0 as f64);
@@ -279,6 +283,77 @@ mod tests {
         assert_eq!(want, [DefId(2), DefId(3)]);
         defs.arsenal(class_id, 0, &mut want);
         assert_eq!(want, [DefId(0), DefId(1)]);
+    }
+
+    // Admission counts a class's largest arsenal from its record. It must cover
+    // what the class carries under every set of medals, without counting an
+    // award weapon beside the one it stands in for.
+    #[test]
+    fn the_counted_arsenal_covers_every_set_of_medals() {
+        let walker = bfe_content::json::parse(r#"{"base":"walkerdroid","weapons":[{},{}]}"#).unwrap();
+        assert_eq!(crate::world::admit::session::largest_arsenal(&walker), 2);
+        let name = |m: &str| m.replace('"', "text");
+        let lock = |c: u8, m: &str| format!(r#"{{"base":"cannon","class":"own{c}{}","channel":{c},"RoundsPerClip":0,"ammo":0,"MedalsTypeToLock":{m}}}"#, name(m));
+        let award = |c: u8, m: &str, by: &str| format!(r#"{{"base":"cannon","class":"award{c}{}{by}","channel":{c},"RoundsPerClip":0,"ammo":0,"MedalsTypeToUnlock":{m},"MedalsTypeToLock":{by}}}"#, name(m));
+        for (own, awards, most) in [
+            // The common case: every award takes a weapon's place.
+            (vec![lock(0, "1"), lock(0, "0"), lock(1, "null"), lock(1, "2")], vec![award(0, "1", "null"), award(0, "0", "null"), award(1, "2", "null")], 4),
+            // No weapon makes room for the second; the third is never unlocked.
+            (vec![lock(0, "3"), lock(1, "null")], vec![award(0, "3", "null"), award(0, "3", "null"), award(0, "null", "null")], 3),
+            // An award in the other channel leaves the class its first weapon.
+            (vec![lock(0, "5")], vec![award(1, "5", "null")], 2),
+            // A fallback is already in the loadout. Combat trims numeric text before reading it.
+            (vec![lock(0, "5")], vec![award(1, "4", "null")], 2),
+            (vec![lock(0, "null")], vec![award(1, "\"\u{85}4\"", "null")], 2),
+            // Text, and an award another medal locks.
+            (vec![lock(0, "\"4\""), lock(0, "5")], vec![award(0, "4", "5"), award(0, "5", "4")], 3),
+            (vec![lock(0, "1"), lock(1, "1")], vec![], 2),
+        ] {
+            let class = bfe_content::json::parse(&format!(r#"{{"base":"soldier","MaxHealth":125,"weapons":[{}],"awardWeapons":[{}]}}"#, own.join(","), awards.join(","))).unwrap();
+            let mut rows = CombatRows::default();
+            let mut strings = Strings::new();
+            let class_id = rows.class(&class, &mut strings).unwrap();
+            let mut world = World::new();
+            world.sim.strings = strings;
+            for call in rows.calls {
+                world.sim.calls.result(call.call.row.len(), |row, _| row.copy_from_slice(&call.call.row));
+                match call.name {
+                    "cmb_weapon" => cmb_weapon_in(&mut world, call.call.args[0] as u32),
+                    "cmb_class" => cmb_class_in(&mut world, call.call.args[0] as u32),
+                    _ => panic!("unexpected construction call"),
+                }
+            }
+            let defs = crate::combat::module::defs_ref(&world.combat);
+            let mut want = Vec::new();
+            let carried = (0..1u16 << 6).map(|bonus| { defs.arsenal(class_id, bonus, &mut want); want.len() }).max().unwrap();
+            let counted = crate::world::admit::session::largest_arsenal(&class);
+            assert!(carried <= counted && counted == most, "carried {carried}, counted {counted}, expected {most}: {own:?} {awards:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_soldiers_class_can_be_immune_to_mines() {
+        let immune = |class: &str| {
+            let class = bfe_content::json::parse(class).unwrap();
+            let mut rows = CombatRows::default();
+            let mut strings = Strings::new();
+            let id = rows.class(&class, &mut strings).unwrap();
+            let mut world = World::new();
+            world.sim.strings = strings;
+            for call in rows.calls {
+                world.sim.calls.result(call.call.row.len(), |row, _| row.copy_from_slice(&call.call.row));
+                cmb_class_in(&mut world, call.call.args[0] as u32);
+            }
+            crate::combat::module::defs_ref(&world.combat).immune_to_mines(id)
+        };
+        assert!(immune(r#"{"base":"soldier","ImmuneToMines":"1"}"#));
+        assert!(immune(r#"{"base":"soldier","ImmuneToMines":1}"#));
+        assert!(immune(r#"{"base":"soldier","ImmuneToMines":" -1 extra"}"#));
+        assert!(!immune(r#"{"base":"soldier","ImmuneToMines":"0x1"}"#));
+        for off in [r#"{"base":"soldier"}"#, r#"{"base":"soldier","ImmuneToMines":"0"}"#,
+            r#"{"base":"soldier","ImmuneToMines":"0.5"}"#, r#"{"base":"walkerdroid","ImmuneToMines":"1"}"#] {
+            assert!(!immune(off), "{off}");
+        }
     }
 
     #[test]

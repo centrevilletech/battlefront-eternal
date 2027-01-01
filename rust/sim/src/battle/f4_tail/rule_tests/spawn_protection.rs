@@ -849,7 +849,8 @@ fn moving_jumping_rolling_reloading_weapon_switch_and_vehicle_entry_keep_spawn_p
     let old_lease = vw.sim.store.unit.get(rider).unwrap().seat.unwrap();
     vw.sim.store.unit.get_mut(rider).unwrap().seat = None;
     vw.sim.store.unit.get_mut(rider).unwrap().network_human = Some(true);
-    vw.sim.store.vehicle.get_mut(vehicle).unwrap().seats[0].lease = None;
+    let hull = vw.sim.store.vehicle.get_mut(vehicle).unwrap();
+    (hull.seats[0].lease, hull.team) = (None, Some(0.0));
     vw.sim.store.seat_lease.remove(old_lease);
     let unit_life = vw.sim.store.unit.get(rider).unwrap().generation;
     let hull_life = vw.sim.store.vehicle.get(vehicle).unwrap().target_generation;

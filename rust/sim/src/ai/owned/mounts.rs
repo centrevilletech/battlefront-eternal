@@ -1,6 +1,7 @@
 //! Vehicle policy observations and commands over F2's canonical owners. Class
 //! facts are registered once; leases, occupancy and motion are read when asked.
 use std::rc::Rc;
+use crate::seats::boarding::offered_team;
 use crate::{gen::{Store, Vehicle, SeatLease, SeatUnit, AiLifeHandle}, store::Ref,
     seats::{SeatWorld, lease::{SeatControl, control_key}},
     vehicles::f2_seats::{Seats, HullLife, UnitLife}};
@@ -12,14 +13,13 @@ use three::{Vector3,Quaternion,Matrix4};
 pub struct HullClass {
     pub name:Rc<str>, pub label:Option<Rc<str>>,
     pub max_speed:f64, pub forward_speed:f64,
-    pub slot_post:bool, pub decay_time:Option<f64>,
     pub seats:Vec<SeatView>,
 }
 pub struct Target {
     pub member:crate::gen::Member,pub kind:f64,pub category:f64,
     pub policy:Rc<crate::ai::control::world::ClassSnap>,pub combat:crate::ai::combat::world::ClassView,
 }
-struct Hull { reference:Ref<Vehicle>, class:HullClass,decay:Option<crate::ai::vehicles::service::Decay>,target:Option<Target>,pending:Option<Target>,target_class:Option<crate::ai::vehicles::world::ClassView> }
+struct Hull { reference:Ref<Vehicle>, class:HullClass,target:Option<Target>,pending:Option<Target>,target_class:Option<crate::ai::vehicles::world::ClassView> }
 pub struct Mounts {
     hulls:Vec<Option<Hull>>,
     objects:Pool<Obj>,
@@ -37,7 +37,7 @@ impl Mounts {
         for seat in &mut class.seats {seat.prepared_limits=Some(crate::ai::vehicles::service::prepare_mount_limits(seat.yaw_limits.as_deref(),seat.pitch_limits.as_deref(),true));}
         entities.register(Entity::Hull(reference));entities.register(Entity::HullEntry(reference));
         if self.hulls.len()<=reference.slot as usize {self.hulls.resize_with(reference.slot as usize+1,||None);}
-        self.hulls[reference.slot as usize]=Some(Hull {reference,class,decay:None,target:None,pending:None,target_class:None});
+        self.hulls[reference.slot as usize]=Some(Hull {reference,class,target:None,pending:None,target_class:None});
     }
     pub fn target(&mut self,entities:&Entities,reference:Ref<Vehicle>,mut target:Target)->Option<Obj> {
         assert!(matches!(target.member,crate::gen::Member::VehicleTarget(_)),"hull registry identity");
@@ -66,7 +66,7 @@ impl Mounts {
         let target=row.target.as_ref()?;let h=store.vehicle.get(reference)?;
         Some(crate::ai::control::world::AiUnit {key:entities.find(Entity::HullEntry(reference))?,
             id:crate::units::registry::target_id(target.member) as f64,generation:h.target_generation,kind:target.kind,
-            team:team(store,h),alive:h.alive,position:crate::ai::nav::math::Vec3::new(h.position[0],h.position[1],h.position[2]),
+            team:h.team.unwrap_or(f64::NAN),alive:h.alive,position:crate::ai::nav::math::Vec3::new(h.position[0],h.position[1],h.position[2]),
             velocity:Some(crate::ai::nav::math::Vec3::new(h.velocity[0],h.velocity[1],h.velocity[2])),class_def:Some(target.policy.clone()),class_name:Some(row.class.name.clone()),
             combat_health:Some(h.health),combat_max_health:Some(h.max_health),sphere_radius:Some(h.bound_radius),..Default::default()})
     }
@@ -75,14 +75,14 @@ impl Mounts {
         let target=row.target.as_ref()?;let h=store.vehicle.get(reference)?;let (tow_on,towed)=tow(store,entities,h);
         Some(crate::ai::combat::world::UnitView {obj:entities.find(Entity::HullEntry(reference))?,
             id:Some(crate::units::registry::target_id(target.member) as f64),generation:h.target_generation,kind:target.kind,category:Some(target.category),
-            team:team(store,h),alive:h.alive,position:v3(h.position),velocity:Some(v3(h.velocity)),class:Some(target.combat.clone()),
+            team:h.team.unwrap_or(f64::NAN),alive:h.alive,position:v3(h.position),velocity:Some(v3(h.velocity)),class:Some(target.combat.clone()),
             combat_max_health:crate::combat::defs::Js::Num(h.max_health),vehicle:entities.find(Entity::Hull(reference)),tow_on,towed,has_origin:true,..Default::default()})
     }
     pub fn vehicle_target(&self,store:&Store,entities:&Entities,reference:Ref<Vehicle>)->Option<crate::ai::vehicles::world::UnitView> {
         let row=self.hulls.get(reference.slot as usize)?.as_ref().filter(|h|h.reference==reference)?;
         let target=row.target.as_ref()?;let h=store.vehicle.get(reference)?;
         Some(crate::ai::vehicles::world::UnitView {obj:entities.find(Entity::HullEntry(reference))?,id:crate::units::registry::target_id(target.member) as f64,
-            generation:h.target_generation,kind:target.kind,team:team(store,h),alive:h.alive,position:v3(h.position),velocity:v3(h.velocity),
+            generation:h.target_generation,kind:target.kind,team:offered_team(h).unwrap_or(f64::NAN),alive:h.alive,position:v3(h.position),velocity:v3(h.velocity),
             class:Some(row.target_class.as_ref()?.clone()),class_name:Some(row.class.name.clone()),vehicle:entities.find(Entity::Hull(reference)),targetable:true,
             own_label:row.class.label.clone(),..Default::default()})
     }
@@ -92,14 +92,6 @@ impl Mounts {
     }
     fn class(&self,reference:Ref<Vehicle>)->Option<&HullClass> {
         self.hulls.get(reference.slot as usize)?.as_ref().filter(|h|h.reference==reference).map(|h|&h.class)
-    }
-    /// Vehicle.decay belongs to the hull object, so a pooled respawn keeps
-    /// its clock; a new slab generation cannot inherit the previous object's.
-    pub fn decay(&self,reference:Ref<Vehicle>)->Option<Option<crate::ai::vehicles::service::Decay>> {
-        let row=self.hulls.get(reference.slot as usize)?.as_ref().filter(|h|h.reference==reference)?;Some(row.decay)
-    }
-    pub fn write_decay(&mut self,reference:Ref<Vehicle>,value:crate::ai::vehicles::service::Decay)->bool {
-        let Some(row)=self.hulls.get_mut(reference.slot as usize).and_then(Option::as_mut).filter(|h|h.reference==reference) else{return false};row.decay=Some(value);true
     }
     pub fn objects(&self)->List<Obj> {self.objects.take()}
     pub fn hulls(&self,store:&Store,seats:&Seats,entities:&Entities)->List<Obj> {
@@ -120,7 +112,7 @@ impl Mounts {
     }
     pub fn hull(&self,store:&Store,seats:&Seats,entities:&Entities,reference:Ref<Vehicle>)->Option<HullView> {
         let h=store.vehicle.get(reference)?; let class=self.class(reference)?;
-        let side=seats.hulls.hulls.iter().find(|s|s.vehicle==reference)?;
+        seats.hulls.hulls.iter().find(|s|s.vehicle==reference)?;
         let occupants=h.seats.iter().filter(|s|s.lease.is_some()).count() as f64;
         let free_seats=(0..h.seats.len()).filter(|&i|crate::seats::boarding::seat_free(h,i)).count() as f64;
         Some(HullView {
@@ -137,8 +129,8 @@ impl Mounts {
             // copied into this scalar observation.
             seats:Vec::new(),occupants,driver:h.driver.is_some(),free_seats,
             occupied:h.driver.is_some()||occupants!=0.,
-            controlling_team:crate::seats::boarding::controlling_team(h,side,&store.seat_lease).unwrap_or(f64::NAN),
-            tow_target:h.tow_target,slot_post:class.slot_post,decay_time:class.decay_time,
+            controlling_team:offered_team(h).unwrap_or(f64::NAN),
+            tow_target:h.tow_target,
             max_health:h.max_health,own_system:true,
         })
     }
@@ -193,10 +185,6 @@ impl Mounts {
 }
 fn v3(v:[f64;3])->Vector3 {Vector3::new(v[0],v[1],v[2])}
 
-fn team(store:&Store,hull:&Vehicle)->f64 {
-    for seat in &hull.seats {if let Some(r)=seat.lease {return store.seat_lease.get(r).expect("current AI hull lease").team;}}
-    hull.team.unwrap_or(f64::NAN)
-}
 pub(super) fn tow(store:&Store,entities:&Entities,hull:&Vehicle)->(bool,Option<Obj>) {
     let on=hull.tow_target>=0.;
     let towed=crate::ai::combat::world::index_of(hull.tow_target).and_then(|index|store.vehicles.vehicles.get(index))

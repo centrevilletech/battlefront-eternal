@@ -110,6 +110,24 @@ pub fn library_missions(root: &Path) -> Result<Vec<LibraryMission>, String> {
     Ok(out)
 }
 
+/// Whether two copies of a side's craft rigs play alike. The names of the materials a vehicle's
+/// tracks scroll only draw: an army prepared before they were kept is the same army.
+fn same_play(a: Option<Rc<[u8]>>, b: Option<Rc<[u8]>>) -> bool {
+    if a == b {
+        return true;
+    }
+    let unnamed = |bytes: Option<Rc<[u8]>>| {
+        let mut rigs: serde_json::Value = serde_json::from_slice(&bytes?).ok()?;
+        for model in rigs.get_mut("models")?.as_object_mut()?.values_mut() {
+            for part in model.get_mut("parts")?.as_array_mut()? {
+                part.as_object_mut()?.remove("materialName");
+            }
+        }
+        Some(rigs)
+    };
+    unnamed(a).is_some_and(|a| Some(a) == unnamed(b))
+}
+
 /// One mission over `stock` and `modded`: both fingerprints and the manifest entries that
 /// differ (a file of the mod's that cannot be read differs by its error), with the craft rigs of
 /// the sides either reads ([`SIDE_PLAY_FILES`]), which the simulation reads and the fingerprint
@@ -132,7 +150,7 @@ pub fn compare_mission(stock: &dyn Files, modded: &dyn Files, query: &str) -> Re
     for side in sides {
         for name in SIDE_PLAY_FILES {
             let path = format!("sides/{side}/{name}");
-            if stock.read(&path) != modded.read(&path) {
+            if !same_play(stock.read(&path), modded.read(&path)) {
                 differs.push(path);
             }
         }
@@ -812,5 +830,17 @@ mod tests {
         assert_eq!(play.stock, play.with_mod, "the fingerprint leaves them out");
         assert!(!play.same());
         assert_eq!(play.differs, ["sides/aaa/craftrigs.json"]);
+
+        // The names its tracks scroll only draw: a library prepared before they were kept plays alike.
+        let rigged = |stock_part: &str, mod_part: &str| {
+            let with = |part: &str| {
+                let mut files = invented_world(b"walls");
+                files.insert("sides/aaa/craftrigs.json", format!(r#"{{"models":{{"sled":{{"parts":[{part}]}}}}}}"#).into_bytes());
+                files
+            };
+            compare_mission(&with(stock_part), &with(mod_part), "?map=qq1&side=rep&era=cw&mode=con&mission=qq1c_con").unwrap().same()
+        };
+        assert!(rigged(r#"{"bone":1}"#, r#"{"bone":1,"materialName":"belt"}"#));
+        assert!(!rigged(r#"{"bone":1}"#, r#"{"bone":2,"materialName":"belt"}"#));
     }
 }

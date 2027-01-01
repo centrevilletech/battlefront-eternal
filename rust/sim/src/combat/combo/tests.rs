@@ -269,7 +269,7 @@ impl World for BoltTestWorld {
     fn owner_key(&mut self, _: crate::gen::ItemOwner) -> String { String::new() }
     fn drop_roll(&mut self) -> f64 { 0.0 }
     fn explode(&mut self, _: &Field, _: Vec3, _: crate::gen::ItemOwner) {}
-    fn watch(&mut self, _: usize, _: f64) -> Watched { Watched { relation: 0.0, center: [0.0; 3], radius: 0.0, velocity: [0.0; 3] } }
+    fn watch(&mut self, _: usize, _: f64) -> Watched { Watched { relation: 0.0, immune: false, center: [0.0; 3], radius: 0.0, velocity: [0.0; 3] } }
     fn standing(&mut self, _: usize) -> Vec3 { [0.0; 3] }
     fn give(&mut self, _: usize, _: DefId) -> bool { false }
     fn pickup(&mut self, _: DefId, _: Vec3) {}

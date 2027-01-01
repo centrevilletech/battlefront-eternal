@@ -147,13 +147,24 @@ fn reconcile_cosmetic_end(cosmetic: &mut Cosmetic, point: [f64; 3]) {
 
 /// A launch can confirm just one of the owner's predicted rounds. The
 /// attribution channel on the wire may differ from the mounted weapon slot.
-fn claim_bolt(cosmetics: &mut [Cosmetic], definition: usize, channel: u32, fired: f64) -> Option<u32> {
+/// Pellets of one shot differ only in direction, and a lost packet can bring
+/// their launches in any order: the nearest ray is the same pellet.
+fn claim_bolt(cosmetics: &mut [Cosmetic], definition: usize, channel: u32, fired: f64, direction: [f64; 3]) -> Option<u32> {
+    let along = |c: &Cosmetic| (0..3).map(|i| c.direction[i] * direction[i]).sum::<f64>();
     let cosmetic = cosmetics.iter_mut()
         .filter(|c| !c.claimed && c.recon == 0 && c.channel == channel && c.definition == definition)
         .filter(|c| (c.tick - fired).abs() <= 30.)
-        .min_by(|a, b| (a.tick - fired).abs().total_cmp(&(b.tick - fired).abs()))?;
+        .min_by(|a, b| (a.tick - fired).abs().total_cmp(&(b.tick - fired).abs()).then_with(|| along(b).total_cmp(&along(a))))?;
     cosmetic.claimed = true;
     Some(cosmetic.key)
+}
+
+/// The ray of a round known only by where it ended, from the muzzle of the shot
+/// it was drawn with: an end names no direction of flight.
+fn ended_ray(cosmetics: &[Cosmetic], definition: usize, fired: f64, end: [f64; 3]) -> [f64; 3] {
+    let shot = cosmetics.iter().filter(|c| !c.claimed && c.definition == definition)
+        .min_by(|a, b| (a.tick - fired).abs().total_cmp(&(b.tick - fired).abs()));
+    shot.map_or([0.; 3], |shot| std::array::from_fn(|i| end[i] - shot.origin[i]))
 }
 
 /// The key of a droid's round whose drawing had ended before its answer came.
@@ -174,6 +185,8 @@ fn claim_recon(cosmetics: &mut [Cosmetic], serial: u32, shown: u32) -> Option<u3
 struct Barrel {
     mounted: bool,
     needs_spread: bool,
+    // A bullet's visible bolt, whose pellets would all fly one line without their spread.
+    tracer: bool,
     definition: usize,
     style: usize,
     speed: f64,
@@ -184,15 +197,17 @@ struct Barrel {
 
 impl Barrel {
     // In a local battle we already have the launch. Avoid hiding it
-    // with a straight replay ray. Online, always show our own shot now.
+    // with a straight replay ray. Online, always show our own shot now,
+    // except for pellets the replay could not spread: a held shot, or two
+    // presses in one tick. Those wait for the battle's tracers.
     fn can_predict(self, local: bool, spread: [f64; 2]) -> bool {
-        !local || !self.needs_spread || spread != [0.; 2]
+        !(local || self.tracer) || !self.needs_spread || spread != [0.; 2]
     }
 }
 
-fn needs_spread(record: &bfe_content::Value, charge: Option<&bfe_content::Value>, swbf2: bool, mounted: bool) -> bool {
+fn needs_spread(record: &bfe_content::Value, charge: Option<&bfe_content::Value>, swbf2: bool, mounted: bool, tracer: bool) -> bool {
     let field = |key| charge.and_then(|c| c.get(key)).or_else(|| record.get(key)).and_then(bfe_content::Value::as_f64).unwrap_or(0.);
-    swbf2 && !mounted && field("TriggerSingle") <= 0. && (field("YawSpread") > 0. || field("PitchSpread") > 0.)
+    swbf2 && !mounted && (tracer || field("TriggerSingle") <= 0.) && (field("YawSpread") > 0. || field("PitchSpread") > 0.)
 }
 
 // What a weapon's rocket, shell or grenade needs to be drawn ahead of the
@@ -691,6 +706,31 @@ fn predicted_round<'a>(
     }
     let field = |key: &str| charge.and_then(|charge| charge.get(key)).or_else(|| record.get(key));
     Some((field("ordnance")?, field("ShotElevate").and_then(bfe_content::Value::as_f64).unwrap_or(0.)))
+}
+
+/// A 2005 bullet can carry a visible bolt along the same ray. Only predict
+/// it when every pellet gets one. Longer periods need the world's shot count.
+fn predicted_bolt<'a>(
+    record: &'a bfe_content::Value,
+    charge: Option<&'a bfe_content::Value>,
+    swbf2: bool,
+    mounted: bool,
+) -> Option<(&'a bfe_content::Value, f64)> {
+    let (round, elevate) = predicted_round(record, charge, mounted)?;
+    match round.get("base")?.as_str()? {
+        "bolt" => Some((round, elevate)),
+        "bullet" if swbf2 && !mounted => {
+            let field = |key: &str| charge.and_then(|c| c.get(key)).or_else(|| record.get(key));
+            let tracer = field("secondaryOrdnance")?;
+            let period = bfe_content::js::to_number(field("SecondaryOrdnancePeriod"));
+            // Admission floors finite periods and defaults invalid or absent ones to one.
+            if period.is_finite() && period >= 2. {
+                return None;
+            }
+            (tracer.get("base")?.as_str()? == "bolt").then_some((tracer, elevate))
+        }
+        _ => None,
+    }
 }
 
 fn bolt_flight(round: &bfe_content::Value) -> (f64, f64) {
@@ -1208,20 +1248,21 @@ impl Combat {
                 std::iter::once(None)
                     .chain(charges.iter().map(Some))
                     .map(|charge| {
-                        let (round, elevate) = predicted_round(record, charge, mounted)?;
-                        if round.get("base").and_then(bfe_content::Value::as_str) != Some("bolt") {
-                            return None;
-                        }
+                        let (round, elevate) = predicted_bolt(record, charge, swbf2, mounted)?;
                         let definition = defs.combat_id(round)? as usize;
+                        let style = definitions.get(definition).copied().flatten()?;
                         let (speed, span) = bolt_flight(round);
+                        let tracer = predicted_round(record, charge, mounted).is_some_and(|(primary, _)| !primary.same(round));
                         Some(Barrel {
                             mounted,
-                            needs_spread: needs_spread(record, charge, swbf2, mounted),
+                            needs_spread: needs_spread(record, charge, swbf2, mounted, tracer),
+                            tracer,
                             definition,
-                            style: definitions.get(definition).copied().flatten()?,
+                            style,
                             speed,
                             span,
-                            fade: number(round, "FadeOutTime"),
+                            // Only sniper streaks take the authoritative ray on confirmation.
+                            fade: if styles[style].rail.is_some() { number(round, "FadeOutTime") } else { 0. },
                             elevate,
                         })
                     })
@@ -1255,6 +1296,7 @@ impl Combat {
                     *slot = Some(Barrel {
                         mounted: true,
                         needs_spread: false,
+                        tracer: false,
                         definition,
                         style,
                         speed,
@@ -2080,7 +2122,10 @@ impl Combat {
                     if let Some(serial) = answered {
                         claim_recon(shots, serial, self.recon_shown)
                     } else if owner == own {
-                        claim_bolt(shots, source.definition as usize, source.channel as u32, source.execution_tick)
+                        let (definition, fired) = (source.definition as usize, source.execution_tick);
+                        let ray = if schema == 2 { ended_ray(shots, definition, fired, source.view.position.unwrap_or_default()) }
+                            else { source.view.direction.unwrap_or_default() };
+                        claim_bolt(shots, definition, source.channel as u32, fired, ray)
                     } else {
                         None
                     }
@@ -3232,18 +3277,26 @@ mod record_tests {
         let def = bfe_content::json::parse(r#"{"YawSpread":0.4,"PitchSpread":0.3}"#).unwrap();
         let exact = bfe_content::json::parse(r#"{"YawSpread":0,"PitchSpread":0}"#).unwrap();
         let rifle = Barrel {
-            mounted: false, needs_spread: needs_spread(&def, None, true, false),
+            mounted: false, tracer: false, needs_spread: needs_spread(&def, None, true, false, false),
             definition: 1, style: 1, speed: 100., span: 1., fade: 0., elevate: 0.,
         };
         assert!(rifle.can_predict(false, [0., 0.]));
         assert!(!rifle.can_predict(true, [0., 0.]));
         assert!(rifle.can_predict(true, [0., 0.001]));
         let single = bfe_content::json::parse(r#"{"TriggerSingle":1}"#).unwrap();
-        assert!(!needs_spread(&def, Some(&single), true, false));
-        assert!(!needs_spread(&def, Some(&exact), true, false));
-        assert!(needs_spread(&exact, Some(&def), true, false));
-        assert!(!needs_spread(&def, None, true, true));
-        assert!(!needs_spread(&def, None, false, false));
+        assert!(!needs_spread(&def, Some(&single), true, false, false));
+        assert!(!needs_spread(&def, Some(&exact), true, false, false));
+        assert!(needs_spread(&exact, Some(&def), true, false, false));
+        assert!(!needs_spread(&def, None, true, true, false));
+        assert!(!needs_spread(&def, None, false, false, false));
+        // Pellets the replay could not spread wait for the battle online too, whatever the trigger.
+        let pellets = Barrel { tracer: true, needs_spread: needs_spread(&def, Some(&single), true, false, true), ..rifle };
+        for local in [false, true] {
+            assert!(!pellets.can_predict(local, [0., 0.]));
+            assert!(pellets.can_predict(local, [0.01, 0.]));
+        }
+        let straight = Barrel { needs_spread: needs_spread(&exact, None, true, false, true), ..pellets };
+        assert!(straight.can_predict(false, [0., 0.]));
     }
 
     #[test]
@@ -3256,6 +3309,40 @@ mod record_tests {
         let (infantry, height) = super::predicted_round(&def, Some(&charge), false).unwrap();
         assert!(infantry.same(charge.get("ordnance").unwrap()));
         assert_eq!(height, 0.6);
+    }
+
+    #[test]
+    fn predict_the_visible_bolt_for_every_pellet_but_never_guess_a_tracer_interval() {
+        use super::{bolt_flight, predicted_bolt};
+        use bfe_content::json::parse;
+        let gun = parse(r#"{
+            "ordnance":{"base":"bullet","Velocity":2000},
+            "secondaryOrdnance":{"base":"bolt","Velocity":160,"LifeSpan":0.15,"FadeOutTime":0.15},
+            "SecondaryOrdnancePeriod":1, "ShotsPerSalvo":8
+        }"#).unwrap();
+        let (tracer, _) = predicted_bolt(&gun, None, true, false).unwrap();
+        assert!(tracer.same(gun.get("secondaryOrdnance").unwrap()));
+        assert_eq!(bolt_flight(tracer), (160., 0.15));
+        assert!(predicted_bolt(&gun, None, false, false).is_none());
+        assert!(predicted_bolt(&gun, None, true, true).is_none());
+        for level in [
+            r#"{"SecondaryOrdnancePeriod":"5"}"#,
+            r#"{"secondaryOrdnance":null}"#,
+            r#"{"secondaryOrdnance":{"base":"beam"}}"#,
+            r#"{"ordnance":{"base":"missile"}}"#,
+        ] {
+            assert!(predicted_bolt(&gun, Some(&parse(level).unwrap()), true, false).is_none());
+        }
+        let level = parse(r#"{"secondaryOrdnance":{"base":"bolt"},"ShotElevate":0.3}"#).unwrap();
+        let (tracer, elevate) = predicted_bolt(&gun, Some(&level), true, false).unwrap();
+        assert!(tracer.same(level.get("secondaryOrdnance").unwrap()));
+        assert_eq!(elevate, 0.3);
+        let bullet = parse(r#"{"ordnance":{"base":"bullet"}}"#).unwrap();
+        assert!(predicted_bolt(&bullet, None, true, false).is_none());
+        assert!(predicted_bolt(&bullet, Some(&level), true, false).is_some());
+        let rifle = parse(r#"{"ordnance":{"base":"bolt"}}"#).unwrap();
+        let (primary, _) = predicted_bolt(&gun, Some(&rifle), true, false).unwrap();
+        assert!(primary.same(rifle.get("ordnance").unwrap()));
     }
 
     #[test]
@@ -3279,8 +3366,8 @@ mod record_tests {
         let hit = [0., 0., 180.];
         for early in [false, true] {
             let mut shots = [shot];
-            assert_eq!(claim_bolt(&mut shots, 3, 0, 0.), Some(7));
-            assert_eq!(claim_bolt(&mut shots, 3, 0, 0.), None);
+            assert_eq!(claim_bolt(&mut shots, 3, 0, 0., [0.; 3]), Some(7));
+            assert_eq!(claim_bolt(&mut shots, 3, 0, 0., [0.; 3]), None);
             let c = &mut shots[0];
             reconcile_cosmetic_launch(c, &launch, early.then_some(hit));
             if !early {
@@ -3304,12 +3391,33 @@ mod record_tests {
             round(3, 109., 91, 0),
             round(4, 102., 91, 0),
         ];
-        assert_eq!(claim_bolt(&mut rounds, 91, 0, 101.), Some(4));
-        assert_eq!(claim_bolt(&mut rounds, 91, 0, 101.), Some(3));
-        assert_eq!(claim_bolt(&mut rounds, 91, 0, 101.), None);
-        assert_eq!(claim_bolt(&mut rounds, 91, 1, 132.), None);
-        assert_eq!(claim_bolt(&mut rounds, 91, 1, 101.), Some(2));
-        assert_eq!(claim_bolt(&mut rounds, 90, 0, 101.), Some(1));
+        assert_eq!(claim_bolt(&mut rounds, 91, 0, 101., [0.; 3]), Some(4));
+        assert_eq!(claim_bolt(&mut rounds, 91, 0, 101., [0.; 3]), Some(3));
+        assert_eq!(claim_bolt(&mut rounds, 91, 0, 101., [0.; 3]), None);
+        assert_eq!(claim_bolt(&mut rounds, 91, 1, 132., [0.; 3]), None);
+        assert_eq!(claim_bolt(&mut rounds, 91, 1, 101., [0.; 3]), Some(2));
+        assert_eq!(claim_bolt(&mut rounds, 90, 0, 101., [0.; 3]), Some(1));
+    }
+
+    #[test]
+    fn a_pellet_answers_to_its_own_launch_whatever_order_the_burst_arrives_in() {
+        use super::{claim_bolt, ended_ray, Cosmetic};
+        let ray = |yaw: f64| [yaw.sin(), 0., yaw.cos()];
+        let shot = |key, tick, yaw| Cosmetic { key, tick, definition: 4, direction: ray(yaw), ..Default::default() };
+        let mut burst = [shot(1, 100., 0.), shot(2, 100., 0.02), shot(3, 100., -0.03), shot(4, 160., 0.01)];
+        assert_eq!(claim_bolt(&mut burst, 4, 0, 100., ray(-0.03)), Some(3));
+        assert_eq!(claim_bolt(&mut burst, 4, 0, 100., ray(0.02)), Some(2));
+        // The nearest tick still decides between two bursts.
+        assert_eq!(claim_bolt(&mut burst, 4, 0, 101., ray(0.01)), Some(1));
+        assert_eq!(claim_bolt(&mut burst, 4, 0, 160., ray(-0.03)), Some(4));
+        assert_eq!(claim_bolt(&mut burst, 4, 0, 100., ray(0.)), None);
+        // An end that overtakes its launch answers by the point it struck.
+        let muzzle = [10., 2., 5.];
+        let mut burst = [shot(1, 100., 0.), shot(2, 100., 0.02), shot(3, 100., -0.03), shot(4, 160., 0.01)];
+        for c in &mut burst { c.origin = if c.tick == 100. { muzzle } else { [0.; 3] }; }
+        let struck = ray(-0.03).map(|v| v * 8.);
+        let ended = ended_ray(&burst, 4, 100., std::array::from_fn(|i| muzzle[i] + struck[i]));
+        assert_eq!(claim_bolt(&mut burst, 4, 0, 100., ended), Some(3));
     }
 
     #[test]
@@ -3318,8 +3426,8 @@ mod record_tests {
         let shot = |key, recon| Cosmetic { key, recon, tick: 100., definition: 5, ..Default::default() };
         let mut shots = [shot(8, 0), shot(9, 3)];
         // Another gun's round of the same tick never takes the droid's place.
-        assert_eq!(claim_bolt(&mut shots, 5, 0, 100.), Some(8));
-        assert_eq!(claim_bolt(&mut shots, 5, 0, 100.), None);
+        assert_eq!(claim_bolt(&mut shots, 5, 0, 100., [0.; 3]), Some(8));
+        assert_eq!(claim_bolt(&mut shots, 5, 0, 100., [0.; 3]), None);
         assert_eq!(claim_recon(&mut shots, 3, 3), Some(9));
         assert!(shots[1].claimed);
         // Round 2 has flown and gone; round 4 was never drawn here.
@@ -3953,7 +4061,7 @@ mod tests {
         // and schema 2 after local end must NOT extend/resurrect it or set world_ended.
         let launch_ord = make_schema_1(5, pos_shifted, dir_shifted, 100., 1.0, 100);
         decode_bolt_into(1., 100., &launch_ord, &mut decoded).unwrap();
-        let key_ord = claim_bolt(&mut cosmetics, decoded.definition as usize, decoded.channel as u32, decoded.execution_tick).unwrap();
+        let key_ord = claim_bolt(&mut cosmetics, decoded.definition as usize, decoded.channel as u32, decoded.execution_tick, [0.; 3]).unwrap();
         let ord = cosmetics.iter_mut().find(|c| c.key == key_ord).unwrap();
         reconcile_cosmetic_launch(ord, &launch(&decoded), None);
         assert_eq!(ord.origin, [0., 1.6, 0.], "ordinary bolt must keep its predicted launch origin");
@@ -3969,7 +4077,7 @@ mod tests {
         // and schema 2 extends the ended streak to the true 180 m hit point.
         let launch_snp = make_schema_1(6, pos_shifted, dir_shifted, 2000., 0.15, 100);
         decode_bolt_into(1., 100., &launch_snp, &mut decoded).unwrap();
-        let key_snp = claim_bolt(&mut cosmetics, decoded.definition as usize, decoded.channel as u32, decoded.execution_tick).unwrap();
+        let key_snp = claim_bolt(&mut cosmetics, decoded.definition as usize, decoded.channel as u32, decoded.execution_tick, [0.; 3]).unwrap();
         let snp = cosmetics.iter_mut().find(|c| c.key == key_snp).unwrap();
         reconcile_cosmetic_launch(snp, &launch(&decoded), None);
         assert!((snp.origin[0] - pos_shifted[0]).abs() < 1e-6, "sniper streak must take authoritative launch origin");

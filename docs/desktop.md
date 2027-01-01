@@ -428,7 +428,7 @@ looks at the 2005 tree of the content folder. Either game prepared opens the
 main menu; the other is added from there (`add_game`), without a restart. The
 first-run screens say in words what was found and where ("Battlefront (2004)
 found in your Steam library. Battlefront II (2005) not found: that is fine, you
-can add it later from the main menu."), what happens next and about how long,
+can add it later from the main menu."), what happens next,
 and keep the folders behind SHOW FOLDERS. One PREPARE prepares every copy whose
 check passed, the 2004 game first, in one run: the preparing screen names the
 game, the games before and after it, what the player can do meanwhile and what
@@ -438,8 +438,8 @@ times (corrected by this computer's measured speed) with the time the work done
 took; the shown value counts down with the clock, eases to a lower estimate
 within seconds and holds still while a higher one stands: it never rises. A
 step that runs past its expected time is said to be taking longer than
-expected. The found card says what decides the time: this computer's processor
-and its cores.
+expected. The found card gives no time: the plan does not know a slow drive or
+what else the computer is doing.
 
 The time comes from this computer (`rust/bfe-client/src/app/pace.rs`). The
 client measures one core (a short integer loop) and counts the cores while it
@@ -704,6 +704,39 @@ in `.prepare.json`), says a game file is probably missing, changed or
 damaged, and points to Steam's and GOG Galaxy's repair, TRY AGAIN and
 CHOOSE FOLDER.
 
+### Playing before everything is finished
+
+A first preparation opens the menus as soon as the first game's maps,
+armies and menus are made (the core steps). The menus then prepare the
+second game's core, and after it the optional steps of both: Enhanced
+sound, the compressed textures, the scenery extras of Battlefront II. The
+main menu's update line shows it (PREPARING ..., ENHANCED SOUND: 12%,
+FINISHING UP). Until a battle's Enhanced sound is there, that battle plays
+the original sound.
+
+- The work runs at a low priority and only in the menus. A battle, its
+  loading, MODS, YOUR GAME CONTENT, a server hosted on this computer and an
+  update that is starting stop its tools. Every finished step is kept and the
+  menus go on from there, also after the game was closed.
+- A small computer finishes everything first and opens the menus after it,
+  with PLAY NOW on the preparing screen once the core is done. Small is two
+  cores or fewer, or 6 GiB of memory or less (or the limit the app runs in),
+  as the installation check reports it (`memory`). A computer whose memory is
+  unknown counts as small.
+- FINISH ENHANCED SOUND in YOUR GAME CONTENT finishes the optional work on
+  the preparing screen in one go.
+- An update of a finished library runs in full before the menus, as before.
+  A library that still had optional work to do gets its core updated first,
+  with its progress shown, and the rest in the menus. A second game that
+  already played is updated before the menus too.
+- A background run that fails is told once and tried again at the next
+  launch. Another game's work goes on. A folder still in use by tools that
+  are just closing is tried again for a minute.
+- A full drive stops a preparation at the first step that finds no room, and
+  the notice (or, before the menus, the stop screen) says so.
+- The tools end within a second or two of the client, also when it crashed or
+  was ended by the system (`BFE_CLIENT_PID`, `prepare.py follow_client`).
+
 ### Managing prepared content (YOUR GAME CONTENT)
 
 **YOUR GAME CONTENT** is always reachable from **GAME CONTENT** on the main menu
@@ -719,8 +752,13 @@ Content** if it is offered. The check compares the names and sizes of the
 damaged without changing size. If it finds nothing and the battle still
 fails, prepare that game again from your original copy. If that does not help,
 include the latest entry from `battle-errors.log` in your report. It names
-the map, era and mode for Instant Action and gives the loader's reason. The
-in-game bug report includes the newest entries automatically.
+the map, era and mode for Instant Action, the round in a multi-battle
+playlist and the loader's reason. The in-game bug report includes the newest
+entries automatically.
+
+If a Battlefront II mission file is missing from an Instant Action playlist,
+the game skips that entry for this run and logs the reason. The saved list
+stays as it was. If no other entry remains, the game shows the error.
 
 Opening **YOUR GAME CONTENT** inspects both prepared families on a background
 thread (`rust/bfe-desktop/src/reprepare.rs`):
@@ -736,7 +774,8 @@ thread (`rust/bfe-desktop/src/reprepare.rs`):
 - **ADD ENHANCED SOUND** appears whenever a playable game was prepared without
   Enhanced sound (turned off on first run or left out after repeated memory
   stops). It clears any saved `sound-stage.json` width record, enables
-  `enhancedSound` and runs only the missing sound steps in place.
+  `enhancedSound` and runs only the missing sound steps in place. While the
+  menus are still making that sound it reads **FINISH ENHANCED SOUND**.
 - **PREPARE 2004 AGAIN**, **PREPARE 2005 AGAIN** and **PREPARE BOTH AGAIN**
   show a confirmation screen before writing anything: what will be rebuilt, the
   pace-adjusted time estimate, the peak disk space needed alongside the drive's
@@ -746,7 +785,13 @@ thread (`rust/bfe-desktop/src/reprepare.rs`):
 - Full rebuilds stage into a temporary sibling folder beside the live content
   root, verify the freshly prepared receipt and outputs, and swap the finished
   game into place atomically while leaving the other game untouched. The old
-  copy is removed immediately after the swap succeeds. When preparing both
+  copy is removed immediately after the swap succeeds. The tools' record of
+  verified Enhanced sound follows the new copy to its final folder, so the next
+  launch does not read every stream again. A note kept with the copy's Enhanced
+  sound names that record before the swap. The desktop keeps a matching
+  receipt in the local cache for the destination folder. If the program stops
+  before it moves the record, the tools use the note and receipt to finish
+  the move. A copy without the matching receipt is checked again. When preparing both
   games, 2004 swaps and frees its backup before 2005 stages, so peak extra disk
   space is the larger single game rather than both at once.
 - While preparation runs, **CANCEL** (or Escape / B on a controller) stops the
@@ -829,8 +874,8 @@ allows at about 0.5 GB each within the tools' memory ceiling), then the
 battles' sound enhancement as the memory allows.
 Shared work is done once: a side's units, what every side shares, and
 an era's voice-over and the sample bank in the Enhanced sound
-(`audio/enhanced/streams/` and `samples/`, hard-linked into each
-sub-level's folder). A map is one step whatever its eras; the map's
+(`audio/enhanced/streams/`, played from there, and `samples/`,
+hard-linked into each sub-level's folder). A map is one step whatever its eras; the map's
 mission, vehicles and AI mission follow its last listed side, as before.
 
 Add-on maps are prepared like the stock ones. An add-on is a folder in
@@ -1039,7 +1084,9 @@ menus applies the next time the loader opens.
 `resources/toolchain` beside `resources/tools`:
 
 - CPython 3.13 from python-build-standalone, with Pillow, numpy, scipy,
-  soundfile and soxr installed for the target by pip, test suites pruned;
+  soundfile and soxr installed for the target by pip; the test suites, pip
+  itself, Tcl/Tk, the C headers and the import libraries are left out
+  (`python_exclusions` in `build/native/stage.py`);
 - the project's own ffmpeg (below);
 - KTX-Software's `ktx` and its library.
 
@@ -1285,6 +1332,15 @@ picture. **Options > Video** holds four settings:
   screens, so at 100% they look as before.
 - **WEAPON FOLLOWS FIELD OF VIEW**: off by default, so your weapon and arms in
   first person keep their class's own angle.
+
+**Whole weapons at every angle after Preview 508.** With a FIELD OF VIEW other
+than 81, first person draws the parts of a weapon that are nearest your eye
+(a rifle's stock, a launcher's rear), which the games' own picture leaves out,
+and closes the arms where their models end. A launcher or a chaingun is drawn
+whole at 81 too, because a wide window already cuts its rear there; every
+other weapon at 81 keeps the original's picture. With WEAPON FOLLOWS FIELD OF
+VIEW on, a wider angle therefore shows the whole weapon in both renderers.
+Arms whose models cannot be closed keep their own angle when the view widens.
 
 A profile that never changes them stores none of them in
 `player-settings.json`.

@@ -832,6 +832,59 @@ fn once_for_each_press(family: GameFamily, plan: Plan) {
     }
 }
 
+/// Until this tick a round he is shown may have been on its way to his screen before the first state after the gap arrived.
+const HEARS: u32 = GAP.1 + ROUND_TRIP + TOLD;
+
+/// He presses in the gap and holds on for a while after it. The server hears of that press too late, or takes it. If it has
+/// refused it, it is pressed again by itself. For that he need not hold on for longer after the gap than two round trips: one
+/// for the refusal and one for the new press. Either way it acts once, and he is shown no more than one act in the gap, before
+/// he can know, and the one that is fired.
+fn press_in_the_gap(family: GameFamily, plan: Plan) {
+    const HOLDS: [&[(u32, u32)]; 3] = [&[(GAP.0 + 1, 390)], &[(GAP.1 - 20, 390)], &[(GAP.1 - 20, GAP.1 + 2 * ROUND_TRIP)]];
+    for weapon in pressed(family) {
+        for hold in HOLDS {
+            let seen = holds(family, weapon, plan, hold);
+            let after: Vec<u32> = seen.shown.iter().copied().filter(|t| *t >= HEARS).collect();
+            assert_eq!(seen.fired.len(), 1, "{plan:?} {weapon:?} held over {hold:?}: one press fired at {:?}", seen.fired);
+            assert!(!seen.shown.is_empty() && after.len() <= 1 && seen.shown.len() - after.len() <= 1, "{plan:?} {weapon:?} held over {hold:?}: shown at {:?}", seen.shown);
+            assert!(after.iter().all(|t| seen.fired[0].abs_diff(*t) <= SAME_ROUND), "{plan:?} {weapon:?} held over {hold:?}: fired at {:?}, shown at {:?}", seen.fired, seen.shown);
+            if weapon == Arm::Pack { assert_eq!(seen.pack.last(), Some(&560), "{plan:?}: the pack went off by itself"); }
+        }
+    }
+}
+
+/// The rounds of the first list that have none of the second beside them.
+fn beside(a: &[u32], b: &[u32]) -> Vec<u32> { a.iter().filter(|a| !b.iter().any(|b| b.abs_diff(**a) <= SAME_ROUND)).copied().collect() }
+
+/// He takes the rifle's trigger just as the gap begins, or late in it, and holds on. He is shown its rounds at the pace of the
+/// weapon, each once. When only his own packets are lost the states tell him soon that he is not heard, and he is shown no
+/// more. Once the link is back he is shown what the server fires, no more and no less. Only a press the server takes late fires
+/// its first round after he has seen it. The press falls on each tick between two states.
+fn rounds_in_the_gap(family: GameFamily, plan: Plan) {
+    const PRESSES: [&[(u32, u32)]; 2 * TOLD as usize] = [&[(GAP.0 + 1, 390)], &[(GAP.0 + 2, 390)], &[(GAP.0 + 3, 390)],
+        &[(GAP.1 - 20, 390)], &[(GAP.1 - 19, 390)], &[(GAP.1 - 18, 390)]];
+    for press in PRESSES {
+        let seen = holds(family, Arm::Automatic, plan, press);
+        let within: Vec<u32> = seen.shown.iter().copied().filter(|t| *t < HEARS).collect();
+        let after = |rounds: Vec<u32>| rounds.into_iter().filter(|t| *t >= HEARS).collect::<Vec<_>>();
+        assert!(within.windows(2).all(|rounds| rounds[1] - rounds[0] >= 2 * SAME_ROUND), "{plan:?}: rounds shown more than once in the gap, at {within:?}");
+        assert!(plan != Plan::Unheard || within.iter().all(|t| *t < press[0].0 + LETS_GO + TOLD + ROUND_TRIP), "{plan:?}: rounds shown at {within:?}");
+        assert!(seen.fired.len() >= 3, "{plan:?}: fired at {:?}", seen.fired);
+        assert_eq!([after(beside(&seen.shown, &seen.fired)), after(beside(&seen.fired, &seen.shown))], [Vec::<u32>::new(), Vec::new()], "{plan:?}: shown and never fired, fired and never shown");
+    }
+}
+
+/// He holds the rifle's trigger from long before the gap until long after it. The server does not hear him for half a second
+/// and lets go for him. That is so too when only its replies are lost, for his commands end when their stamps may not go
+/// further past the last state. He is shown no more rounds as soon as he can know.
+fn rounds_of_an_old_hold(family: GameFamily, plan: Plan) {
+    let seen = holds(family, Arm::Automatic, plan, &[(160, 390)]);
+    let from = if plan == Plan::Unheard { GAP.0 + 2 * LETS_GO } else { HEARS };
+    let after = |rounds: &[u32]| rounds.iter().copied().filter(|t| *t >= from).collect::<Vec<_>>();
+    assert!(!seen.fired.is_empty(), "{plan:?}: he fired before the gap");
+    assert_eq!([after(&seen.fired), after(&seen.shown)], [Vec::<u32>::new(), Vec::new()], "{plan:?}: fired and shown after he can know");
+}
+
 /// He runs straight on through one gap of the given ticks. The largest correction and their sum, in metres, may be no more
 /// than given. The two agree again at the end.
 fn gaps(family: GameFamily, plan: Plan, rows: &[(u32, f64, f64)]) {
@@ -846,6 +899,73 @@ fn gaps(family: GameFamily, plan: Plan, rows: &[(u32, f64, f64)]) {
         if most > peak || sum > total || seen.apart >= 0.05 { wrong.push((gap, most, sum, seen.apart)); }
     }
     assert!(wrong.is_empty(), "{plan:?}: gap, largest, together, apart at the end: {wrong:.2?}");
+}
+
+/// Ticks of silence.
+const LENGTHS: [u32; 10] = [15, 20, 25, 30, 35, 45, 60, 90, 120, 180];
+
+/// He runs straight on through one silence after another, his screen drawn once every `picture` ticks. For each: the furthest
+/// he is drawn in one picture beyond what he runs in its time, in metres, and the most ticks beyond its time that his screen
+/// goes on by in one. However long the silence and however few his pictures, none moves him far: what it makes up and how far
+/// it pulls him back are eased.
+fn drawn(family: GameFamily, plan: Plan, picture: u32) {
+    let (dir, mut battle) = begin(family, &format!("drawn-{plan:?}-{picture}"), Arm::Automatic);
+    battle.clients[0].link = Some(Link { ends: Some(Box::new(Ends::new(battle.now))), ..Link::new(plan) });
+    let run = ClientCommand { held: 1 << ClientHeld::Forward as u32, ..Default::default() };
+    for _ in 0..3000 {
+        if battle.clients[0].receiver.own.alive { break; }
+        battle.step_with_rtt(Some(2. * WAY * TICK_MS), |_, _| Default::default());
+        let player = &mut battle.clients[0];
+        player.sender.preview(&player.receiver);
+        player.replay.frame(&player.receiver, &player.sender);
+        player.receiver.publications.clear();
+    }
+    let mut out = Vec::new();
+    for length in LENGTHS {
+        let mut last = None::<([f64; 3], f64)>;
+        let (mut pace, mut worst, mut skip, mut tale) = (0., (0f64, 0i32, 0f64), 0f64, Vec::new());
+        for t in (-120..(length + 90) as i32).step_by(picture as usize) {
+            if t == 0 {
+                let now = battle.now;
+                battle.clients[0].link.as_mut().unwrap().silences = vec![(now, now + f64::from(length) * TICK_MS)];
+            }
+            for _ in 0..picture { battle.step_with_rtt(Some(2. * WAY * TICK_MS), |_, _| (run.clone(), ClientLook::default())); }
+            let player = &mut battle.clients[0];
+            player.sender.preview(&player.receiver);
+            player.replay.frame(&player.receiver, &player.sender);
+            let before = player.replay.smoother.length();
+            let dt = f64::from(picture) / 60.;
+            player.replay.present(1., dt, &player.sender.history.loose, &player.receiver.own);
+            // Even if an offset remains, later corrections use the ordinary decay again.
+            if t >= length as i32 + 40 {
+                assert!(player.replay.smoother.length() <= before * (-dt / 0.05).exp() + 1e-8,
+                    "{plan:?}: still easing a gap of {length} after {} ticks", t - length as i32);
+            }
+            player.receiver.publications.clear();
+            let Some(now) = player.replay.displayed.as_ref().map(|body| (body.position, player.replay.predicted_tick())) else {
+                assert!(t < -60, "he is not drawn at {t} of {length}");
+                continue;
+            };
+            if let Some((was, tick)) = last {
+                let (went, ticks) = (metres([was[0], 0., was[2]], [now.0[0], 0., now.0[2]]), now.1 - tick - f64::from(picture));
+                if t == -60 { pace = went; }
+                if t >= 0 {
+                    if went - pace > worst.0 { worst = (went - pace, t - length as i32, ticks); }
+                    skip = skip.max(ticks);
+                    if went - pace > 0.1 || ticks > 2. { tale.push(format!("{}: {:.2} m {ticks:+} ticks", t - length as i32, went - pace)); }
+                }
+            }
+            last = Some(now);
+        }
+        println!("\ntest poor-link {} {plan:?} drawn every {picture} ticks, silence of {length}: runs {pace:.3} m in a picture, furthest beyond it {:.2} m ({} ticks from its end), most ticks beyond its time {skip}: {}",
+            family.as_str(), worst.0, worst.1, tale.join(", "));
+        out.push((worst.0, skip));
+    }
+    drop(battle);
+    let _ = std::fs::remove_dir_all(&dir);
+    let most = if picture > 2 { 1.1 } else { 0.5 };
+    assert!(out.iter().all(|(metres, _)| *metres <= most),
+        "{plan:?}, a picture every {picture}: {out:.2?} m beyond his run and ticks beyond its time, silences of {LENGTHS:?} ticks, at most {most:.2} m");
 }
 
 // Up to 36 ticks (600 ms) and in every row of `Unheard` the limits are what the game did before soldiers were stopped, and
@@ -880,6 +1000,19 @@ fn a_2005_gap_from_the_server_to_him_moves_him_little() {
 fn a_2004_weapon_acts_once_for_each_press_around_a_gap() { for plan in [Plan::Clean, Plan::Silent, Plan::Unheard, Plan::Unseen] { once_for_each_press(GameFamily::Swbf1, plan); } }
 #[test]
 fn a_2005_weapon_acts_once_for_each_press_around_a_gap() { for plan in [Plan::Clean, Plan::Silent, Plan::Unheard, Plan::Unseen] { once_for_each_press(GameFamily::Swbf2, plan); } }
+
+#[test]
+fn a_2004_press_made_in_a_gap_acts_once() { for plan in [Plan::Silent, Plan::Unheard, Plan::Unseen] { press_in_the_gap(GameFamily::Swbf1, plan); } }
+#[test]
+fn a_2005_press_made_in_a_gap_acts_once() { for plan in [Plan::Silent, Plan::Unheard, Plan::Unseen] { press_in_the_gap(GameFamily::Swbf2, plan); } }
+#[test]
+fn a_2004_rifle_taken_in_a_gap_shows_each_round_once() { for plan in [Plan::Silent, Plan::Unheard, Plan::Unseen] { rounds_in_the_gap(GameFamily::Swbf1, plan); } }
+#[test]
+fn a_2005_rifle_taken_in_a_gap_shows_each_round_once() { for plan in [Plan::Silent, Plan::Unheard, Plan::Unseen] { rounds_in_the_gap(GameFamily::Swbf2, plan); } }
+#[test]
+fn a_2004_rifle_held_through_a_gap_shows_what_the_server_fires() { for plan in [Plan::Silent, Plan::Unheard, Plan::Unseen] { rounds_of_an_old_hold(GameFamily::Swbf1, plan); } }
+#[test]
+fn a_2005_rifle_held_through_a_gap_shows_what_the_server_fires() { for plan in [Plan::Silent, Plan::Unheard, Plan::Unseen] { rounds_of_an_old_hold(GameFamily::Swbf2, plan); } }
 
 #[test]
 fn a_2004_soldier_on_a_clean_link_is_where_the_server_has_him() { poor(GameFamily::Swbf1, Plan::Clean); }
@@ -919,3 +1052,126 @@ fn a_2005_screen_goes_on_evenly_after_a_silence() { even(GameFamily::Swbf2, Plan
 fn a_2004_screen_goes_on_evenly_after_he_has_not_heard_the_server() { even(GameFamily::Swbf1, Plan::Unseen); }
 #[test]
 fn a_2005_screen_goes_on_evenly_after_he_has_not_heard_the_server() { even(GameFamily::Swbf2, Plan::Unseen); }
+
+#[test]
+fn a_2004_runner_is_drawn_through_a_silence_at_60_pictures() { drawn(GameFamily::Swbf1, Plan::Silent, 1); }
+#[test]
+fn a_2004_runner_is_drawn_through_a_silence_at_30_pictures() { drawn(GameFamily::Swbf1, Plan::Silent, 2); }
+#[test]
+fn a_2004_runner_is_drawn_through_not_hearing_the_server_at_60_pictures() { drawn(GameFamily::Swbf1, Plan::Unseen, 1); }
+#[test]
+fn a_2004_runner_is_drawn_through_not_hearing_the_server_at_30_pictures() { drawn(GameFamily::Swbf1, Plan::Unseen, 2); }
+#[test]
+fn a_2005_runner_is_drawn_through_a_silence_at_60_pictures() { drawn(GameFamily::Swbf2, Plan::Silent, 1); }
+#[test]
+fn a_2005_runner_is_drawn_through_a_silence_at_30_pictures() { drawn(GameFamily::Swbf2, Plan::Silent, 2); }
+#[test]
+fn a_2005_runner_is_drawn_through_not_hearing_the_server_at_60_pictures() { drawn(GameFamily::Swbf2, Plan::Unseen, 1); }
+#[test]
+fn a_2005_runner_is_drawn_through_not_hearing_the_server_at_30_pictures() { drawn(GameFamily::Swbf2, Plan::Unseen, 2); }
+#[test]
+fn a_2004_runner_is_drawn_through_a_silence_at_15_pictures() { drawn(GameFamily::Swbf1, Plan::Silent, 4); }
+#[test]
+fn a_2004_runner_is_drawn_through_not_hearing_the_server_at_15_pictures() { drawn(GameFamily::Swbf1, Plan::Unseen, 4); }
+#[test]
+fn a_2005_runner_is_drawn_through_a_silence_at_15_pictures() { drawn(GameFamily::Swbf2, Plan::Silent, 4); }
+#[test]
+fn a_2005_runner_is_drawn_through_not_hearing_the_server_at_15_pictures() { drawn(GameFamily::Swbf2, Plan::Unseen, 4); }
+
+// A client wakes with old packets still queued. An acknowledgement can give
+// it the current server tick before its own position arrives.
+fn resume_before_position(family: GameFamily, pause: u32) {
+    let (dir, mut battle) = begin(family, "before-position", Arm::Automatic);
+    for _ in 0..300 {
+        battle.step(|_, _| Default::default());
+        let player = &mut battle.clients[0];
+        player.sender.preview(&player.receiver);
+        player.replay.frame(&player.receiver, &player.sender);
+        player.receiver.publications.clear();
+    }
+    let mut position = battle.clients[0].replay.body.as_ref().unwrap().position;
+    // Only the oldest packets fit while the client is asleep.
+    for _ in 0..6 { battle.step_host(None); }
+    let mut queued = std::mem::take(&mut battle.clients[0].to_client);
+    for _ in 0..pause {
+        battle.step_host(None);
+        battle.clients[0].to_client.clear();
+    }
+    for row in &mut queued { row.0 = battle.now; }
+    battle.clients[0].to_client = queued;
+    battle.clients[0].states_lost_until = battle.now + 18. * TICK_MS;
+    let (mut behind, mut moved) = (0f64, 0f64);
+    for _ in 0..100 {
+        battle.step(|_, _| (ClientCommand { held: 1 << ClientHeld::Forward as u8, ..Default::default() }, ClientLook::default()));
+        let player = &mut battle.clients[0];
+        player.sender.preview(&player.receiver);
+        player.replay.frame(&player.receiver, &player.sender);
+        player.replay.present(1., 1. / 60., &player.sender.history.loose, &player.receiver.own);
+        player.receiver.publications.clear();
+        let here = player.replay.displayed.as_ref().unwrap().position;
+        behind = behind.max(player.receiver.latest - player.receiver.own.tick);
+        moved = moved.max(metres(here, position));
+        position = here;
+    }
+    let player = &battle.clients[0];
+    let caught_up = player.replay.predicted_tick() >= player.receiver.latest && player.receiver.own.tick >= player.receiver.latest - 3.;
+    drop(battle);
+    let _ = std::fs::remove_dir_all(dir);
+    println!("{family:?} pause {pause} ticks, position behind by {behind} ticks, largest step {moved:.3} m");
+    assert!(caught_up, "the soldier must resume prediction");
+    assert!(behind >= f64::from(pause), "fresh timing must arrive before the soldier: {behind}");
+    assert!(moved < 1., "{family:?} moved {moved:.2} m in one frame");
+}
+
+#[test]
+fn a_2004_timing_update_does_not_run_an_old_body_into_the_future() {
+    for pause in [60, 120, 180, 420] { resume_before_position(GameFamily::Swbf1, pause); }
+}
+#[test]
+fn a_2005_timing_update_does_not_run_an_old_body_into_the_future() {
+    for pause in [60, 120, 180, 420] { resume_before_position(GameFamily::Swbf2, pause); }
+}
+
+/// The server stands still for two seconds and goes on where it was, so the tick the player estimates is far ahead for a
+/// while. It takes a press made meanwhile or soon after, and he is shown every round of that hold.
+fn stands_still(family: GameFamily) {
+    const STALL: (u32, u32) = (120, 240);
+    for from in [STALL.0 + 60, STALL.1 + 30, STALL.1 + 60] {
+        let (dir, mut battle) = begin(family, &format!("stands-still-{from}"), Arm::Automatic);
+        let (mut begun, mut before) = (None::<u32>, None::<Truth>);
+        let (mut fired, mut shown) = (Vec::new(), Vec::new());
+        for step in 0..4000 {
+            let t = begun.map_or(0, |begun| step - begun);
+            if t > STALL.1 + 300 { break; }
+            if begun.is_some() && (STALL.0..STALL.1).contains(&t) { battle.now += TICK_MS; } else { battle.step_host(Some(2. * WAY * TICK_MS)); }
+            let mut c = ClientCommand::default();
+            if begun.is_some() && t >= from { c.held = 1 << ClientHeld::Primary as u8; }
+            if begun.is_some() && t == from { (c.actions, c.primary_count) = (1 << ClientAction::FirePrimary as u8, 1); }
+            battle.step_clients(Some(2. * WAY * TICK_MS), |_, _| (c.clone(), ClientLook::default()));
+            let now = truth(&battle.host, battle.clients[0].receiver.own.id as u32);
+            let player = &mut battle.clients[0];
+            player.sender.preview(&player.receiver);
+            player.replay.frame(&player.receiver, &player.sender);
+            player.receiver.publications.clear();
+            if player.receiver.own.alive { begun.get_or_insert(step); }
+            shown.extend(player.replay.shots.iter().map(|shot| shot.tick as u32));
+            if let (Some(was), Some(now)) = (&before, &now) {
+                if now.rounds[0] < was.rounds[0] { fired.push(battle.host.tick); }
+            }
+            before = now;
+        }
+        let end = battle.host.tick;
+        drop(battle);
+        let _ = std::fs::remove_dir_all(&dir);
+        fired.retain(|tick| *tick + ROUND_TRIP < end);
+        println!("\ntest poor-link {} the server stood still, pressed at {from}: fired {fired:?} shown {shown:?}", family.as_str());
+        assert!(fired.len() > 5, "{family:?}, pressed at {from}: fired at {fired:?}");
+        // By number: the player's ticks run ahead of the server's until his estimate has caught up.
+        assert!(shown.len() >= fired.len(), "{family:?}, pressed at {from}: fired at {fired:?}, shown at {shown:?}");
+    }
+}
+
+#[test]
+fn a_2004_player_is_shown_his_rounds_after_the_server_stood_still() { stands_still(GameFamily::Swbf1); }
+#[test]
+fn a_2005_player_is_shown_his_rounds_after_the_server_stood_still() { stands_still(GameFamily::Swbf2); }

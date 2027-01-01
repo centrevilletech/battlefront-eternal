@@ -144,6 +144,14 @@
           "type": "bool",
           "mirror": false
         },
+        "neutralEmpty": {
+          "type": "bool",
+          "mirror": false
+        },
+        "padTeam": {
+          "type": "f64|undefined",
+          "mirror": false
+        },
         "creature": {
           "type": "bool",
           "mirror": false

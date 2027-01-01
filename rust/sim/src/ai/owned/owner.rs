@@ -439,7 +439,7 @@ impl Battle {
         run(&mut self.runtime,&mut world)
     }
     /// The single AI phase boundary observes cameras once, then runs the
-    /// original decide/execute, mounted aim, decay and Enhanced tail order.
+    /// original decide/execute, mounted aim and Enhanced tail order.
     pub fn phase<C:super::weapons::Changes+?Sized,M:super::arsenals::Mounted,S:super::world::Services<C,M>>(
         &mut self,owners:Owners<'_,C,M>,services:&mut S,facts:&super::world::Facts,
         input:&crate::gen::AiPhaseFacts,cameras:&[crate::gen::AiPhaseCamera]) {
@@ -528,6 +528,7 @@ impl Battle {
                 state.navigation.resume_walks(rows.w, &state.nav_classes, &mut random, &mut services);
             }
             let mut world=super::world::World {rows,random:&mut random,combat:&mut self.combat,services:&mut services,settings:&self.settings,facts:&self.facts};
+            if SWBF2 && !self.facts.paused { world.notice_disguises(); }
             self.runtime.phase(&mut world,input.dt);
             if world.rows.state.navigation.nav.swbf2.is_some() && self.runtime.core.options.bind.combat && !self.facts.paused {
                 world.step_human_aim_miss(input.dt);

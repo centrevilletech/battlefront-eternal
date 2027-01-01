@@ -109,6 +109,8 @@ impl Loadout {
 /// The mission of the battle a client plays.
 pub struct Mission {
     admission: Arc<Admission>,
+    /// The default class of each army in script order, by registry id.
+    pub(super) uniforms: [Option<u16>; 2],
     state: Option<wire::Match>,
     timer: Option<MissionTimer>,
     end_timer: Option<bfe_sim::battle::script::EndTimer>,
@@ -194,6 +196,7 @@ impl Mission {
         });
         Self {
             admission: Arc::new(Admission { teams }),
+            uniforms: std::array::from_fn(|i| roster.teams[i].classes.first().copied()),
             state: None,
             timer: None,
             end_timer: None,

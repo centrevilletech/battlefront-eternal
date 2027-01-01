@@ -92,8 +92,9 @@ fn surface(v: Varying, color: vec4f) -> Pixel {
     return Pixel(color, velocity, clamp(stored, 0., 1.));
 }
 
-fn far_fog(z: f32) -> f32 {
-    if camera.effects.y < .5 { return 0.; }
+// The 2004 near scene has no fog. The 2005 one has the far scene's.
+fn surface_fog(z: f32) -> f32 {
+    if camera.effects.y < .5 && water.flags.w < 1.5 { return 0.; }
     let band = camera.fog_range_lights.xy;
     if band.y <= band.x { return 0.; }
     return clamp((z - band.x) / (band.y - band.x), 0., 1.);
@@ -226,14 +227,14 @@ fn textured(v: Varying) -> Pixel {
     let base = textureSampleBias(main_map, tiled, (v.uv + fract(flow.zw * time)) * flow.xy, camera.sample_offset.z) * look.tint;
     let h = unit(unit(camera.eye_time.xyz - v.world) - unit(camera.sun.xyz));
     let color = base.rgb + gloss * pow(max(h.y, 0.), 32.);
-    return surface(v, vec4f(mix(color, camera.fog.rgb, far_fog(v.current.w)), base.a));
+    return surface(v, vec4f(mix(color, camera.fog.rgb, surface_fog(v.current.w)), base.a));
 }
 
 // Low without a MainTexture multiplies the current framebuffer. The
 // independent mirror is alpha blended over that tint when eligible.
 @fragment
 fn multiply_tint(v: Varying) -> Pixel {
-    return surface(v, vec4f(mix(look.tint.rgb, vec3f(1.), far_fog(v.current.w)), 1.));
+    return surface(v, vec4f(mix(look.tint.rgb, vec3f(1.), surface_fog(v.current.w)), 1.));
 }
 
 @fragment
@@ -246,7 +247,7 @@ fn low_reflection(v: Varying) -> Pixel {
     let grazing = 1. - clamp(dot(n, eye), 0., 1.);
     let fresnel = mix(look.reflection.x, look.reflection.y, grazing * grazing);
     let color = planar(v.world, uv, vec2f(0.)) * look.reflection.z + vec3f(spec);
-    return surface(v, vec4f(mix(color, camera.fog.rgb, far_fog(v.current.w)), fresnel));
+    return surface(v, vec4f(mix(color, camera.fog.rgb, surface_fog(v.current.w)), fresnel));
 }
 
 @fragment
@@ -284,5 +285,5 @@ fn enhanced(v: Varying) -> Pixel {
         let reflected = mirror * look.reflection.z + camera.sunlight.rgb * spec * meet;
         color = mix(color, reflected, clamp(fresnel * meet, 0., 1.));
     }
-    return surface(v, vec4f(mix(color, camera.fog.rgb, far_fog(z)), 1.));
+    return surface(v, vec4f(mix(color, camera.fog.rgb, surface_fog(z)), 1.));
 }

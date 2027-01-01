@@ -1722,7 +1722,7 @@ impl SpacePredictor {
         }
         let mut collision = self.collision.borrow_mut();
         for slot in 0..indices.len() {
-            bounds.sample_landing_zone_floor(slot, &mut collision, self.world);
+            bounds.sample_landing_zone_floor(slot, &self.meta.data.pads, &mut collision, self.world);
         }
         self.flight_bounds = Some(bounds);
         Ok(())

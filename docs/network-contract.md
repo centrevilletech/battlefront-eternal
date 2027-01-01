@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-70`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-71`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -118,6 +118,34 @@ alone.
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
 
+**Flag bots after Preview 508.** From `bfe-sim-71`, Battlefront II flag bots
+plan a carrier's way through rooms they turned back from before. In Enhanced
+flag battles on the ground their routes leave out an open arc of the planning
+graph that barriers shut, as at the gate on Mustafar. In Enhanced flag battles
+bots try to step around walls without climbing raised rims, and soldiers can
+jump ledges up to 1.25 m. This changes bot decisions on the host only. The wire layout is
+unchanged.
+
+**Fast rounds over water after Preview 508.** From `bfe-sim-71`, the host
+checks for hits along the flight path up to the waterline. A round used to
+stop in the water even when it crossed a target earlier in the same step.
+This affects bullets, shells, rockets, missiles and fat rays in both games.
+Battle results can change. The wire layout is unchanged.
+
+**Reaching command posts after Preview 508.** In `bfe-sim-71`, Enhanced
+Battlefront II soldiers walking to a distant post can follow the map's
+route through a clear corridor when they find no way around a planning
+barrier. They account for doors their approach will open. This can change
+battle results and replay checkpoints. The wire layout stays the same.
+
+**Capture the Flag region names after Preview 508.** In `bfe-sim-71`, in an
+Enhanced Battlefront II Capture the Flag or One Flag battle, a mission script
+and its bot goals may use a region's short name when the map supplies exactly
+one matching `2flag_` name in two-flag play or `1flag_` name in one-flag play,
+and a delivery callback for that region sees the short name. Exact names take
+priority. Classic keeps the original game's whole-name lookup. Enhanced
+battle results can change on missions whose scripts use short names. The
+wire layout is unchanged.
 **Ground vehicles and riders after Preview 507.** These changes affect
 battle results. The wire layout stays the same.
 
@@ -131,6 +159,11 @@ battle results. The wire layout stays the same.
 - In both games the saddle carries the rider's root. The riding animation
   raises the hips, changing where the rider can be hit and where the body
   falls on death.
+
+**Battlefront II ground guns after Preview 508.** Empty seats still use
+the same world yaw and pitch fields. The host turns an unattended gun with
+its hull and keeps the seat's aim on takeover. The first shot after a seat
+change can therefore travel in a different direction.
 
 **Orbital strike droids after Preview 506.** In `bfe-sim-69`, a Battlefront II
 droid's destruct weapon uses the rounds named by `StrikeOrdnanceName` when
@@ -179,10 +212,54 @@ bots of a Battlefront II team whose mission gives them no goal they can use go
 looking for the enemy, as in the original game. Before, they stayed where they
 appeared. Battlefront (2004) and the wire layout are unchanged.
 
+**Whose an empty vehicle is after Preview 508.** In both games an empty
+vehicle belongs to nobody, except a mobile command post, and
+takes the side of whoever boards. The vehicle's public record and the driver's own
+record carry that side: 0 for an empty one, the crew's while
+anyone is aboard. Before, both kept the side of the pad. Damage, friendly
+fire, repair, the hit marker, medals and scripts go by the same value, so
+results change and both ends need the same simulation revision. No record or
+packet layout changed.
+
+**Leaving a fighter in the air after Preview 508.** In Battlefront II space
+battles, a pilot holding the exit control in flight can leave over a hangar
+deck. The host places the pilot above the deck where the hold finished, even
+if the craft crosses the edge that tick. Under or beside the hangar the pilot
+stays aboard. Host and prediction check the same fixed surfaces. Landed exits
+and the wire layout are unchanged.
+
+**Disguise kits after Preview 508.** From `bfe-sim-71`, bit `0x10` in the
+unit flags (schema 6, byte offset 4) means a living Battlefront II soldier
+wears the other team's first uniform. The bit changes immediately on use
+or removal. It is clear on dead units, droidekas and all Battlefront (2004)
+units. Earlier snapshots have it clear. The field size, class, team and
+weapon ids stay the same. Clients use the mission roster for the look.
+
+**Crowded battles after Preview 508.** The size check that lowers a crowded
+Battlefront II mission's armies no longer counts a soldier's award weapons
+beside the weapons they replace. In a battle on the player's own machine it also
+no longer counts every bot's record as if he had fought for both armies. The
+check also reserves room for combat poses, thrown blades and buffs. Local XL
+battles field more soldiers. Some network battles can fit fewer. The limits
+(512 entities, 1,024 world fields and 256 parts a snapshot) and the packet
+layout are unchanged.
+
 **Battlefront II droideka bots after Preview 507.** From `bfe-sim-70`, a
 Battlefront II droideka bot sets out rolled up, as in the original game. Before,
 it walked deployed until its first fight was over. Battlefront (2004) and the
 wire layout are unchanged.
+
+**Battlefront II engineers and mines after Preview 508.** A soldier whose class
+sets `ImmuneToMines` sets off no enemy's mine. The server alone sets mines off,
+so a joined client predicts nothing new. The wire layout is unchanged.
+
+**When an empty vehicle breaks down after Preview 508.** Both games follow the
+original's times (docs/vehicles.md, "When an empty vehicle breaks down"), so
+results change and both ends need the same simulation revision. The wire layout
+is unchanged.
+
+**Battlefront (2004) droideka bots after Preview 508.** They set out rolled up
+as well, as in the original game. The wire layout is unchanged.
 
 **Battlefront II ground movement after Preview 506.** In `bfe-sim-69`, Enhanced
 soldiers heading for a distant command post can use the shared barrier search
@@ -210,6 +287,12 @@ animated prop with a grab trigger, such as the rancor in Jabba's Palace,
 seizes and swallows soldiers on the host. Its state uses the existing
 animated prop fields. Reprepare the maps so both ends have its clips. The
 wire layout is unchanged.
+
+**Battlefront II auras and cover after Preview 508.** The host gives an
+aura's poison or buff only to soldiers its caster has a clear line to. Ground,
+scenery, craft and other soldiers on foot stop the line. Bots count only those
+soldiers when they decide to use one. The wire layout and the prepared files
+are unchanged.
 
 **Enhanced attacks after Preview 506.** Revision `bfe-sim-69` also changes how
 Enhanced bots attack a command post, in both games:

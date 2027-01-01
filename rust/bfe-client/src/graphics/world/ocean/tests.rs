@@ -84,6 +84,10 @@ fn look_uses_real_renderer_defaults_and_unscaled_classic_texture_rates() {
     assert_eq!(dry.flow, [0.5, -0.25, 0., 0.]);
     assert_eq!(dry.color, [10. / 255., 20. / 255., 30. / 255., 0.4]);
     assert_eq!(dry.origin_time, [0., -1.25, 0., 0.]);
+    assert_eq!(dry.fog, [0.; 4]);
+    let mut even = data.clone();
+    even["look"]["nearFog"] = json!(true);
+    assert_eq!(look(&even, false).params, Params { fog: [1., 0., 0., 0.], ..dry });
     let storm = look(&data, true).params;
     assert_eq!(storm.color, [0.065, 0.085, 0.11, 0.]);
     assert_eq!(storm.flow, [0.5, -0.25, 1., 1.]);
@@ -93,7 +97,7 @@ fn look_uses_real_renderer_defaults_and_unscaled_classic_texture_rates() {
     );
     assert_eq!(calm.params.wind, [1., 0., 0.15, 0.15]);
     assert_eq!(calm.params.color, [45. / 255., 53. / 255., 74. / 255., 1.]);
-    assert_eq!(std::mem::size_of::<Params>(), 9 * 16);
+    assert_eq!(std::mem::size_of::<Params>(), 10 * 16);
     assert!(Look::read(0., true, &[], &[]).is_err());
     assert!(Surface::new(0, vec![], calm).is_err());
     assert!(Surface::new(4097, vec![], calm).is_err());
@@ -204,6 +208,7 @@ fn all_sea_entry_points_validate_with_only_their_own_material_resources() {
                 "tiles",
                 "flow",
                 "color",
+                "fog",
                 "origin_time",
                 "previous",
                 "eyes",

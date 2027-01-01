@@ -75,13 +75,6 @@ struct SupportPrepared {
     candidates:Pool<support::Candidate>,
 }
 
-/// A hull's decay clock (`v.decay`).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Decay {
-    pub idle: f64,
-    pub sample: f64,
-}
-
 /// What analogs reads of its options.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AnalogOptions {
@@ -316,10 +309,6 @@ impl VehicleAI {
     pub fn destroy_stuck<W: World + ?Sized>(&self, w: &mut W, controller: Option<Obj>) { VehicleServices::destroy_stuck(self, w, controller) }
 
     pub fn abandon_pad<W: World + ?Sized>(&mut self, w: &mut W, controller: Obj) -> f64 { VehicleServices::abandon_pad(self, w, controller) }
-
-    pub fn update_decay<W: World + ?Sized>(&self, w: &mut W, dt: f64) { VehicleServices::update_decay(self, w, dt) }
-
-    pub fn player_near<W: World + ?Sized>(&self, w: &mut W, v: &super::world::HullView) -> bool { VehicleServices::player_near(self, w, v) }
 
     pub fn reachable<W: World + ?Sized>(&self, w: &mut W, entry: Obj) -> bool { VehicleServices::reachable(self, w, entry) }
 }
@@ -1086,73 +1075,6 @@ pub trait VehicleServices: VehicleStorage {
             n += 1.0;
         }
         n
-    }
-
-    /// updateDecay(dt): the unattended-vehicle service, once a step: a hull
-    /// outside the map's boundary, or one that has lost its team on a pad
-    /// linked to a post, with nobody aboard, gathers idle time, a sample a
-    /// second (a person who could board it near pauses the count); past 20
-    /// samples it loses MaxHealth / DecayTime a sample.
-    fn update_decay<W: World + ?Sized>(&self, w: &mut W, dt: f64) {
-        for h in w.hulls() {
-            let v = w.hull(h);
-            if !v.alive {
-                continue;
-            }
-            // `v.decay ||= { idle: 0, sample: 0 }`.
-            let mut st = w.read_decay(h).unwrap_or_default();
-            let inside = !w.nav().is_some_and(|nav| nav.outside(crate::ai::nav::math::Vec3::new(v.position.x, v.position.y, v.position.z)));
-            let damage = (|| {
-                if inside && (!v.slot_post || v.controlling_team != 0.0) {
-                    st.idle = 0.0;
-                    return None;
-                }
-                if v.occupied {
-                    st.idle = 0.0;
-                    return None;
-                }
-                st.sample -= dt;
-                if !(st.sample < 0.0) {
-                    return None;
-                }
-                st.sample += 1.0;
-                Some(())
-            })();
-            if damage.is_none() {
-                w.write_decay(h, st);
-                continue;
-            }
-            w.write_decay(h, st);
-            if self.player_near(w, &v) {
-                continue;
-            }
-            st.idle += 1.0;
-            w.write_decay(h, st);
-            if st.idle > 20.0 {
-                let amount = v.max_health / v.decay_time.unwrap_or(10.0);
-                w.damage(h, amount);
-            }
-        }
-    }
-
-    /// playerNear(v): a person who could board it within its radius and
-    /// his, plus 10 m.
-    fn player_near<W: World + ?Sized>(&self, w: &mut W, v: &super::world::HullView) -> bool {
-        for unit in w.human_units() {
-            let u = w.unit(unit);
-            if !u.alive {
-                continue;
-            }
-            let team = v.controlling_team;
-            if team > 0.0 && !(w.relation(team, u.team) > 0.0) {
-                continue;
-            }
-            let reach = v.bound_radius + w.sphere(unit).radius + 10.0;
-            if u.position.distance_to_squared(&v.position) <= reach * reach {
-                return true;
-            }
-        }
-        false
     }
 
     /// The usual check leaves room for the whole vehicle. For an empty 2004 tank or walker

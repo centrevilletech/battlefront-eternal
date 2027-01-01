@@ -607,7 +607,13 @@ in line.
 Cancelling a walk frees its place and its search. A retry starting inside
 the hub keeps these checks when its first arc needs extra work.
 
-Before taking this detour, the soldier checks the path after rounding,
+After Preview 508, if the extended search for a way around a barrier
+finishes without a path, the soldier can try the map's walking arc
+between the two hubs. The same floor and wall checks apply to that arc
+as to a detour. This covers corridors where the planning barriers span
+an open passage. It excludes jumps and the final approach to the post.
+
+Before taking either route, the soldier checks the path after rounding,
 including the join with the first leg. Floor samples at most 0.8 m apart
 include the ends of turns. A climb higher than a 0.45 m step is sampled
 every 0.2 m or closer to distinguish a slope from a ledge.
@@ -616,10 +622,43 @@ down the centre and 0.4 m to either side. Jump arcs keep their own rules
 up to the landing, where the checks start on the actual floor. The
 planner leaves 48 rays for movement and other queries. When it runs out
 of rays, the soldier waits and resumes at the next unchecked sample.
+When checking ahead, the soldier allows for a proximity door to open
+only where the planned foot position would trigger it. A locked door
+still blocks the path. The check leaves the door and its collision alone.
 While walking, the soldier checks the next step of actual steering again.
 A missing floor or a wall across the step stops the walk, including when
 a platform has moved away. A renewed post order still requires these
 checks even if the new route fits the ordinary search.
+
+When the usual search ends early, a flag carrier can keep searching in the
+same tick for a way around barriers. This lets him find a door on the far
+side of a room. The extra work has a threshold of 2,048 barrier tests per
+search and 4,096 across carriers per tick. A search finishes its current
+expansion before checking the threshold. It can still run out of work, and
+the carrier does not save the search for the next tick. A floor ray at the
+start and up to 120 more along the path check the floor outside the tick's
+usual allowance. Classic and Enhanced both use this extra allowance. It
+approximates continued search in the original game, which can resume work
+on a later tick.
+
+A map can open an arc of the planning graph and still shut it with barriers.
+At the gate on Mustafar the mission opens the arc through the door, but the
+barrier over the doorway stays on. Bots then walked up to the gate, turned back
+and tried again. In Enhanced flag battles on foot, a soldier or droideka whose
+search fails on such an arc asks whether barriers shut it. They do when a
+finished search for a soldier's body fails from both of its hubs. The routes of
+that size class then leave the arc out, if the graph has another way between
+the two hubs. Without another route, the usual local checks and retries
+still apply. The rule leaves the barriers and collision checks in place.
+It skips authored jumps and jet jumps. Where the authored weights could lead
+over the shut arc, the shortest route replaces them.
+
+The answer is cached per arc and size class until a mission command switches
+a barrier or arc, or the last flag leaves play. Each search checks a threshold
+of 4,096 barrier tests between expansions. An unfinished search proves
+nothing. A successful closure also rebuilds the affected route tables in
+the same tick. Classic keeps the ordinary barrier search and can turn back
+at the gate.
 
 The point query and the routed ground order share the same attachments, corridor
 directions, class bits and enabled barriers. Both endpoints require support and
@@ -665,11 +704,20 @@ centre has a floor up to two ordinary drops below. They steer in the air by
 that floor. A landing beyond the reach of one jump must also be clear of the
 planning barriers, with a consistent floor on the way. When pursuing an enemy
 flag carrier, they treat a rail too high to step onto as a takeoff point too.
-In Enhanced, a soldier pressed against a ledge too high to step onto jumps
-onto it if the floor stays raised across the landing, or goes on from the
-ledge to his next point, as stairs do behind the parapet of a courtyard in
-Mos Eisley. If the jump gets nowhere he steps aside before trying again. In
-Classic these courtyards hold bots, as in the original game.
+In Enhanced flag battles, a soldier pressed against a ledge up to 1.25 m high
+jumps onto it if the floor stays raised across the landing or continues as
+stairs do behind the parapet of a courtyard in Mos Eisley. He does so too where
+a sloping base stops him without a wall contact, as outside the rims on Kamino.
+The check covers six metres in the jump's direction, also beyond a nearer
+waypoint. In other Enhanced battles the low ledge check still needs wall
+contact and follows the floor only to the next point or six metres, whichever
+is nearer. If the jump gets nowhere the soldier steps aside before trying again.
+Classic keeps its existing movement.
+
+In Enhanced flag battles a step round a wall prefers a side without a
+ledge higher than a step. On Kamino bots who pressed on a wall at a platform's
+edge stepped over its rim, onto a slope outside that no route leads from. With
+ledges or drops on the other side too, the step is taken as before.
 An authored jump must reach its landing floor. Under an overhang the survey
 can place an exposed touchdown beyond the landing hub and certify a walk back
 to it. Every distinct admitted soldier jump profile must complete the airborne

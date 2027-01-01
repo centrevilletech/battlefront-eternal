@@ -4,7 +4,7 @@
 use super::{hulls::Hulls, receiver::Receiver, replay::Collision};
 use bfe_presentation::{
     cameras::{
-        lens::{Group, Lens},
+        lens::{Arms, Group, Lens},
         math::V8,
         Cast, Content, Phase,
     },
@@ -63,9 +63,12 @@ pub struct Cameras {
     /// The weaponFieldOfView setting: first-person arms and weapon follow
     /// the on-foot scale; otherwise they keep the class's own angle.
     pub weapon_scales: bool,
-    /// This frame's scale for first-person arms' projection: the one that
-    /// undoes the on-foot scale while they keep their own angle.
-    pub arms_scale: f64,
+    /// This frame's projection of first-person arms.
+    pub arms: Arms,
+    /// The open ends of the player's arms can be closed (`graphics/actors/sleeve.rs`).
+    pub arms_close: bool,
+    /// The drawn weapon is held like a launcher, its rear against the eye.
+    pub arms_bazooka: bool,
     /// The hull and the turret the player sits in this frame.
     pub mounted: [Option<usize>; 2],
     killer: Option<(u32, u32, i32)>,
@@ -226,7 +229,9 @@ impl Cameras {
             foot_classic: false,
             lens: Lens::player(1.0, 1.0, 1.0),
             weapon_scales: false,
-            arms_scale: 1.0,
+            arms: Arms::OWN,
+            arms_close: false,
+            arms_bazooka: false,
             mounted: [None; 2],
             killer: None,
             killer_tick: f64::NEG_INFINITY,
@@ -666,7 +671,7 @@ impl Cameras {
         self.owner.set_responsive_remote(prediction.recon.is_some());
         self.owner.set_authored_pilot_chase(true);
         self.owner.set_lens(self.lens);
-        self.arms_scale = if self.eye_view && !self.weapon_scales { self.lens.scale(Group::Foot) } else { 1. };
+        self.arms = if self.eye_view { self.lens.arms(self.weapon_scales, self.arms_close, self.arms_bazooka) } else { Arms::OWN };
         let open = chair_gun.is_some() && receiver.own.alive;
         let mut queries = Queries { collision: self.collision.clone(), world: self.world, ignored, open };
         self.owner.frame::<V8, _>(&mut queries);
@@ -1026,7 +1031,9 @@ mod mounted_tests {
             foot_classic: false,
             lens: Lens::player(1.0, 1.0, 1.0),
             weapon_scales: false,
-            arms_scale: 1.0,
+            arms: Arms::OWN,
+            arms_close: false,
+            arms_bazooka: false,
             mounted: [None; 2],
             killer: None,
             killer_tick: f64::NEG_INFINITY,

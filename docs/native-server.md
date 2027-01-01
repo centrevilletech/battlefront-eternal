@@ -22,6 +22,14 @@ variable; an unknown flag prints the same text and exits with status 2.
 with mode `0700`). When `--serve` cannot host a match it says why on stderr
 and in the `error` field of `/healthz`: status `setup` while no game data is
 configured, `fault` when `config.json` cannot be read or admission fails.
+After Preview 508, `--serve` and `--check-content` also warn on stderr when
+the prepared data of a game in the rotation, or a mod that is on, was made by
+an older version. Each warning names the game or mod and the command that
+updates it, and `warnings` in `/healthz` and in the `/admin` `status` answer
+lists them. The server keeps running,
+and the exit status of `--check-content` does not change. Players with current
+data sit out only on the maps that changed. Data copied without its preparation
+record cannot be judged and gives no warning.
 `bfeserver` reads and writes `config.json` with the following keys and defaults:
 
 | Key | Default | Description |
@@ -449,7 +457,7 @@ heap allocations on the transport packet path.
 - `GET /healthz`: unauthenticated JSON readiness probe reporting `ok`,
   `service` (`"bfeserver"`), `status` (`"setup"`, `"loading"`, `"running"`,
   `"fault"`, or `"stopping"`), `multiplayerReady`, `waitingForPlayers`, `tick`,
-  `error`, and `networkContract`. `ok` is false only in a fault. `tick` advances
+  `error`, `warnings` and `networkContract`. `ok` is false only in a fault. `tick` advances
   with the 60 Hz battle loop even while the server waits for Min Players to
   Start (while `/admin` `status` `tick` stays at the battle's simulation tick),
   and stops advancing if the loop hangs or refuses ticks. The counter starts

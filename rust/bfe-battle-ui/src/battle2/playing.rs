@@ -1547,7 +1547,11 @@ pub(super) fn weapon_rings(
     }
 }
 
+/// The sight of a weapon that names none, or names a picture the game does not have.
+pub const PLAIN_SCOPE: &str = "weapon_scope";
+
 fn scope_overlay(p: &mut Painter<'_>, name: &str) -> bool {
+    let name = if p.art(name) == 0 { PLAIN_SCOPE } else { name };
     let tex = p.art(name);
     if tex == 0 {
         return false;

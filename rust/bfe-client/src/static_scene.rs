@@ -9,6 +9,9 @@ use bfe_content_native::{
 use bfe_render::{far as F, instances as I, programs, shader};
 use serde_json::{json, Value};
 use three::Matrix4;
+/// The frame value (the spare one after the light count) holding the part of the sky
+/// dome's light a map's lightning takes away: 0 on every other map.
+pub(crate) const SKY_DARK: usize = bfe_render::cameras::layout::shader_frame::PADDING;
 // FarPass.registerItem retains a numeric admission slot for each sky layer.
 // Matrix and frame sources are resolved once, before the first render.
 // Keeping only offsets here avoids uniform-name searches in the frame loop.
@@ -19,6 +22,8 @@ pub struct Sky {
     /// A seamed dome's picture, chosen per frame: its input slot, the picture as the
     /// game samples it, and the same picture mirrored across its width.
     map: Option<(usize, u32, u32)>,
+    /// The input slot of the dome's own light.
+    light: Option<usize>,
     end: usize,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -41,7 +46,7 @@ pub struct Admission {
     /// A 2005 ground battle's animated props.
     pub ground_anims: Option<crate::world_anim::GroundAnimView>,
     pub bird_flock: Option<bfe_content_native::placed::birds::Flock>,
-    /// The fish in a 2004 battle's water.
+    /// The fish in the battle's water.
     pub fish: Option<bfe_content_native::placed::fish::Shoal>,
     /// A 2005 map's energy materials drawn pulsing: (record, floor, speed) of prop parts and
     /// (static world index, floor, speed) of world meshes, from the optional energy values.
@@ -552,22 +557,28 @@ pub(crate) fn moving_props(
     if !swbf2_moving_parts(content.family) {
         return props(bridge, content, textures, placed, cascades, false);
     }
-    // A model takes the 2005 drawing whole or keeps the released one whole. A part whose
-    // material was resolved without a 2005 surface, or for whose surface the catalog has no
-    // 2005 program, has only the released drawing: no battle is refused for one.
-    let unfit = placed.parts.iter().find_map(|part| {
+    if let Some((model, reason)) = keeps_released(content, &placed, cascades) {
+        note_released(model, &reason);
+        return props(bridge, content, textures, placed, cascades, false);
+    }
+    props_swbf2(bridge, content, textures, placed, cascades, false, &Default::default())
+}
+
+/// The first model of a 2005 battle's `placed` that keeps the released drawing, and why.
+/// A model takes the 2005 drawing whole or keeps the released one whole. A part whose
+/// material was resolved without a 2005 surface, or for whose surface the catalog has no
+/// 2005 program, has only the released drawing: no battle is refused for one.
+pub(crate) fn keeps_released<'a>(
+    content: &BattleContent, placed: &'a bfe_content_native::placed::Placements, cascades: usize,
+) -> Option<(&'a str, String)> {
+    placed.parts.iter().find_map(|part| {
         let mesh = placed_part(content, &part.model, part.source)?;
         if mesh.material.extended.is_none() {
             return Some((part.model.as_str(), "its material has no 2005 surface".to_string()));
         }
         let baked = part.colours.as_deref().is_some_and(|colours| !colours.light.is_empty());
         prop_key_extended(&mesh.material, cascades, true, false, baked).err().map(|reason| (part.model.as_str(), reason))
-    });
-    if let Some((model, reason)) = unfit {
-        note_released(model, &reason);
-        return props(bridge, content, textures, placed, cascades, false);
-    }
-    props_swbf2(bridge, content, textures, placed, cascades, false, &Default::default())
+    })
 }
 
 /// Says once which model of a 2005 battle keeps the released drawing, and why (a rig's parts
@@ -881,6 +892,7 @@ pub fn sky(
     // same frame bank that feeds near rendering.
     let mut at = slot + 17;
     let mut uniforms = Vec::new();
+    let mut light = None;
     for (i, (name, ty)) in spec.uniforms.iter().enumerate() {
         let source = match *name {
             "projectionMatrix" => Some(F::SRC_PROJECTION),
@@ -902,7 +914,13 @@ pub fn sky(
                 mesh.material.texture.map_or(empty, |t| textures[t]),
             );
         } else if *name == "sunScale" {
-            bridge.far_source(id, i as u32, F::SRC_FLOATS, &[1.], 0)
+            if at + 1 > F::FAR_INPUT_LEN {
+                return Err("native sky uniform capacity".into());
+            }
+            bridge.far_source(id, i as u32, F::SRC_INPUT, &[], at as u32);
+            bridge.r.far.input[at] = 1.;
+            light = Some(at);
+            at += 1;
         } else if let Some((from, len)) = frame(name) {
             if at + len > F::FAR_INPUT_LEN {
                 return Err("native sky uniform capacity".into());
@@ -921,6 +939,7 @@ pub fn sky(
         follow: serde_json::from_value(mesh.material.record["skyFollow"].clone()).ok(),
         uniforms,
         map: None,
+        light,
         end: at,
     })
 }
@@ -1020,6 +1039,7 @@ pub(crate) fn sky_swbf2(
     // same frame bank that feeds near rendering.
     let mut at = slot + 17;
     let mut uniforms = Vec::new();
+    let mut light = None;
     for (i, (name, ty)) in spec.uniforms.iter().enumerate() {
         let source = match *name {
             "projectionMatrix" => Some(F::SRC_PROJECTION),
@@ -1046,7 +1066,13 @@ pub(crate) fn sky_swbf2(
                 bridge.far_source(id, i as u32, F::SRC_TEXTURE, &[], plain);
             }
         } else if *name == "sunScale" {
-            bridge.far_source(id, i as u32, F::SRC_FLOATS, &[1.], 0)
+            if at + 1 > F::FAR_INPUT_LEN {
+                return Err("native sky uniform capacity".into());
+            }
+            bridge.far_source(id, i as u32, F::SRC_INPUT, &[], at as u32);
+            bridge.r.far.input[at] = 1.;
+            light = Some(at);
+            at += 1;
         } else if *name == "bfeModelUv" {
             bridge.far_source(id, i as u32, F::SRC_FLOATS, &model_uv, 0)
         } else if *name == "detailMap" {
@@ -1076,6 +1102,7 @@ pub(crate) fn sky_swbf2(
         follow: serde_json::from_value(mesh.material.record["skyFollow"].clone()).ok(),
         uniforms,
         map,
+        light,
         end: at,
     })
 }
@@ -1138,6 +1165,9 @@ pub fn place_skies(a: &Admission, bridge: &mut Bridge, view: &[f64], follow: boo
             y,
             view[eye + 2],
         ]);
+        if let Some(at) = s.light {
+            bridge.r.far.input[at] = 1. - view[SKY_DARK];
+        }
         for &(at, from, len) in &s.uniforms {
             bridge.r.far.input[at..at + len].copy_from_slice(&view[from..from + len]);
         }

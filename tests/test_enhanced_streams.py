@@ -1,8 +1,14 @@
 """Shared Enhanced Sound streams across independent preparation jobs."""
 
+from concurrent.futures import ThreadPoolExecutor
+import contextlib
+import hashlib
+import io
+import itertools
 import json
 import importlib.util
 import multiprocessing
+import ntpath
 import os
 from pathlib import Path
 import shutil
@@ -11,10 +17,12 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import zero_sound_health as health  # noqa: E402
 AUDIO = all(importlib.util.find_spec(name) is not None for name in ("numpy", "soundfile", "soxr", "scipy"))
 if AUDIO:
     import enhance_audio as audio
@@ -42,7 +50,6 @@ class EnhancedStreamsTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("ffmpeg"), "requires ffmpeg")
     def test_denied_battle_copy_retries_only_after_access_changes(self):
         import errno
-        import zero_sound_health as health
         with tempfile.TemporaryDirectory() as directory:
             public = Path(directory) / "audio"
             out = public / "enhanced"
@@ -273,7 +280,6 @@ class EnhancedStreamsTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("ffmpeg"), "requires ffmpeg")
     def test_temporary_encode_failure_can_retry_without_a_source_change(self):
         import errno
-        import zero_sound_health as health
         with tempfile.TemporaryDirectory() as directory:
             public = Path(directory) / "audio"
             out = public / "enhanced"
@@ -352,7 +358,6 @@ class EnhancedStreamsTests(unittest.TestCase):
         """The second look at streams that were verified reads the folders' lists and asks the system about
         no stream file by itself: a 2005 library has a hundred thousand of them, and a call for each, three
         times over, was minutes of a player's update that found nothing to repair."""
-        import zero_sound_health as health
         with tempfile.TemporaryDirectory() as directory:
             public = Path(directory) / "audio"
             out = public / "enhanced"
@@ -382,16 +387,363 @@ class EnhancedStreamsTests(unittest.TestCase):
                 self.assertEqual([path for path in asked if out in path.parents], [], "no stream file asked about by itself")
                 self.assertEqual(len(asked), 2, "the stream's index and data, once for all its segments' battles")
                 self.assertEqual(health.load(public.parent)["streams"], verdicts)
-                # A battle's file that goes missing is seen in the folder's list and put back.
+                # A battle whose link goes missing plays the shared stream: nothing is read or put back.
                 (out / "silk" / file).unlink()
+                with mock.patch.object(audio, "complete_opus", side_effect=AssertionError("read a verified stream again")):
+                    self.assertEqual(audio.repair_streams(), (0, 0))
+                self.assertFalse((out / "silk" / file).exists())
+                self.assertNotIn(f"silk/{file}", health.load(public.parent)["streams"])
+                # A damaged one would be played before the shared one: it is put back.
+                (out / "wool" / file).unlink()
+                (out / "wool" / file).write_bytes(b"cut")
                 self.assertEqual(audio.repair_streams(), (0, 1))
-                self.assertTrue((out / "silk" / file).samefile(out / file))
+                self.assertTrue((out / "wool" / file).samefile(out / file))
+
+    @contextlib.contextmanager
+    def library(self, **battles):
+        """A prepared sound folder: battles {name: their streams}, each stream one second of made-up sound in one
+        segment. Gives (public audio folder, a function that makes a battle's Enhanced streams)."""
+        with tempfile.TemporaryDirectory() as directory:
+            public = Path(directory) / "content/audio"
+            out = public / "enhanced"
+            (public / "streams").mkdir(parents=True)
+            raw = bytes(range(36)) * 375
+            for battle, streams in battles.items():
+                (public / battle).mkdir()
+                (public / battle / "sound.json").write_text(json.dumps({"samples": {}, "objects": [], "streams": streams}))
+                for name in streams:
+                    (public / "streams" / f"{name}.bin").write_bytes(raw)
+                    (public / "streams" / f"{name}.json").write_text(json.dumps(
+                        {"channels": 1, "segments": {"0xa1": [0, len(raw), 24000, 24000]}}))
+
+            def make(battle):
+                with audio.StreamFiles(public / "streams") as data, contextlib.redirect_stdout(io.StringIO()):
+                    group = audio.Battle(battle, data, only="streams")
+                    for item in group.items:
+                        function, argument = group.task(item)
+                        outcome = function(argument)
+                        group.spent(item, outcome)
+                        self.assertFalse(group.done(item, outcome))
+                    group.finish()
+                return group
+
+            with (mock.patch.object(audio, "OUT", out), mock.patch.object(audio, "PUBLIC", public),
+                  mock.patch.dict(os.environ, {"BFE_FAMILY": "swbf1", "XDG_CACHE_HOME": str(Path(directory) / "cache")})):
+                yield public, make
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "requires ffmpeg")
+    def test_battles_share_a_stream_without_a_link_each_and_the_next_check_reads_none(self):
+        with self.library(linen=["warp_vo", "weft"], silk=["warp_vo"]) as (public, make):
+            out = public / "enhanced"
+            self.assertEqual(make("linen").made["segment"], 2)
+            self.assertEqual(make("silk").reused["segment"], 1)
+            self.assertEqual(sorted(p.relative_to(out).as_posix() for p in out.rglob("*.opus")),
+                             ["streams/warp_vo/0xa1.opus", "streams/weft/0xa1.opus"])
+            for battle in ("linen", "silk"):
+                self.assertFalse((out / battle / "streams").exists())
+                report = json.loads((out / battle / "manifest.json").read_bytes())["streams"]["warp_vo"]["0xa1"]
+                self.assertEqual(report["files"], {"1ch": "streams/warp_vo/0xa1.opus"})
+            # Each stream was read back before it was published: the check that ends the preparation
+            # reads neither again, and takes what was remembered into the record.
+            self.assertEqual(sorted(health.remembered_encodes(public.parent)[0]),
+                             ["streams/warp_vo/0xa1.opus", "streams/weft/0xa1.opus"])
+            with mock.patch.object(audio, "complete_opus", side_effect=AssertionError("read a fresh encode again")):
+                self.assertEqual(audio.repair_streams(), (0, 0))
+                self.assertEqual(health.remembered_encodes(public.parent), ({}, []))
+                self.assertEqual(audio.repair_streams(), (0, 0))
+            rows = health.load(public.parent)["streams"]
+            self.assertEqual(rows, {name: [*health.stamp(out / name), "ok"] for name in rows})
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(sorted(p.relative_to(out).as_posix() for p in out.rglob("*.opus")), sorted(rows))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "requires ffmpeg")
+    def test_a_stream_damaged_after_it_was_published_is_still_found_and_made_again(self):
+        with self.library(linen=["warp_vo", "weft"]) as (public, make):
+            make("linen")
+            damaged = public / "enhanced/streams/weft/0xa1.opus"
+            whole = damaged.read_bytes()
+            damaged.write_bytes(whole[:-20] + bytes(20))
+            read = []
+            complete = audio.complete_opus
+            with mock.patch.object(audio, "complete_opus",
+                                   side_effect=lambda path, *a, **k: read.append(Path(path).name) or complete(path, *a, **k)):
+                self.assertEqual(audio.repair_streams(), (1, 0))
+            # The damaged one, and the new encode under its temporary name. Not the one left alone.
+            self.assertEqual((len(read), read[0]), (2, "0xa1.opus"))
+            self.assertRegex(read[1], r"^\.[0-9a-f]{32}\.opus$")
+            self.assertTrue(audio.complete_opus(damaged, 48000))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "requires ffmpeg")
+    def test_a_battle_made_again_drops_only_the_links_that_are_not_the_shared_stream_now(self):
+        with self.library(linen=["warp_vo", "weft"]) as (public, make):
+            out = public / "enhanced"
+            make("linen")
+            for name in ("warp_vo", "weft"):  # as a library made before has them
+                audio.place_stream(out / f"streams/{name}/0xa1.opus", out / f"linen/streams/{name}/0xa1.opus")
+            (out / "streams/weft/0xa1.json").unlink()
+            self.assertEqual(make("linen").made["segment"], 1)
+            self.assertTrue((out / "linen/streams/warp_vo/0xa1.opus").samefile(out / "streams/warp_vo/0xa1.opus"))
+            self.assertFalse((out / "linen/streams/weft/0xa1.opus").exists(), "it would play the earlier encode")
+            self.assertEqual(audio.repair_streams(), (0, 0))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "requires ffmpeg")
+    def test_an_encode_that_does_not_read_back_whole_is_never_published(self):
+        fsync = os.fsync
+        with tempfile.TemporaryDirectory() as directory:
+            dest = Path(directory) / "pulse.opus"
+            tone = audio.np.zeros((1, 4800))
+            stamp = audio.write_opus(dest, tone)
+            self.assertEqual(stamp, health.stamp(dest))
+            before = dest.read_bytes()
+
+            def damage(descriptor):
+                """The disk keeps other bytes than the encoder wrote."""
+                os.lseek(descriptor, -8, os.SEEK_END)
+                os.write(descriptor, b"\xff" * 8)
+                fsync(descriptor)
+
+            with mock.patch("os.fsync", damage), mock.patch.object(audio, "replace") as rename:
+                with self.assertRaises(OSError) as caught:
+                    audio.write_opus(dest, tone)
+                rename.assert_not_called()
+            self.assertTrue(health.retryable_io(caught.exception))
+            self.assertEqual(dest.read_bytes(), before)
+            self.assertEqual(list(dest.parent.iterdir()), [dest])
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "requires ffmpeg")
+    def test_a_whole_stream_that_is_too_short_is_never_published(self):
+        """An encoder that stops early and closes its file leaves a stream that decodes without an error."""
+        popen = subprocess.Popen
+        with tempfile.TemporaryDirectory() as directory:
+            dest, short = Path(directory) / "pulse.opus", Path(directory) / "short.opus"
+            audio.write_opus(short, audio.np.zeros((1, 4800)))
+            self.assertFalse(audio.complete_opus(short, 48000))
+            self.assertTrue(audio.complete_opus(short, 48000, accept_decodable=True), "the check for a library's older files")
+
+            class Early:
+                """The encoder, given only the first 4,800 samples."""
+                def __init__(self, *args, **options):
+                    self.process = popen(*args, **options)
+                    self.stdin = SimpleNamespace(write=lambda data: self.process.stdin.write(data[:4800 * 4]),
+                                                 close=self.process.stdin.close)
+                    self.wait = self.process.wait
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_):
+                    self.process.__exit__(None, None, None)
+
+            with mock.patch.object(audio.subprocess, "Popen", Early), mock.patch.object(audio, "replace") as rename:
+                with self.assertRaises(OSError) as caught:
+                    audio.write_opus(dest, audio.np.zeros((1, 48000)))
+                rename.assert_not_called()
+            self.assertTrue(health.retryable_io(caught.exception))
+            self.assertEqual(list(dest.parent.iterdir()), [short])
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "requires ffmpeg")
+    def test_a_battle_made_by_itself_keeps_the_treatment_its_streams_were_made_with(self):
+        """The other battles' manifests have the gain of the shared stream there is."""
+        with self.library(linen=["warp"], silk=["warp"]) as (public, make):
+            record = public / "enhanced/streams/warp/0xa1.json"
+            with mock.patch.object(audio, "stream_kinds", return_value={"warp": ("music", True)}):
+                make("linen")
+            made, stream = json.loads(record.read_bytes()), health.stamp(record.with_suffix(".opus"))
+            self.assertEqual((made["kind"], made["loop"]), ("music", True))
+            self.assertEqual(make("silk").made["segment"], 0)
+            self.assertEqual(health.stamp(record.with_suffix(".opus")), stream)
+            manifests = [json.loads((public / f"enhanced/{battle}/manifest.json").read_bytes()) for battle in ("linen", "silk")]
+            self.assertEqual(manifests[0]["streams"], manifests[1]["streams"])
+            # Made by an earlier version of the treatment, it is made again as the battle asks.
+            with mock.patch.object(audio, "current_entry", return_value=None):
+                self.assertIsNone(audio.made_stream_settings("warp"))
+
+    def test_processes_remember_their_encodes_side_by_side(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": directory}):
+            root = Path(directory) / "content"
+            with ThreadPoolExecutor(8) as pool:
+                self.assertTrue(all(pool.map(lambda n: health.remember_encodes(root, {f"streams/s/{n}.opus": [n, n]}), range(40))))
+            health.remember_encodes(Path(directory) / "other", {"streams/s/0.opus": [9, 9]})
+            found, files = health.remembered_encodes(root)
+            self.assertEqual(found, {f"streams/s/{n}.opus": [[n, n]] for n in range(40)})
+            files[0].write_bytes(b"{")  # one that cannot be read costs its own streams only
+            self.assertEqual(len(health.remembered_encodes(root)[0]), 39)
+            health.forget_encodes(files)
+            self.assertEqual(health.remembered_encodes(root), ({}, []))
+
+    def test_the_record_s_name_is_the_one_the_client_works_out(self):
+        """rust/bfe-desktop/src/sound_health.rs has the same paths and spellings in its tests."""
+        for path, spelled in (
+                ("F:\\Games\\Battlefront Eternal\\game-data\\swbf2\\.content", "f:\\games\\battlefront eternal\\game-data\\swbf2\\.content"),
+                ("F:/GAMES/Battlefront Eternal", "f:\\games\\battlefront eternal"),
+                ("\\\\?\\F:\\Games", "f:\\games"),
+                ("\\\\Server\\Share\\Games", "\\\\server\\share\\games"),
+                ("\\\\?\\UNC\\Server\\Share\\Games", "\\\\server\\share\\games"),
+                ("C:\\Stra\u1e9ee \u212a \xc4\u03a3\u0130", "c:\\stra\u1e9ee \u212a \xc4\u03a3\u0130")):
+            self.assertEqual(health.spelling(path, windows=True), spelled)
+        ordinary = health.spelling("\\\\?\\F:\\Games\\Battlefront Eternal\\game-data\\swbf2\\.content", windows=True)
+        self.assertEqual(ordinary, ntpath.normcase("F:\\Games\\Battlefront Eternal\\game-data\\swbf2\\.content"), "as before")
+        for path, name in ((ordinary, "f540d42fca81af1352ba070c3363b1a98a513140e1380877bfb895704156faa0"),
+                           (health.spelling("/home/player/Battlefront Eternal/game-data", windows=False),
+                            "8c8f9b40722b31362de191937382073a0ab2f4c205ba4fe61af2ab1507b4f53d")):
+            self.assertEqual(hashlib.sha256(os.fsencode(path)).hexdigest(), name)
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": directory}):
+            root = Path(directory).resolve()
+            key = hashlib.sha256(os.fsencode(health.spelling(root))).hexdigest()
+            self.assertEqual(health.record_path(root), Path(directory) / "battlefront-eternal/sound" / f"{key}.json")
+
+    @unittest.skipUnless(os.name == "nt", "a name is lowered only on Windows")
+    def test_a_record_under_an_earlier_name_is_read_and_takes_the_new_one(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": directory}):
+            plain_root, root = Path(directory) / "Plain", Path(directory) / "\xc4rger"
+            for folder in (plain_root, root):
+                folder.mkdir()
+            self.assertEqual(health.earlier_path(plain_root), health.record_path(plain_root))
+            earlier = health.earlier_path(root)
+            self.assertNotEqual(earlier, health.record_path(root))
+            record = {"version": health.VERSION, "streams": {"a": [1, 2, "ok"]}}
+            health.write_record(earlier, record)
+            self.assertEqual(health.load(root), record)
+            self.assertTrue(health.save(root, {**record, "more": 1}))
+            self.assertFalse(earlier.exists())
+            self.assertEqual(health.load(root), {**record, "more": 1})
+
+    NEW = {"version": health.VERSION, "streams": {"a": [1, 2, "ok"]}, "retryEnhanced": {"after": 1, "free": 2, "reason": "its own"}}
+    BLANK = {"version": health.VERSION}
+
+    @contextlib.contextmanager
+    def moved(self, record, place=health.NOTES[0]):
+        """A rebuilt library the client stopped after moving into place: its folder, and the path of the record made
+        for it, `record` (None: only what an encoder left). The replaced library has a record and what an encoder
+        left under the folder's own name."""
+        with (tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": directory}),
+              contextlib.redirect_stdout(io.StringIO())):
+            root = Path(directory) / "library"
+            (root / place).parent.mkdir(parents=True)
+            own = health.record_path(root)
+            theirs = own.with_name("ab" * 32 + ".json")
+            old = {"version": health.VERSION, "retryEnhanced": {"after": 9e12, "free": 9e18, "reason": "the replaced library's"}}
+            for path, data, stream in ((own, old, "old"), (theirs, record, "new")):
+                if data is not None:
+                    health.write_record(path, data)
+                health.write_record(path.with_name(path.stem + ".1.fresh.json"),
+                                    {"version": health.VERSION, "streams": {f"streams/s/{stream}.opus": [1, 2]}})
+            note = {"record": theirs.stem, "id": "cd" * 32}
+            (root / place).write_text(json.dumps(note))
+            health.write_record(own.with_name(f"{own.stem}.{note['id']}.move"), note)
+            yield root, theirs
+
+    def test_a_record_the_client_had_no_time_to_move_is_the_library_s_and_is_moved(self):
+        for record, place in itertools.product((self.NEW, None), health.NOTES):
+            with self.subTest(record=record, place=place), self.moved(record, place) as (root, theirs):
+                self.assertEqual(health.load(root), record or self.BLANK)
+                found, files = health.remembered_encodes(root)
+                self.assertEqual(found, {"streams/s/new.opus": [[1, 2]]}, "never the replaced library's")
+                # A record that cannot be written leaves everything to be read the same way again.
+                with mock.patch.object(health, "atomic_write", side_effect=OSError("held")):
+                    self.assertFalse(health.save(root, self.BLANK, files))
+                self.assertEqual((health.load(root), health.remembered_encodes(root)), (record or self.BLANK, (found, files)))
+                # One written before what the encoders left is taken in: that waits, and so does the note.
+                saved = {**(record or self.BLANK), "manifests": {}}
+                self.assertTrue(health.save(root, saved))
+                self.assertEqual((health.load(root), health.remembered_encodes(root)), (saved, (found, files)))
+                self.assertTrue((root / place).exists())
+                health.remember_encodes(root, {"streams/s/newer.opus": [3, 4]})
+                found, files = health.remembered_encodes(root)
+                self.assertEqual(sorted(found), ["streams/s/new.opus", "streams/s/newer.opus"])
+                self.assertTrue(health.save(root, saved, files))
+                self.assertEqual((health.load(root), health.remembered_encodes(root)), (saved, ({}, [])))
+                self.assertFalse((root / place).exists())
+                self.assertEqual(list(theirs.parent.iterdir()), [health.record_path(root)])
+
+    def test_what_was_saved_is_what_is_loaded_whatever_could_not_be_removed(self):
+        """Another program can hold any of the files: the record written last is the library's all the same."""
+        unlink = health.unlink
+        held_parts = ("ab" * 32 + ".json", ".1.fresh.json", health.NOTE, "")
+        for record, held in itertools.product((self.NEW, None), held_parts):
+            with self.subTest(record=record, held=held), self.moved(record) as (root, theirs):
+                def refuse(path, **options):
+                    if held in Path(path).name:
+                        raise PermissionError(13, "held", str(path))
+                    unlink(path, **options)
+
+                for number in range(2):
+                    saved = {**self.BLANK, "retryEnhanced": {"after": number, "free": 1, "reason": "newer"}}
+                    with mock.patch.object(health, "unlink", refuse):
+                        self.assertTrue(health.save(root, saved, health.remembered_encodes(root)[1]))
+                    self.assertEqual(health.load(root), saved)
+                    self.assertNotIn("streams/s/old.opus", health.remembered_encodes(root)[0])
+                self.assertTrue(health.save(root, saved, health.remembered_encodes(root)[1]))
+                self.assertEqual((health.load(root), health.remembered_encodes(root)), (saved, ({}, [])))
+                self.assertEqual(list(theirs.parent.iterdir()), [health.record_path(root)])
+                self.assertIsNone(health.handoff(root))
+
+    def test_a_note_that_names_nothing_changes_nothing(self):
+        with self.moved(None) as (root, theirs):
+            own = json.loads(health.record_path(root).read_bytes())
+            name, ident = theirs.stem, "cd" * 32
+            for text in ("{", "[]", json.dumps({"record": "../../other", "id": ident}), json.dumps({"record": 5, "id": ident}),
+                         json.dumps({"record": name}), json.dumps({"record": name, "id": "x"}),
+                         json.dumps({"record": health.record_path(root).stem, "id": ident})):
+                (root / health.NOTES[0]).write_text(text)
+                self.assertIsNone(health.handoff(root), text)
+                self.assertEqual(health.load(root), own, text)
+
+    def test_settling_a_move_leaves_the_other_location_alone(self):
+        for first, second in itertools.permutations(health.NOTES):
+            with self.moved(self.NEW, first) as (root, _):
+                other = root / second
+                other.parent.mkdir(parents=True, exist_ok=True)
+                other.write_bytes(b"unrelated")
+                self.assertTrue(health.save(root, self.NEW, health.remembered_encodes(root)[1]))
+                self.assertEqual(other.read_bytes(), b"unrelated")
+                self.assertFalse((root / first).exists())
+
+    def test_copying_a_pending_library_cannot_consume_its_record(self):
+        with self.moved(self.NEW) as (root, theirs):
+            copy = root.with_name("copied")
+            shutil.copytree(root, copy)
+            self.assertEqual(health.load(copy), self.BLANK)
+            self.assertEqual(health.remembered_encodes(copy), ({}, []))
+            verified = {**self.BLANK, "checked": True}
+            self.assertTrue(health.save(copy, verified))
+            self.assertEqual(health.load(copy), verified)
+            self.assertTrue(theirs.is_file())
+            self.assertEqual(health.load(root), self.NEW)
+            self.assertEqual(health.remembered_encodes(root)[0], {"streams/s/new.opus": [[1, 2]]})
+
+    def test_a_verification_started_before_a_swap_cannot_replace_the_new_record(self):
+        with self.moved(self.NEW) as (root, _):
+            pending = health.load(root)
+            (root / "audio").rename(root / "old")
+            (root / "audio").mkdir()
+            self.assertFalse(health.save(root, pending))
+            self.assertEqual(health.load(root)["retryEnhanced"]["reason"], "the replaced library's")
+
+    def test_the_note_is_no_change_to_the_sound(self):
+        with self.moved(self.NEW) as (root, _):
+            with_note = health.inputs(root / "audio", enhanced=True)
+            (root / health.NOTES[0]).unlink()
+            self.assertEqual(health.inputs(root / "audio", enhanced=True), with_note)
+
+    def test_only_the_prepared_path_selects_a_sound_record(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": directory}):
+            root, other = Path(directory) / "live", Path(directory) / "staged"
+            saved = {"version": health.VERSION, "streams": {"one": [1, 2]}}
+            self.assertTrue(health.save(other, saved))
+            for folder in ("audio/enhanced", ".locks"):
+                note = root / folder / ".sound-record.json"
+                note.parent.mkdir(parents=True)
+                data = json.dumps({"record": health.record_path(other).stem, "id": "ab" * 32})
+                note.write_text(data)
+                self.assertNotIn("streams", health.load(root))
+                self.assertTrue(health.save(root, {"version": health.VERSION}))
+                self.assertEqual(health.load(other), saved)
+                self.assertEqual(note.read_text(), data)
 
     def test_progress_is_said_by_length_when_asked(self):
         """Progress counts the sound made against the whole by length; sound
         made before leaves the whole; nothing is printed unless asked."""
-        import contextlib
-        import io
         with tempfile.TemporaryDirectory() as directory:
             streams = Path(directory) / "streams"
             streams.mkdir()
@@ -414,8 +766,6 @@ class EnhancedStreamsTests(unittest.TestCase):
     def test_a_step_of_several_battles_only_goes_forward(self):
         """A mod's sound is made one battle to a run: each run's part counts on from
         the last, or a reader that takes only a higher part would stand still."""
-        import contextlib
-        import io
         import zero_mod_sound
         runs = []
 

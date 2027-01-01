@@ -800,7 +800,7 @@ const CHOICES_CHAT_DURATION: [ChoiceItem; 2] = [
 ];
 
 /// Option specifications in menu order.
-pub static OPTIONS: [OptionSpec; 87] = [
+pub static OPTIONS: [OptionSpec; 88] = [
     // 1..6: Starfighter & key bindings
     // 1. `flightFirstPerson`: starfighter cockpit camera preference (`game` page, live toggle).
     // Default: `false` (3rd-person chase camera); toggles cockpit view in starfighters.
@@ -1368,6 +1368,10 @@ pub static OPTIONS: [OptionSpec; 87] = [
         None,
         &CHOICES_CLASSIC,
     ),
+    // 37b. `lightningFlashes`: a map's lightning, for players whom flashing light harms.
+    // Default: `true` (`ON`), as both games; off, the thunder stays and the light holds steady.
+    // Not a `PRESET_KEYS` entry: no quality preset turns flashes back on.
+    OptionSpec::toggle("lightningFlashes", "video", "LIGHTNING FLASHES", None, ApplyMode::Live, None),
     // 38. `boltEffects`: blaster bolt rendering (`classic` strips vs. `enhanced` lit plasma bolts).
     // Default: `"enhanced"`; switches blaster bolts between 2004 strips and lit plasma bolts.
     // Part of `PRESET_KEYS` and applies immediately (`ApplyMode::Live`).
@@ -1742,7 +1746,7 @@ pub static OPTIONS: [OptionSpec; 87] = [
 ];
 
 /// Keys in [`OPTIONS`] (`OPTION_KEYS`), in exact table order.
-pub const OPTION_KEYS: [&str; 87] = [
+pub const OPTION_KEYS: [&str; 88] = [
     // 1..6: Starfighter camera, key binding maps, and flight controls.
     "flightFirstPerson",
     "keyBindings",
@@ -1803,6 +1807,7 @@ pub const OPTION_KEYS: [&str; 87] = [
     "environmentEffects",
     "oceanEffects",
     "rainEffects",
+    "lightningFlashes",
     "boltEffects",
     "arcCasterEffects",
     "sniperEffects",
@@ -2138,7 +2143,7 @@ mod tests {
 
     #[test]
     fn every_settings_key_is_present_with_default_and_page() {
-        assert_eq!(DEFAULTS.len(), 89);
+        assert_eq!(DEFAULTS.len(), 90);
         for def in DEFAULTS {
             assert!(
                 default_for(def.key).is_some(),

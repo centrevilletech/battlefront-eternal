@@ -104,6 +104,17 @@ impl Joint {
         self.parent.map_or(m, |p| *world[p].clone().multiply(&m))
     }
 }
+/// A joint's local bind and scale under a parent with this inverse bind. A sheared local cannot be
+/// represented by the pose sampler: None where they would not restore `world`.
+fn bind_under(inverse: &Matrix4, world: &[f64; 16]) -> Option<(Local, Vector3)> {
+    let (mut bind, mut scale) = (Local::default(), Vector3::default());
+    let mut local = Matrix4::default();
+    local.multiply_matrices(inverse, &Matrix4 { elements: *world });
+    local.decompose(&mut bind.position, &mut bind.rotation, &mut scale);
+    local.compose(&bind.position, &bind.rotation, &scale);
+    let restored = *inverse.clone().invert().multiply(&local);
+    restored.elements.iter().zip(world).all(|(a, b)| (a - b).abs() <= 1e-5).then_some((bind, scale))
+}
 pub struct Rig {
     pub joints: Vec<Joint>,
     pub order: Vec<usize>,
@@ -318,7 +329,20 @@ impl Rig {
                     || self.joints[p].bind_length
                     || self.joints[p].scale_translation
             });
-            if ancestor == Some(anchor) {
+            // A mesh can hang a thigh beside the pelvis. When the bank
+            // parents one body joint to its mesh sibling, restore that link,
+            // unless skeleton files disagree and would tie the joints in a
+            // loop, or the link could not hold the mesh at rest.
+            let skipped = self.joints[parent].bind_length
+                && joint.parent.is_some()
+                && joint.parent == self.joints[parent].parent
+                && !std::iter::successors(Some(parent), |&p| {
+                    self.by_crc.get(&declared.get(p).copied().flatten()?).copied()
+                })
+                .take(MAX_JOINTS)
+                .any(|p| p == i)
+                && bind_under(&self.joints[parent].inverse, &actor.bones[i].world.elements).is_some();
+            if ancestor == Some(anchor) || skipped {
                 repairs.push((i, parent));
             }
         }
@@ -335,7 +359,7 @@ impl Rig {
         self.sort_joints()?;
         for &i in &self.order {
             let Some(p) = self.joints[i].parent else { continue };
-            let mut inverse = self.joints[p].inverse;
+            let inverse = self.joints[p].inverse;
             let joint = &mut self.joints[i];
             if inserted[i] {
                 // Inserted pivots follow the same length and stride rules
@@ -353,19 +377,11 @@ impl Rig {
                 local.compose(&joint.bind.position, &joint.bind.rotation, &joint.scale);
                 joint.inverse = *local.invert().multiply(&inverse);
             } else if i < self.mesh_joints && actor.bones[i].parent != p as f64 {
-                let world = Matrix4 { elements: actor.bones[i].world.elements };
-                let mut local = Matrix4::default();
-                local.multiply_matrices(&inverse, &world);
-                local.decompose(&mut joint.bind.position, &mut joint.bind.rotation, &mut joint.scale);
-                // A sheared local cannot be represented by the pose sampler.
-                // Reject it instead of silently moving the mesh at rest.
-                local.compose(&joint.bind.position, &joint.bind.rotation, &joint.scale);
-                let restored = inverse.invert().multiply(&local);
-                if !restored.elements.iter().zip(world.elements)
-                    .all(|(a, b)| (a - b).abs() <= 1e-5)
-                {
-                    return Err(format!("cannot preserve bind of {}", actor.bones[i].name));
-                }
+                // Reject a link that would silently move the mesh at rest.
+                let (local, scale) = bind_under(&inverse, &actor.bones[i].world.elements)
+                    .ok_or_else(|| format!("cannot preserve bind of {}", actor.bones[i].name))?;
+                joint.bind = local;
+                joint.scale = scale;
             }
         }
         Ok(())
@@ -682,6 +698,7 @@ pub struct Character {
     pub clips: Vec<Clip>,
     pub banks: Vec<String>,
     by_clip: HashMap<(usize, u32), usize>,
+    combo_banks: HashSet<String>,
 }
 impl Character {
     pub fn named_clip(&self, name: &str) -> Option<usize> {
@@ -788,6 +805,7 @@ impl Character {
             clips: Vec::new(),
             banks: Vec::new(),
             by_clip: HashMap::new(),
+            combo_banks: stance::combo_banks(def),
         };
         for (archive, name, skeleton) in bank_sources {
             let bank = result.banks.len();

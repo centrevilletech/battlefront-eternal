@@ -60,6 +60,13 @@ pub struct BroadcastVo {
 }
 
 #[derive(Clone, Copy)]
+struct HeroVo {
+    hero_class: usize,
+    kind: HeroVoKind,
+    position: Option<Point>,
+}
+
+#[derive(Clone, Copy)]
 pub struct LogicalQueued {
     pub options: Options,
     pub score: f64,
@@ -97,7 +104,7 @@ pub struct Swbf2Director {
     pub initial_tickets: [f64; 3],
     broadcast_queue: [Option<BroadcastVo>; MAX_BROADCAST_QUEUE],
     broadcast_len: usize,
-    hero_vo_queue: [Option<(usize, HeroVoKind)>; MAX_HERO_VO_QUEUE],
+    hero_vo_queue: [Option<HeroVo>; MAX_HERO_VO_QUEUE],
     hero_vo_len: usize,
     bleeding: [bool; 3],
     bleed_timers: [f64; 3],
@@ -189,9 +196,9 @@ impl Swbf2Director {
         }
     }
 
-    pub fn push_hero_vo(&mut self, hero_class: usize, kind: HeroVoKind) {
+    pub fn push_hero_vo(&mut self, hero_class: usize, kind: HeroVoKind, position: Option<Point>) {
         if self.hero_vo_len < MAX_HERO_VO_QUEUE {
-            self.hero_vo_queue[self.hero_vo_len] = Some((hero_class, kind));
+            self.hero_vo_queue[self.hero_vo_len] = Some(HeroVo { hero_class, kind, position });
             self.hero_vo_len += 1;
         }
     }
@@ -832,17 +839,17 @@ impl Phase {
             (n, swbf2.director.hero_vo_enabled)
         };
         if hero_vo_enabled {
-            for (hero_class, kind) in heroes[..h_count].iter().flatten().copied() {
+            for req in heroes[..h_count].iter().flatten().copied() {
                 let sound = self
                     .swbf2()
-                    .and_then(|s| s.classes.get(hero_class))
-                    .map_or(NONE, |c| match kind {
+                    .and_then(|s| s.classes.get(req.hero_class))
+                    .map_or(NONE, |c| match req.kind {
                         HeroVoKind::Spawned => c.hero_spawned,
                         HeroVoKind::Defeated => c.hero_defeated,
                         HeroVoKind::Killer => c.hero_killer,
                     });
                 if sound != NONE {
-                    self.swbf2_queue_vo(sound, None, false);
+                    self.swbf2_queue_vo(sound, req.position, req.position.is_some());
                 }
             }
         }

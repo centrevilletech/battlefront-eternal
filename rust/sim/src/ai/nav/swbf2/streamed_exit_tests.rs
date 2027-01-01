@@ -350,3 +350,83 @@ fn an_exit_after_a_jump_starts_on_the_real_landing_and_can_climb_a_ramp() {
         assert_eq!(ready.exit, super::super::exits::Exit::Guarded, "{ready:?}");
     }
 }
+
+#[test]
+fn a_post_walk_checks_the_authored_corridor_when_no_detour_exists() {
+    let mut data: serde_json::Value =
+        serde_json::from_slice(&walled_room::streamed_route()).unwrap();
+    // A middle arc crosses the room's front panel. Close the rear gap
+    // as well, so even a completed barrier search finds no way round.
+    data["plan"]["hubs"][2]["position"][2] = 25.into();
+    data["plan"]["hubs"].as_array_mut().unwrap().push(serde_json::json!({"position":[0,0,60],"radius":3}));
+    data["plan"]["arcs"].as_array_mut().unwrap().push(serde_json::json!({"start":2,"end":3,"filterFlags":1}));
+    let panels = data["barriers"].as_array_mut().unwrap();
+    let mut back = panels[0].clone();
+    back["xfrm"][9] = 0.into();
+    back["xfrm"][11] = 8.into();
+    back["sourceIndex"] = panels.len().into();
+    panels.push(back);
+    let parsed = json::parse_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
+    for hazard in ["open", "wall", "pit", "late wall", "late pit"] {
+        let mut nav = MapNavigation::new_swbf2(&parsed, None, None, Default::default()).unwrap();
+        nav.prepare_owned();
+        nav.store.reserve_paths(8);
+        let mut world = TestWorld::new(7);
+        world.enhanced_post_walk = true;
+        world.deck = Some([-100., -100., 100., 100.]);
+        match hazard {
+            "wall" => world.walls.push([-8., 8., 8., 8.]),
+            "pit" => world.pits.push([-8., 6., 8., 10.]),
+            _ => {}
+        }
+        let mut unit = make_soldier(1, Vec3::new(0., 0., -5.), false);
+        let mut walk = Swbf2GroundGoto::new(nav.new_control());
+        nav.swbf2.as_mut().unwrap().begin_tick(1);
+        nav.swbf2_ground_goto(
+            &mut walk,
+            &mut unit,
+            &mut world,
+            Vec3::new(0., 0., 60.),
+            GotoMode::Route,
+        );
+        let state = nav.swbf2.as_ref().unwrap();
+        assert!(state.exit_work.count > 0.);
+        assert!(state.barrier_search.finished && !state.barrier_search.success);
+        if hazard == "open" || hazard.starts_with("late") {
+            assert!(!walk.failed);
+            assert_eq!(state.legs[walk.control].unwrap().exit, super::super::exits::Exit::Guarded);
+            // Follow the requests through the panel. A second barrier
+            // check during steering used to cancel this approved step.
+            for tick in 2..=200 {
+                let dt = 1. / 60.;
+                // The passage closes, or its floor goes, after the approval.
+                if tick == 10 && hazard == "late wall" {
+                    world.walls.push([-8., 8., 8., 8.]);
+                } else if tick == 10 && hazard == "late pit" {
+                    world.pits.push([-8., 6., 8., 10.]);
+                }
+                world.time += dt;
+                nav.swbf2.as_mut().unwrap().begin_tick(tick);
+                nav.swbf2_ground_tick(&mut walk, &mut unit, &mut world, dt);
+                nav.swbf2_navigation_input(walk.control, &mut unit, dt, None, true, &mut world);
+                let request = nav.controls[walk.control].request;
+                if request.valid {
+                    let d = request.steering_target;
+                    let (dx, dz) = (d.x - unit.position.x, d.z - unit.position.z);
+                    let step = 0.1 / v8math::max(0.1, v8math::hypot(dx, dz));
+                    unit.position.x += step * dx;
+                    unit.position.z += step * dz;
+                }
+            }
+            if hazard == "open" {
+                assert!(unit.position.z > 10., "turned back at {:?}", unit.position);
+            } else {
+                assert!(unit.position.z < 8., "{hazard}: went on to {:?}", unit.position);
+                assert!(walk.failed && !nav.controls[walk.control].request.valid, "{hazard}");
+            }
+        } else {
+            assert!(walk.failed, "{hazard}");
+            assert!(!nav.controls[walk.control].request.valid);
+        }
+    }
+}

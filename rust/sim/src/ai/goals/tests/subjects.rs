@@ -247,6 +247,61 @@ fn flag_offense_patrols_the_empty_stand_and_returns_when_the_flag_drops() {
 }
 
 #[test]
+fn navigation_knows_who_carries_a_flag() {
+    let mut arena = flag_arena(1);
+    let battle = arena.w.ai.battle_mut().unwrap();
+    let mut swbf2 = crate::ai::nav::swbf2::Swbf2Nav::new(None, Default::default(), 0);
+    swbf2.reserve_controls(battle.state.navigation.nav.controls.len());
+    battle.state.navigation.nav.swbf2 = Some(Box::new(swbf2));
+    arena.run(2);
+    let carrier = arena.w.sim.store.battle.characters[1];
+    let carriers = |arena: &mut Arena| arena.w.ai.battle_mut().unwrap().state.navigation.nav.swbf2.as_ref().unwrap().carriers.clone();
+    assert_eq!(carriers(&mut arena), [carrier]);
+    // A map without terrain has the marks of a space battle, though soldiers carry its flag.
+    arena.w.event_rules_mut().unwrap().ctf_mut().unwrap().space = true;
+    arena.run(1);
+    assert_eq!(carriers(&mut arena), [carrier]);
+    let flag = &mut arena.w.event_rules_mut().unwrap().ctf_mut().unwrap().flags[0];
+    flag.carrier = None;
+    flag.position = [0.0, 0.0, 15.0];
+    flag.dropped = true;
+    flag.dropped_left = 60.0;
+    arena.run(2);
+    assert!(carriers(&mut arena).is_empty());
+    let flags = |arena: &mut Arena| arena.w.ai.battle_mut().unwrap().state.navigation.nav.swbf2.as_ref().unwrap().flag_battle;
+    assert!(flags(&mut arena), "a flag that nobody carries is still one to walk for");
+    arena.w.event_rules_mut().unwrap().admit_ctf(None);
+    arena.run(1);
+    assert!(!flags(&mut arena));
+}
+
+#[test]
+fn navigation_follows_a_carrier_after_removed_flags_and_forgets_the_last_flag() {
+    use crate::battle::ctf::{Ctf, FlagHome};
+    let mut arena = flag_arena(1);
+    let battle = arena.w.ai.battle_mut().unwrap();
+    let mut nav = crate::ai::nav::swbf2::Swbf2Nav::new(None, Default::default(), 0);
+    nav.reserve_controls(battle.state.navigation.nav.controls.len());
+    battle.state.navigation.nav.swbf2 = Some(Box::new(nav));
+    let carrier = arena.w.sim.store.battle.characters[1];
+    let ctf = arena.w.event_rules_mut().unwrap().ctf_mut().unwrap();
+    let mut old = Ctf::new(vec![], vec![FlagHome::default(); 4]).flags;
+    for flag in &mut old {
+        flag.removed = true;
+    }
+    ctf.flags.splice(..0, old);
+    arena.run(2);
+    let nav = arena.w.ai.battle_mut().unwrap().state.navigation.nav.swbf2.as_ref().unwrap();
+    assert!(nav.flag_battle && nav.carriers.contains(&carrier));
+    let flag = &mut arena.w.event_rules_mut().unwrap().ctf_mut().unwrap().flags[4];
+    flag.removed = true;
+    flag.carrier = None;
+    arena.run(2);
+    let nav = arena.w.ai.battle_mut().unwrap().state.navigation.nav.swbf2.as_ref().unwrap();
+    assert!(!nav.flag_battle && !nav.carriers.contains(&carrier));
+}
+
+#[test]
 fn flag_pursuit_keeps_a_detour_until_the_next_check_but_reacts_to_a_drop() {
     use crate::ai::nav::barriers::{barrier_from_record, BarrierRecord, BarrierSet};
     let mut arena = flag_arena(3);
