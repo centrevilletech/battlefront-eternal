@@ -1638,22 +1638,33 @@ fn fault_steps_keep_the_edges_and_a_stride() {
     assert_eq!(fault_steps(3), vec![0, 1, 2]);
 }
 
-#[test]
-fn a_start_stopped_or_failing_at_any_step_loses_nothing_and_fakes_no_completion() {
-    let s = Scratch::new("faults");
+/// A start stopped or failing at any step loses nothing and fakes no completion, from every
+/// starting state. One test per state, so that the states run side by side.
+macro_rules! fault_tests {
+    ($($test:ident: $state:literal,)*) => {$(
+        #[test]
+        fn $test() {
+            starts_stopped_or_failing_at_any_step($state);
+        }
+    )*};
+}
+
+fault_tests! {
+    a_start_stopped_or_failing_at_any_step_from_fresh: "fresh",
+    a_start_stopped_or_failing_at_any_step_from_complete: "complete",
+    a_start_stopped_or_failing_at_any_step_from_complete_without_a_marker: "complete without a marker",
+    a_start_stopped_or_failing_at_any_step_from_unfinished: "unfinished",
+    a_start_stopped_or_failing_at_any_step_from_a_file_missing: "a file missing",
+    a_start_stopped_or_failing_at_any_step_from_another_copy: "another copy",
+    a_start_stopped_or_failing_at_any_step_from_an_early_record: "an early record",
+    a_start_stopped_or_failing_at_any_step_from_interrupted_clear: "interrupted clear",
+}
+
+fn starts_stopped_or_failing_at_any_step(state: &str) {
+    let s = Scratch::new(&format!("faults-{}", state.replace(' ', "-")));
     let game = install(&s.join("game"));
-    let states = [
-        "fresh",
-        "complete",
-        "complete without a marker",
-        "unfinished",
-        "a file missing",
-        "another copy",
-        "an early record",
-        "interrupted clear",
-    ];
     let mut runs = 0;
-    for state in states {
+    {
         // A start with no faults: how many operations it takes and the tree it leaves.
         let clean = s.join(&format!("{}-clean", state.replace(' ', "-")));
         build_state(&clean, &game, state);
@@ -1667,8 +1678,10 @@ fn a_start_stopped_or_failing_at_any_step_loses_nothing_and_fakes_no_completion(
         .unwrap());
         let expected = snapshot(&clean);
         assert!(steps > 3, "{state}: {steps} operations");
+        let tried = fault_steps(steps);
+        let expected_runs = tried.len() * 3;
 
-        for k in fault_steps(steps) {
+        for k in tried {
             for (mode, kind) in [
                 ("stopped", io::ErrorKind::Other),
                 ("failed", io::ErrorKind::Other),
@@ -1715,9 +1728,9 @@ fn a_start_stopped_or_failing_at_any_step_loses_nothing_and_fakes_no_completion(
                 runs += 1;
             }
         }
+        println!("{state}: {runs} interrupted starts over {steps} operations");
+        assert_eq!(runs, expected_runs, "{state}: interrupted starts");
     }
-    println!("{runs} interrupted starts over {} starting states", states.len());
-    assert!(runs > 100, "{runs} interrupted starts");
 }
 
 #[test]
