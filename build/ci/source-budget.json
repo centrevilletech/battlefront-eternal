@@ -95,6 +95,10 @@
     "unsafe": 0,
     "wide": 0
   },
+  "bfe-text": {
+    "unsafe": 0,
+    "wide": 0
+  },
   "bfe-transport": {
     "unsafe": 0,
     "wide": 142

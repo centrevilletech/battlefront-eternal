@@ -32,6 +32,7 @@ strict_clippy_crates=(
   bfe-online
   sim-gen
   bfe-script
+  bfe-text
   bfe-ui
   bfe-interface
   bfe-shell
@@ -69,6 +70,7 @@ test_crates=(
   bfe-online
   sim-gen
   bfe-script
+  bfe-text
   bfe-ui
   bfe-interface
   bfe-shell

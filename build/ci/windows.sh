@@ -26,6 +26,7 @@ test_crates=(
 optional_crates=(
   sim-gen
   bfe-script
+  bfe-text
   bfe-ui
   bfe-interface
   bfe-shell
