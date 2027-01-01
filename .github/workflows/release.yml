@@ -358,6 +358,9 @@ jobs:
           RUSTC_WRAPPER: ${{ github.workspace }}/build/ci/rustc-gate.sh
         run: cargo test --locked -p sim -p bfe-render -p bfe-presentation -p bfe-pose -p content -p v8math -p jsrt -p three -p audio -p audio-decode -p basis-transcode -p bfe-environment -p audio-control -p bfe-client -p bfe-content-native -p bfe-transport -p bfe-online -p bfe-shell -p bfe-video -p bfe-desktop -p bfe-interface -p bfe-battle-ui -p bfe-server -p sim-gen -p xtask
 
+      - name: Add swap for the link-time optimisation
+        run: bash build/ci/add-swap.sh
+
       - name: Build native bfe-client and bfeserver (release, locked)
         id: build
         working-directory: rust

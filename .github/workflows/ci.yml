@@ -165,6 +165,10 @@ jobs:
         with:
           key: ${{ steps.deps.outputs.key }}
 
+      - name: Add swap for the link-time optimisation
+        if: ${{ matrix.mode == 'app' }}
+        run: bash build/ci/add-swap.sh
+
       # A pull request's build has the release profile's optimisation without its link-time
       # optimisation, which takes three times as long; main builds the app as it ships.
       - name: Build release client for the ARM64 app smoke
