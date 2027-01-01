@@ -1411,10 +1411,13 @@ impl ModContext {
         &self,
         mod_id: &str,
         cancel: &CancelToken,
-        mut on_progress: impl FnMut(&ModInstallProgress),
+        on_progress: impl FnMut(&ModInstallProgress),
     ) -> Result<InstalledMod, String> {
         let mut tools_finished = false;
-        let result = self.prepare_and_land(mod_id, cancel, &mut on_progress, &mut tools_finished);
+        let result = {
+            let mut on_progress = on_progress;
+            self.prepare_and_land(mod_id, cancel, &mut on_progress, &mut tools_finished)
+        };
         // What goes wrong after the tools is the record's to say too.
         if let Some(err) = result.as_ref().err().filter(|err| tools_finished && *err != CANCELLED_MSG) {
             let mod_dir = self.mods_dir.join(mod_id);
