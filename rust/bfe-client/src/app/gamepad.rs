@@ -170,7 +170,7 @@ impl From<sony::Change> for Input {
 
 /// One seat, one pad: whichever pad holds it, every other pad's events are ignored, so a pad
 /// presented twice (the PlayStation pad itself and a wrapper's or Steam's Xbox-style copy of
-/// it) never acts twice. On Windows and macOS the first standard device is provisional until used:
+/// it) never acts twice. The first standard device is provisional until used:
 /// a silent interface must not lock a working controller out of the seat.
 struct Devices {
     gilrs: Option<Gilrs>,
@@ -508,23 +508,14 @@ impl Devices {
         self.face = Face::of(pad.vendor_id(), pad.name());
         self.name = pad.name().trim().to_owned();
         self.calibration = Default::default();
-        // gilrs files a trigger's first press at full value and then drops the value report
-        // that follows when it is equal (a trigger pulled straight to the end): start both
-        // at zero so every value reaches the gate.
-        let codes = [Button::LeftTrigger2, Button::RightTrigger2].map(|b| (b, pad.button_code(b)));
         // Some Linux pads expose ABS_Z and ABS_RZ instead of named
         // trigger buttons. Only accept a pair alongside two complete
         // sticks, never a lone Z axis or one already mapped by SDL.
         use gilrs::Axis;
         self.calibration.paired_triggers = cfg!(target_os = "linux")
-            && codes.iter().all(|(_, code)| code.is_none())
+            && [Button::LeftTrigger2, Button::RightTrigger2].iter().all(|&b| pad.button_code(b).is_none())
             && [Axis::LeftStickX, Axis::LeftStickY, Axis::RightStickX, Axis::RightStickY,
                 Axis::LeftZ, Axis::RightZ].iter().all(|&axis| pad.axis_code(axis).is_some());
-        for (button, code) in codes {
-            if let Some(code) = code {
-                gilrs.update(&gilrs::Event::new(id, EventType::ButtonChanged(button, 0., code)));
-            }
-        }
         self.seat = Some(id);
     }
 
@@ -562,26 +553,15 @@ impl Devices {
                     }
                     return Some(Input::Detached);
                 }
-                // A second standard pad (including a Switch Pro layout) can
-                // answer first if the system listed an idle interface first.
-                EventType::ButtonPressed(button, _)
-                    if cfg!(any(windows, target_os = "macos")) && focused && Some(id) != self.seat && !self.claimed && !self.on_xinput()
-                        && self.usable(id) =>
-                {
-                    let raw = standard::Raw::Button(button, true);
-                    let Some(input) = standard::Calibration::default().input(raw) else { continue };
-                    let replacing = self.seat.is_some();
-                    self.attach(id);
-                    self.claimed = true;
-                    self.pending.push_back(input);
-                    if replacing {
-                        self.pending.push_front(Input::Attached);
-                        return Some(Input::Detached);
+                // gilrs caches a first press at 1, then filters the following
+                // value if it too is 1. Prime the value before that event even
+                // for an unseated pad whose first input is a full trigger pull.
+                EventType::ButtonPressed(button @ (Button::LeftTrigger2 | Button::RightTrigger2), code) => {
+                    if let Some(gilrs) = &mut self.gilrs {
+                        gilrs.update(&gilrs::Event::new(id, EventType::ButtonChanged(button, 0., code)));
                     }
-                    return Some(Input::Attached);
+                    continue;
                 }
-                // Every other pad's events are ignored once the seat is claimed.
-                _ if Some(id) != self.seat => continue,
                 // The triggers' value decides, from their rest (gilrs's own press and release
                 // count from zero, which a trigger read through a raw axis need not rest at).
                 EventType::ButtonChanged(button @ (Button::LeftTrigger2 | Button::RightTrigger2), value, _) => {
@@ -592,6 +572,20 @@ impl Devices {
                 EventType::AxisChanged(axis, value, _) => standard::Raw::Axis(axis, value),
                 _ => continue,
             };
+            if Some(id) != self.seat {
+                let Some((input, triggers)) = standard::first_press(raw, focused, self.claimed) else { continue };
+                if self.on_xinput() || !self.usable(id) { continue; }
+                let replacing = self.seat.is_some();
+                self.attach(id);
+                self.calibration.triggers = triggers;
+                self.claimed = true;
+                self.pending.push_back(input);
+                if replacing {
+                    self.pending.push_front(Input::Attached);
+                    return Some(Input::Detached);
+                }
+                return Some(Input::Attached);
+            }
             if let Some(input) = self.calibration.input(raw) {
                 self.claimed |= focused && (matches!(input, Input::Button(_, true))
                     || matches!(input, Input::Stick(_, v) if v.abs() > 0.55));
@@ -662,6 +656,22 @@ impl Pad {
     /// The window event being handled is one the pad sent.
     pub(super) fn sending(&self) -> bool {
         self.synthetic
+    }
+
+    /// Snapshot the selected interface only when submitting a report. Game Controller
+    /// has no transport here, and the Windows and macOS mapping IDs assume USB.
+    pub(super) fn report_device(&self) -> String {
+        let Some(d) = self.devices.as_ref().filter(|d| d.seated()) else { return "none".into() };
+        let pad = d.seat.zip(d.gilrs.as_ref()).map(|(id, pads)| pads.gamepad(id));
+        let path = match &pad {
+            Some(p) if cfg!(target_os = "linux") => standard::evdev_path(p.uuid()[0]),
+            _ => d.path().unwrap_or("Windows.Gaming.Input"),
+        };
+        // The system's own name can be one the player gave the device (a phone or a
+        // renamed Bluetooth pad). Use the layout's name and the model's USB IDs.
+        let name = pad.as_ref().map_or(d.name.as_str(), |p| p.map_name().unwrap_or(""));
+        let ids = pad.as_ref().and_then(|p| p.vendor_id().zip(p.product_id()));
+        report_line(d.face, name, ids, path, d.claimed || d.report_seat || d.on_xinput())
     }
 
     /// The pad was the last device used.
@@ -779,11 +789,16 @@ fn rumble_watching(battle: &super::battle::BattleController) -> bool {
         || battle.authority.receiver().spectator
 }
 
-/// The key a battle menu took for `key`'s press, taken back for its release.
-fn take_menu_release(held: &mut Vec<(Key, &'static str)>, key: Key, down: bool) -> Option<&'static str> {
-    if down {
-        return None;
-    }
+/// The controller as a bug report names it, in English whatever the game's language.
+fn report_line(face: Face, name: &str, ids: Option<(u16, u16)>, path: &str, claimed: bool) -> String {
+    let name = if name.is_empty() { "unnamed" } else { name };
+    let ids = ids.map_or(String::new(), |(vendor, product)| format!(" {vendor:04x}:{product:04x}"));
+    format!("{name}{ids}, {face:?} layout, {path}, claimed={claimed}")
+}
+
+/// The key a battle menu took for `key`'s press, taken back for its release. A new press
+/// takes it back too: the old release never arrived.
+fn take_menu_release(held: &mut Vec<(Key, &'static str)>, key: Key) -> Option<&'static str> {
     let i = held.iter().position(|&(k, _)| k == key)?;
     Some(held.swap_remove(i).1)
 }
@@ -930,7 +945,7 @@ impl StandaloneWindowApp {
             if matches!(board, Some((.., true))) {
                 b.handle_key("Tab", false, false, &mut self.settings);
             }
-            b.input.release_controller();
+            b.input.controller.handoff();
             b.restore_control_captions(&self.settings);
         }
         self.pad.pointer = false;
@@ -943,6 +958,16 @@ impl StandaloneWindowApp {
         }
         if let Some(w) = &self.window {
             w.set_cursor_visible(!self.pointer_locked && !self.mission_cursor_hidden);
+        }
+    }
+
+    /// Unplug and focus loss can take a button's release away. The spawn screen
+    /// remembers held Space even across deaths, so let go of its keys here.
+    pub(super) fn release_pad_menu_keys(&mut self) {
+        for (_, code) in self.pad.menu_held.drain(..) {
+            if let AppState::Battle(battle) = &mut self.state {
+                battle.handle_key(code, false, false, &mut self.settings);
+            }
         }
     }
 
@@ -1175,9 +1200,11 @@ impl StandaloneWindowApp {
                 // Deploying with the pad closes the spawn screen on the press: its release
                 // still belongs to the screen, or the screen keeps the deploy key held and the
                 // next death deploys at once.
-                if let Some(code) = take_menu_release(&mut self.pad.menu_held, key, down) {
+                if let Some(code) = take_menu_release(&mut self.pad.menu_held, key) {
                     battle.handle_key(code, false, false, &mut self.settings);
-                    return;
+                    if !down {
+                        return;
+                    }
                 }
                 let seat = battle.controller_context();
                 let game = battle.authority.family();
@@ -1263,7 +1290,7 @@ impl StandaloneWindowApp {
                 if down {
                     self.pad.menu_held.retain(|&(k, _)| k != key);
                     self.pad.menu_held.push((key, code));
-                } else if let Some(held) = take_menu_release(&mut self.pad.menu_held, key, false) {
+                } else if let Some(held) = take_menu_release(&mut self.pad.menu_held, key) {
                     code = held;
                 }
                 battle.handle_key(code, down, false, &mut self.settings);
@@ -1380,6 +1407,7 @@ impl StandaloneWindowApp {
                     self.pad.rumble.reset();
                 }
                 Input::Detached => {
+                    self.release_pad_menu_keys();
                     self.pad.silence();
                     self.pad.rumble.reset();
                     if self.pad.clicking {
@@ -2010,11 +2038,19 @@ mod tests {
     #[test]
     fn a_menu_press_is_let_go_where_it_was_taken() {
         let mut held = vec![(Key::South, "Space"), (Key::Rb, "Tab")];
-        assert_eq!(take_menu_release(&mut held, Key::South, true), None);
-        assert_eq!(take_menu_release(&mut held, Key::South, false), Some("Space"));
-        assert_eq!(take_menu_release(&mut held, Key::South, false), None);
-        assert_eq!(take_menu_release(&mut held, Key::West, false), None);
+        assert_eq!(take_menu_release(&mut held, Key::South), Some("Space"));
+        // So the next press belongs to the battle, and its release does too.
+        assert_eq!(take_menu_release(&mut held, Key::South), None);
+        assert_eq!(take_menu_release(&mut held, Key::West), None);
         assert_eq!(held, [(Key::Rb, "Tab")]);
+    }
+
+    #[test]
+    fn a_bug_report_names_the_controller_model_only() {
+        let line = report_line(Face::Xbox, "", Some((0x28de, 0x11ff)), "evdev virtual", true);
+        assert_eq!(line, "unnamed 28de:11ff, Xbox layout, evdev virtual, claimed=true");
+        let line = report_line(Face::Xbox, "XInput Controller", None, "XINPUT", false);
+        assert_eq!(line, "XInput Controller, Xbox layout, XINPUT, claimed=false");
     }
 
     #[test]

@@ -391,7 +391,10 @@ fn foot_axes([x, y]: [f64; 2], cutoff: f64) -> [f64; 2] {
 #[derive(Default)]
 pub struct Controller {
     held: u32,
-    pressed: u32,
+    // A command has one bit per action. Keep separate taps for successive
+    // commands when a frame covers several ticks. Fire already has counts.
+    presses: [u8; 16],
+    handing_off: bool,
     pub axes: [f32; 4],
     pub tuning: Tuning,
     pub seat: Option<(GameFamily, ControlContext)>,
@@ -410,7 +413,8 @@ pub struct Controller {
 impl Controller {
     pub fn clear(&mut self) {
         self.held = 0;
-        self.pressed = 0;
+        self.presses.fill(0);
+        self.handing_off = false;
         self.gunner_boost = false;
         self.axes = [0.; 4];
         self.stance_tap = None;
@@ -421,7 +425,22 @@ impl Controller {
         self.fire_presses = [0; 2];
     }
 
+    /// A mouse event (including gyro mouse) or unplug can land between the
+    /// pad poll and the next tick. Release holds now, keep accepted presses.
+    pub(crate) fn handoff(&mut self) {
+        if self.presses == [0; 16] {
+            self.clear();
+            return;
+        }
+        self.handing_off = true;
+        self.held = 0;
+        self.axes = [0.; 4];
+        self.gunner_boost = false;
+        self.assist = assist::Assist::default();
+    }
+
     pub fn occupy(&mut self, game: GameFamily, context: ControlContext) {
+        self.handing_off = false;
         if self.seat != Some((game, context)) {
             self.clear();
             self.seat = Some((game, context));
@@ -438,12 +457,14 @@ impl Controller {
             return None;
         }
         self.held |= bit;
-        self.pressed |= bit;
         let (game, seat) = self.seat?;
+        let count = &mut self.presses[button as usize];
         if let Binding::Fire(i) = binding(game, seat, button) {
+            *count = 1;
             self.fire_presses[i] = self.fire_presses[i].saturating_add(1);
             Some(i)
         } else {
+            *count = count.saturating_add(1);
             None
         }
     }
@@ -453,7 +474,7 @@ impl Controller {
     }
 
     pub fn firing_primary(&self) -> bool {
-        (self.held | self.pressed) & PadKey::Rt.bit() != 0
+        !self.handing_off && (self.held & PadKey::Rt.bit() != 0 || self.presses[PadKey::Rt as usize] != 0)
     }
 
     pub fn sample(&mut self, commands: &mut BattleCommands, extra: &mut Swbf2Actions) {
@@ -530,14 +551,15 @@ impl Controller {
                 }
             }
         }
-        let edges = std::mem::take(&mut self.pressed);
         self.fire_presses = [0; 2];
         for key in PadKey::BINDABLE {
             let down = self.held & key.bit() != 0;
-            let tap = edges & key.bit() != 0;
+            let count = &mut self.presses[key as usize];
+            let tap = *count != 0;
             if !down && !tap {
                 continue;
             }
+            *count = count.saturating_sub(1);
             let melee = match binding(game, seat, key) {
                 Binding::Press(mut a) => {
                     if a == Action::Use {
@@ -595,28 +617,27 @@ impl Controller {
                     }
                     None
                 }
+                // Hold controls also get one tick for a tap released between samples.
                 Binding::Brake => {
-                    if down {
-                        cmd.held |= 1 << Held::Space as u8;
-                    }
+                    cmd.held |= 1 << Held::Space as u8;
                     None
                 }
                 Binding::Sprint => {
-                    extra.sprint |= down && travel[1] < -cutoff;
+                    extra.sprint |= travel[1] < -cutoff;
                     Some(ComboButton::Sprint)
                 }
                 Binding::Block => {
-                    extra.block |= down;
+                    extra.block = true;
                     extra.block_pressed |= tap;
                     None
                 }
                 Binding::Boost => {
-                    if pilot && down {
+                    if pilot {
                         let boost = 1 << FlightHeld::Boost as u8;
                         flight.held |= boost;
                         flight.default_held |= boost;
                     }
-                    extra.boost |= down;
+                    extra.boost = true;
                     None
                 }
                 Binding::Lock => {
@@ -655,6 +676,9 @@ impl Controller {
                     extra.melee_pressed |= button.bit();
                 }
             }
+        }
+        if self.handing_off && self.presses == [0; 16] {
+            self.clear();
         }
     }
 }
@@ -865,6 +889,29 @@ mod tests {
                     assert_eq!(raised, held);
                     assert_eq!((axes, raised_axes), ([0.; 2], [0.; 2]));
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn quick_taps_reach_level_controls_for_one_command() {
+        for (seat, key) in [(DRIVE, PadKey::South), (DRIVE, PadKey::Ls), (FLY, PadKey::Rs),
+                            (FOOT, PadKey::Ls), (HERO, PadKey::Lb)] {
+            let mut input = BattleInput::default();
+            input.controller.occupy(Swbf2, seat);
+            input.controller.axes[1] = -1.;
+            input.pad_button(key, true);
+            input.pad_button(key, false);
+            for tick in 1..=2 {
+                let ((cmd, _, flight, _), extra) = input.sample_battle(tick, 1, true, 1., 1., false);
+                let active = match (seat, key) {
+                    (DRIVE, PadKey::South) => cmd.held & (1 << Held::Space as u8) != 0,
+                    (DRIVE, _) => extra.boost,
+                    (FLY, _) => flight.held & (1 << FlightHeld::Boost as u8) != 0,
+                    (FOOT, _) => extra.sprint,
+                    _ => extra.block,
+                };
+                assert_eq!(active, tick == 1, "{seat:?} {key:?}");
             }
         }
     }
@@ -1171,7 +1218,8 @@ mod tests {
         for seat in [Infantry, Vehicle, Starfighter] {
             let mut input = BattleInput::default();
             input.controller.occupy(Swbf1, seat);
-            input.controller.pressed |= PadKey::Right.bit() | PadKey::Left.bit();
+            input.pad_button(PadKey::Right, true);
+            input.pad_button(PadKey::Left, true);
             let actions = input.sample_battle(1, 1, true, 1., 1., false).0 .0.actions;
             assert_ne!(actions & (1 << Action::SquadFollow as u8), 0, "{seat:?} D-pad right");
             assert_ne!(actions & (1 << Action::SquadAtEase as u8), 0, "{seat:?} D-pad left");
