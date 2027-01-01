@@ -337,10 +337,14 @@ mod tests {
         }
         let dir = std::env::temp_dir().join(format!("bfe-locale-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("text-language"), "en").unwrap();
-        for (before, after) in [("en", "fr"), ("fr", "de"), ("de", "en"), ("en", "en")] {
+        // Exercise the real Linux provider without changing the parent process's locale.
+        // Other platforms use OS preferences, so give the first child a known saved value.
+        #[cfg(not(target_os = "linux"))]
+        std::fs::write(dir.join("text-language"), "de").unwrap();
+        for (before, after) in [("de", "en"), ("en", "fr"), ("fr", "de"), ("de", "en")] {
             let result = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", TEST])
+                .env("LANGUAGE", "zz:de_AT.UTF-8:fr")
                 .env("BFE_TEST_LANGUAGE_DIR", &dir)
                 .env("BFE_TEST_LANGUAGE_BEFORE", before)
                 .env("BFE_TEST_LANGUAGE_AFTER", after)

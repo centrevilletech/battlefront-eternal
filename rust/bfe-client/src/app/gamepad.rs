@@ -1120,6 +1120,17 @@ impl StandaloneWindowApp {
                 w.set_cursor_visible(false);
             }
         }
+        if self.choosing_language() {
+            if down {
+                if self.pad.pointer && menu_key == Key::South {
+                    self.pad_click(true, el);
+                } else if let Some(code) = menu_key.menu() {
+                    self.pad.pointer = false;
+                    self.language_key(code, key == Key::Lb);
+                }
+            }
+            return;
+        }
         if let Some(browser) = &mut self.pad.browser {
             if down && browser.press(menu_key) {
                 self.pad.browser = None;

@@ -1,0 +1,109 @@
+import { Theme } from "../theme.slint";
+import { Wordmark } from "../components/typography.slint";
+import { PagePattern } from "../components/scrim.slint";
+
+export global LanguageModel {
+    in property <bool> visible;
+    in property <bool> first;
+    in property <[string]> names;
+    in property <string> heading;
+    in property <string> confirm;
+    in property <string> back;
+    in property <int> selected;
+    in property <int> columns: 1;
+    callback hover(int);
+    callback accept(int);
+    callback cancel();
+}
+
+// Keep every name visible, including English in the first position. The names
+// retain their own spelling and case whatever the menu theme or current language.
+component Choice inherits Rectangle {
+    in property <string> label;
+    in property <bool> current;
+    in property <bool> footer;
+    callback entered();
+    callback chosen();
+    border-radius: Theme.bfe-panel-radius;
+    background: root.current ? Theme.bfe-accent-fill
+        : hit.has-hover && !Theme.keyboard-nav ? Theme.bfe-list-hover : Theme.bfe-panel-bg;
+    border-width: 1px;
+    border-color: root.current ? Theme.bfe-accent : Theme.bfe-dialog-button-border;
+    Text {
+        x: 4px; width: parent.width - 8px; height: parent.height;
+        text: root.label;
+        color: root.current ? Theme.bfe-accent-ink : Theme.bfe-text;
+        font-family: Theme.font-family;
+        font-size: min(root.footer ? 18px : 23px, max(14px, parent.height * 0.39));
+        font-weight: root.current || root.footer ? 700 : 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        moved => { if (!Theme.keyboard-nav) { root.entered(); } }
+        clicked => { root.chosen(); }
+    }
+}
+
+export component LanguageScreen inherits Rectangle {
+    background: Theme.bfe-backdrop;
+    PagePattern { width: parent.width; height: parent.height; }
+    TouchArea {}
+    property <int> cols: LanguageModel.columns;
+    property <int> rows: ceil(LanguageModel.names.length / root.cols);
+    property <length> gap: min(12px, root.height * 0.013);
+    property <length> grid-w: min(root.width * 0.90, root.cols == 1 ? 420px : 900px);
+    property <length> cell-w: (root.grid-w - (root.cols - 1) * root.gap) / root.cols;
+    property <length> cell-h: min(60px, root.height * 0.098);
+    property <length> grid-h: root.rows * root.cell-h + (root.rows - 1) * root.gap;
+    property <length> title-h: min(66px, root.height * 0.10);
+    property <length> footer-h: min(52px, root.height * 0.105);
+    property <length> total: logo.height + root.title-h + root.grid-h + root.footer-h + 5 * root.gap;
+    logo := Wordmark {
+        size: min(72px, min(0.06 * root.width, 0.085 * root.height));
+        x: (root.width - self.width) / 2;
+        y: (root.height - root.total) / 2;
+    }
+    title := Text {
+        x: 0px; y: logo.y + logo.height + root.gap;
+        width: root.width; height: root.title-h;
+        text: LanguageModel.heading;
+        font-family: Theme.font-family;
+        font-weight: 800;
+        font-size: min(34px, max(18px, root.height * 0.04));
+        color: Theme.bfe-text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    grid := Rectangle {
+        x: (root.width - self.width) / 2; y: title.y + title.height + root.gap;
+        width: root.grid-w; height: root.grid-h;
+        for name[i] in LanguageModel.names: Choice {
+            x: mod(i, root.cols) * (root.cell-w + root.gap);
+            y: floor(i / root.cols) * (root.cell-h + root.gap);
+            width: root.cell-w; height: root.cell-h;
+            current: LanguageModel.selected == i;
+            label: name;
+            entered => { LanguageModel.hover(i); }
+            chosen => { LanguageModel.accept(i); }
+        }
+    }
+    foot := Rectangle {
+        x: (root.width - self.width) / 2; y: grid.y + grid.height + 3 * root.gap;
+        width: min(root.width * 0.90, LanguageModel.first ? 420px : 650px);
+        height: root.footer-h;
+        if !LanguageModel.first: Choice {
+            x: 0px; y: 0px; width: foot.width * 0.32; height: foot.height;
+            label: LanguageModel.back; footer: true;
+            chosen => { LanguageModel.cancel(); }
+        }
+        Choice {
+            x: LanguageModel.first ? 0px : foot.width * 0.32 + root.gap;
+            width: foot.width - self.x; height: foot.height;
+            label: LanguageModel.confirm; footer: true;
+            chosen => { LanguageModel.accept(LanguageModel.selected); }
+        }
+    }
+}

@@ -1143,6 +1143,7 @@ pub struct ShellHost {
     pub interface_surface: InterfaceSurfaceState,
     /// Stateful `bfe-interface` controller driving `OPTIONS` and its 4 sub-pages (`GAME`, `VIDEO`, `AUDIO`, `CONTROLS`).
     pub options_ctrl: OptionsController,
+    pub(super) language_picker: Option<super::language_picker::Picker>,
     /// The front-end options context set aside while the same controller serves an option page opened
     /// over a paused battle (`open_battle_options` / `close_battle_options`).
     front_end_options: Option<OptionsContext>,
@@ -1215,7 +1216,7 @@ pub struct ShellHost {
     list_roots: Vec<bfe_content::mods::OverlayHold>,
     /// Path to the prepared content directory once loaded.
     pub content_dir: Option<PathBuf>,
-    controls_content_root: Option<PathBuf>,
+    pub(super) controls_content_root: Option<PathBuf>,
     /// Current viewport dimensions `[width, height]` in physical pixels.
     pub size: [i32; 2],
     /// Compositor logical pixels used by menu geometry and pointer hit regions.
@@ -1425,6 +1426,7 @@ impl ShellHost {
             textures,
             interface_surface,
             options_ctrl,
+            language_picker: None,
             front_end_options: None,
             speaker_request: None,
             gpu_renderer,
@@ -1930,13 +1932,7 @@ impl ShellHost {
             if action == bfe_interface::option_pages::RESTART_RENDERER {
                 self.renderer_restart = Some(self.options_ctrl.settings.get_string("renderer"));
             } else if action == "text-language" {
-                use bfe_render::hud_model2::language;
-                let next = language::available().find(|l| l.index() > language::active().index()).unwrap_or(language::ALL[0]);
-                if let Err(error) = language::save(next) {
-                    eprintln!("text language not saved: {error}");
-                } else if let Some(root) = &self.controls_content_root {
-                    self.options_ctrl.context.swbf2_control_strings = super::control_strings::load(root);
-                }
+                self.language_picker = Some(super::language_picker::Picker::new(false));
             } else if action == "integrations" {
                 self.open_integrations(settings);
             } else if action == "updates" || action.starts_with("update-") {

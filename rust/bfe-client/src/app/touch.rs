@@ -31,6 +31,7 @@ pub(super) struct TouchScreen {
     owner: Option<PlayerSeat>,
     /// A finger holds the left mouse button over a menu.
     pressing: bool,
+    language_finger: Option<winit::event::Touch>,
     /// The event being handled is one this file made for that finger.
     synthetic: bool,
     /// Where the mouse was last, for its next click: fingers move the interface's pointer too.
@@ -302,6 +303,32 @@ impl StandaloneWindowApp {
         if let AppState::Battle(battle) = &mut self.state {
             battle.handle_mouse_button(0, false, &mut self.settings);
         }
+    }
+
+    /// The language page is usable on touch screens even without battle touch controls.
+    pub(super) fn language_touch(&mut self, event: &WindowEvent, el: &ActiveEventLoop) -> bool {
+        use winit::event::TouchPhase;
+        let WindowEvent::Touch(touch) = event else { return false };
+        if !self.choosing_language() { return false; }
+        if touch.phase == TouchPhase::Started && self.touch.language_finger.is_none() {
+            self.touch.language_finger = Some(*touch);
+        }
+        if self.touch.language_finger.is_some_and(|finger| finger.id == touch.id) {
+            if touch.phase == TouchPhase::Cancelled {
+                self.touch_pointer([-1., -1.], el);
+            } else {
+                self.touch_pointer(touch.location.into(), el);
+            }
+            match touch.phase {
+                TouchPhase::Started => self.touch_button(true, el),
+                TouchPhase::Moved => {}
+                TouchPhase::Cancelled | TouchPhase::Ended => {
+                    self.touch.language_finger = None;
+                    self.touch_button(false, el);
+                }
+            }
+        }
+        true
     }
 
     fn touch_pointer(&mut self, at: [f64; 2], el: &ActiveEventLoop) {
