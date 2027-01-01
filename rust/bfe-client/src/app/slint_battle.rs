@@ -931,7 +931,7 @@ fn sync_scoreboard_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut
                     let trimmed = entry.value.trim();
                     let empty = trimmed.is_empty();
                     BattleStatLineModel {
-                        label: uppercase(caption(&entry.label)).into(),
+                        label: uppercase(caption(entry.label)).into(),
                         value: if empty {
                             "-".into()
                         } else {
@@ -962,7 +962,7 @@ fn sync_scoreboard_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut
                     _ => (SharedString::default(), 0),
                 };
                 BattleStatLineModel {
-                    label: uppercase(caption(&award.label)).into(),
+                    label: uppercase(caption(award.label)).into(),
                     value: if empty {
                         "-".into()
                     } else {

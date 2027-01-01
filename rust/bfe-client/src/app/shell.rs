@@ -1730,11 +1730,11 @@ impl ShellHost {
         self.loading_planet = load_map
             .map(|m| loading_planet_name(m, &data.strings))
             .unwrap_or_else(|| "NABOO".to_string());
-        self.loading_text = data
+        let word = data
             .strings
             .get(&data.load.text)
-            .cloned()
-            .unwrap_or_else(|| "LOADING".to_string());
+            .map_or("LOADING", String::as_str);
+        self.loading_text = super::text_language::caption(word).to_owned();
         self.textures = textures;
 
         // Rebuild `bfe-interface` fonts, surface, and `OptionsController` with loaded localization strings.
@@ -2368,13 +2368,8 @@ impl ShellHost {
         self.loading_map = Some(map_id.to_string());
         self.load_map_pictures(map_id, root, planet);
         self.prepare_loading_art();
-        self.loading_text = self
-            .app
-            .data
-            .strings
-            .get(&self.app.data.load.text)
-            .cloned()
-            .unwrap_or_else(|| "LOADING".to_string());
+        let word = self.app.data.strings.get(&self.app.data.load.text).map_or("LOADING", String::as_str);
+        self.loading_text = super::text_language::caption(word).to_owned();
         self.loading_time = 0.0;
         self.loading_frames = 0;
         self.loading_peak_ms = 0.;
@@ -4918,7 +4913,9 @@ mod multiplayer_form_tests {
 /// to its display name instead of its raw short map id.
 fn loading_planet_name(map: &ShellMap, strings: &BTreeMap<String, String>) -> String {
     let name = planet_name(&map.id, strings, map.load.as_ref());
-    if map.mod_id.is_some() && name.eq_ignore_ascii_case(&map.id) && !map.name.is_empty() {
+    if map.mod_id.is_none() {
+        super::text_language::caption(&name).to_owned()
+    } else if name.eq_ignore_ascii_case(&map.id) && !map.name.is_empty() {
         map.name.to_ascii_uppercase()
     } else {
         name
