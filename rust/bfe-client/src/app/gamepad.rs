@@ -1491,7 +1491,7 @@ impl StandaloneWindowApp {
             self.pad.nav = None;
             self.pad.pointer = false;
             if let AppState::Battle(b) = &mut self.state {
-                if self.pad.activity.active || b.input.controller.seat.is_some() {
+                if self.pad.activity.in_hand() || b.input.controller.seat.is_some() {
                     b.input
                         .controller
                         .occupy(b.authority.family(), b.controller_context());

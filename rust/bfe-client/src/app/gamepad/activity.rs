@@ -6,7 +6,10 @@ use std::time::{Duration, Instant};
 use winit::dpi::PhysicalPosition;
 
 /// Keep a released tap from trading prompts with gyro noise between taps.
-const RECENT: Duration = Duration::from_millis(250);
+const RECENT: Duration = Duration::from_millis(600);
+/// A worn stick can rest this far off centre. A lighter push still takes the
+/// prompts, but only a firmer one keeps them from a moving mouse.
+const FIRM: f32 = 0.3;
 
 #[derive(Default)]
 pub(super) struct Activity {
@@ -37,9 +40,10 @@ impl Activity {
         self.last = Some(now);
     }
 
-    /// A fresh push takes the prompts. Small changes while a stick is
+    /// A fresh or firmer push takes the prompts. Small changes while a stick is
     /// already held must not undo an explicit keyboard or mouse press.
     pub fn stick(&mut self, i: usize, value: f32, dead_zone: u8, now: Instant) -> bool {
+        let was_firm = self.firm(i);
         self.axes[i] = value;
         let bit = 1 << (i / 2);
         let was = self.sticks & bit != 0;
@@ -48,13 +52,30 @@ impl Activity {
         // follow the game's round dead zone as the stick turns diagonally.
         let pushed = value.abs() > dead
             || ((was || self.active) && value * value + self.axes[i ^ 1].powi(2) > dead * dead);
-        if pushed == was {
-            return false;
+        if pushed != was {
+            self.sticks ^= bit;
         }
-        self.last = Some(now);
-        self.sticks ^= bit;
-        self.active |= pushed;
-        pushed
+        let firm = self.firm(i);
+        if was_firm || firm {
+            self.last = Some(now);
+        }
+        let fresh = pushed && !was || firm && !was_firm;
+        self.active |= fresh;
+        fresh
+    }
+
+    fn firm(&self, i: usize) -> bool {
+        self.sticks & (1 << (i / 2)) != 0 && self.axes[i].hypot(self.axes[i ^ 1]) > FIRM
+    }
+
+    fn gripped(&self) -> bool {
+        self.buttons != 0 || self.firm(0) || self.firm(2)
+    }
+
+    /// The pad steers, whichever prompts show. A stick still held after a
+    /// menu or a new life must work again without a fresh push.
+    pub fn in_hand(&self) -> bool {
+        self.active || self.gripped()
     }
 
     fn holding(&self) -> bool {
@@ -74,7 +95,7 @@ impl Activity {
                 return false;
             }
             if source == OtherInput::Motion
-                && (self.holding() || self.last.is_some_and(|t| now.duration_since(t) < RECENT))
+                && (self.gripped() || self.last.is_some_and(|t| now.duration_since(t) < RECENT))
             {
                 return false;
             }
@@ -269,6 +290,39 @@ mod tests {
         assert!(!pad.holding());
         assert!(pad.stick(3, 0.3, 18, later));
         assert!(pad.active);
+    }
+
+    #[test]
+    fn a_worn_stick_near_its_dead_zone_never_holds_the_mouse_back() {
+        let now = Instant::now();
+        let mut pad = Activity::default();
+        for value in [0.19, 0.17, 0.2, 0.28] {
+            pad.stick(0, value, 18, now);
+            pad.switch(OtherInput::Motion, now, None);
+            assert!(!pad.defer_cursor(PhysicalPosition::new(1., 1.), false));
+        }
+        // The same push going further is a player's.
+        assert!(pad.stick(0, 0.5, 18, now));
+        assert!(!pad.switch(OtherInput::Motion, now + RECENT * 2, None));
+        assert!(pad.active);
+    }
+
+    #[test]
+    fn a_stick_held_through_an_overlay_after_a_key_press_steers_again() {
+        let now = Instant::now();
+        let mut pad = Activity::default();
+        let mut input = BattleInput::default();
+        input.controller.occupy(Swbf2, Infantry);
+        pad.stick(1, -1., 18, now);
+        pad.switch(OtherInput::Press, now, Some(&mut input));
+        input.clear();
+        assert!(!pad.active && pad.in_hand());
+        input.controller.occupy(Swbf2, Infantry);
+        pad.apply(&mut input, Tuning::default());
+        let ((cmd, ..), _) = input.sample_battle(1, 1, true, 1., 1., false);
+        assert_ne!(cmd.held & (1 << ClientHeld::Forward as u8), 0);
+        pad.stick(1, 0., 18, now);
+        assert!(!pad.in_hand());
     }
 
     #[test]
