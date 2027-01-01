@@ -3,7 +3,7 @@
 //! a keyframe every 40 snapshots. Every snapshot must complete, including when
 //! every world field changes in every snapshot: a full field bank retires old
 //! baselines instead of stalling.
-mod crowded;
+use crate::crowded;
 use bfe_presentation::{network::Session, network_layout::net_header as h};
 use bfe_sim::gen::WireSnapshot;
 use bfe_sim::wire::{bounds::Capacity, buffered::Encoder, codec::{own_datagram_into, OwnParts, Writer}};

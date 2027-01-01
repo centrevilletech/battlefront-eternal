@@ -106,7 +106,7 @@ between builds; they only work if the same build always gives the same bits.
   `BFE_DIGEST_SEED` and `BFE_DIGEST_BOTS` choose the battles; the defaults are
   `nab2`, `tat2` and `hot1:all` for 3,600 ticks.
 - `tools/world-hash-matrix.txt` lists the standing set of battles; the
-  admission test `rust/sim/tests/admit_fleet.rs` loads each one when
+  admission test `rust/sim/tests/sim_suite/admit_fleet.rs` loads each one when
   `BFE_CONTENT_DIR` is set.
 
 **What a digest change means.** If your change moves the digest of a battle
@@ -167,8 +167,8 @@ validates them ([MULTIPLAYER.md](../MULTIPLAYER.md), "Netcode" and
   publication. Offline 2004 digests must still match. Run
   `build/ci/fair-play.sh` for adversarial inputs, receiver baselines, evidence
   handling and the prepared-content checks.
-- `rust/sim/tests/fuzz_2005_records.rs` and
-  `rust/sim/tests/wire_record_checks.rs` fuzz and check every 2005 record
+- `rust/sim/tests/sim_suite/fuzz_2005_records.rs` and
+  `rust/sim/tests/sim_suite/wire_record_checks.rs` fuzz and check every 2005 record
   reader; none may panic, and nothing is stored before it is checked.
 - Instant Action and online share one pipeline by design: the local thread
   publishes through the same publisher and receiver as a server
@@ -217,8 +217,8 @@ instead of refusing at the door.
 - `cargo xtask check` (CI: `build/ci/check-generated.sh`) fails when the
   generated contract differs from its schema.
 - Released-format tests keep the 2004 wire as it was:
-  `rust/sim/tests/wire_legacy_bytes.rs`,
-  `rust/sim/tests/wire_released_receiver.rs`,
+  `rust/sim/tests/sim_suite/wire_legacy_bytes.rs`,
+  `rust/sim/tests/sim_suite/wire_released_receiver.rs`,
   `rust/bfe-client/tests/client_suite/released_discovery.rs` and
   `rust/bfe-server/tests/input_corpus.rs`, all compared with output captured
   from the released build.
@@ -267,7 +267,7 @@ support must not cost them their game.
   `every_2004_entry_keeps_the_released_query_menu_answer_and_admission`
   (`rust/bfe-server/tests/family_golden.rs`),
   `released_command_functions_keep_their_outputs`
-  (`rust/sim/tests/released_command_corpus.rs`) and the wire tests of rule 4.
+  (`rust/sim/tests/sim_suite/released_command_corpus.rs`) and the wire tests of rule 4.
   The captured outputs are in `rust/bfe-family/tests/fixtures/`.
 - The world digest test (rule 2) on 2004 battles.
 - `bfe-test-gate` keeps the test-only gate out of shipped binaries
@@ -433,7 +433,7 @@ as choices that leave the original intact.
 
 - The crate graph of rule 1, and the released-build golden tests of rule 5.
 - Classic AI against released behaviour: `released_command_functions_keep_their_outputs`
-  (`rust/sim/tests/released_command_corpus.rs`), and whole-battle comparison
+  (`rust/sim/tests/sim_suite/released_command_corpus.rs`), and whole-battle comparison
   with the world digest test (`BFE_DIGEST_BOTS=classic,medium`, the default,
   or `enhanced,hard` and so on).
 - Classic sound: the fixed-seed audio regression harness

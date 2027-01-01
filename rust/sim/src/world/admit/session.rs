@@ -1177,7 +1177,7 @@ mod census_tests {
 // crate access to seed the preceding owners' string bank before construction.
 #[cfg(test)]
 #[macro_use]
-#[path = "../../../tests/admit_session.rs"]
+#[path = "../../../tests/sim_suite/admit_session.rs"]
 mod tests;
 #[cfg(test)]
 session_host_oracle!();

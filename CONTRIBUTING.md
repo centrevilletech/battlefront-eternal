@@ -328,7 +328,7 @@ We verify fidelity against the player's own running copies of Battlefront (2004)
   - **2004 standing admission matrix (`tools/world-hash-matrix.txt`):**
     ```bash
     BFE_CONTENT_DIR=/path/to/prepared \
-      cargo test --manifest-path rust/Cargo.toml --release --locked -p sim --test admit_fleet -- --ignored --nocapture
+      cargo test --manifest-path rust/Cargo.toml --release --locked -p sim --test sim_suite -- admit_fleet:: --ignored --nocapture
     ```
   - **2004 released-battle digests (24 checkpoints across 6 maps):**
     ```bash

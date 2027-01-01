@@ -203,7 +203,7 @@ fn pad_point_capacity_covers_sparse_future_variants() {
 }
 
 use bfe_sim::world::admit::Options;
-#[path = "support/admit_context.rs"]
+#[path = "../support/admit_context.rs"]
 mod admit_context;
 use admit_context::context_fixture;
 
@@ -290,7 +290,7 @@ fn ai_off_session_uses_the_player_only_roster() {
 // The diagnostic consumes the same generated records as the builders.
 // A synthetic predecessor stream keeps its dependency inference in CI.
 #[allow(dead_code)]
-#[path = "../examples/admission-rows-battle.rs"]
+#[path = "../../examples/admission-rows-battle.rs"]
 mod admission_dump;
 #[test]
 fn predecessor_facts_are_taken_from_earlier_owners_not_target_rows() {

@@ -22,5 +22,5 @@ fn conquest_post_transitions_match_the_released_corpus() {
             }
         }
     }
-    assert_eq!(result, include_str!("fixtures/conquest-posts.txt"));
+    assert_eq!(result, include_str!("../fixtures/conquest-posts.txt"));
 }

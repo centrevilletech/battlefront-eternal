@@ -208,7 +208,7 @@ fn extracted_corpus_fleet_content_has_complete_packs_and_collider_shapes() {
     let loader = Loader::new(&files);
     // The checked-in matrix is only option text; no game-derived fixtures
     // enter the repository. CI runs the synthetic cases above without files.
-    let matrix = include_str!("../../../tools/world-hash-matrix.txt");
+    let matrix = include_str!("../../../../tools/world-hash-matrix.txt");
     let mut battles = 0;
     for line in matrix.lines() {
         let args: Vec<_> = line.split('#').next().unwrap_or("").split_whitespace().collect();

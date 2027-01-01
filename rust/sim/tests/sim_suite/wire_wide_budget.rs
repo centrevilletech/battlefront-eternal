@@ -1,6 +1,6 @@
 //! Size shared packets at the 512-slot wire limit, independently of the live
 //! capture bank's current 256-entry reservation.
-mod crowded;
+use crate::crowded;
 use bfe_sim::{
     gen::{WireClass, WireMount, WireRecord, WireRecordKind as Kind, WireRecordState, WireSeatAngles, WireSnapshot},
     store::Strings,

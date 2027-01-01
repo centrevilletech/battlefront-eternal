@@ -5,7 +5,7 @@
 //! One player is there from the start, one joins late; soldiers and hulls die
 //! and come back as new lives throughout. Every player must keep completing
 //! snapshots within the budget, and the cadence they get is printed.
-mod crowded;
+use crate::crowded;
 use bfe_presentation::{network::Session, network_layout::net_header as h};
 use bfe_sim::{
     gen::{BlockHeader, WirePublicationOutput, WireRecord},
