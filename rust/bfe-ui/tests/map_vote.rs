@@ -240,10 +240,7 @@ fn vote_text_is_never_cut_off_with_six_cards_and_five_controls() {
             theme.set_menu_theme(look.into());
             // Flip the flags so every caption is read again.
             language.set(catalogue);
-            theme.set_german_text(false);
-            theme.set_french_text(false);
-            theme.set_german_text(name == "de");
-            theme.set_french_text(name == "fr");
+            theme.set_text_language(name.into());
             let render = || {
                 let mut pixels = vec![Rgb8Pixel::default(); (w * h) as usize];
                 window.request_redraw();

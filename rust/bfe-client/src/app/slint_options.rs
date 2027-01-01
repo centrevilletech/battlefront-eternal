@@ -120,8 +120,7 @@ pub(super) fn register_callbacks(root: &GameUi, queue: Rc<RefCell<Vec<OptionsUiA
     let model = root.global::<OptionsModel>();
     use super::slint_ui::Theme;
     use bfe_render::hud_model2::language;
-    root.global::<Theme>().set_german_text(language::active().code() == "de");
-    root.global::<Theme>().set_french_text(language::active().code() == "fr");
+    root.global::<Theme>().set_text_language(language::active().code().into());
     {
         let q = queue.clone();
         model.on_hub_row_selected(move |idx| {
@@ -313,11 +312,10 @@ pub(super) fn panel_rect(shell: &ShellHost) -> Option<[f64; 4]> {
 
 pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels) {
     let theme = root.global::<super::slint_ui::Theme>();
-    let french = bfe_render::hud_model2::language::active().code() == "fr";
-    let german = bfe_render::hud_model2::language::active().code() == "de";
-    if theme.get_german_text() != german { theme.set_german_text(german); }
-    if theme.get_french_text() != french {
-        theme.set_french_text(french);
+    let language = bfe_render::hud_model2::language::active().code();
+    let german = language == "de";
+    if theme.get_text_language().as_str() != language {
+        theme.set_text_language(language.into());
     }
     let model = root.global::<OptionsModel>();
     if let Some(page) = shell.options_ctrl.stack.screens.iter_mut().rfind(|s| !shows_as_modal(s)) {

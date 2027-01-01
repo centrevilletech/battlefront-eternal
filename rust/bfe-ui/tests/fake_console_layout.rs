@@ -123,10 +123,7 @@ fn pause_and_fake_console_rows_fit_and_take_clicks_in_every_language() {
             let mut places = [Vec::new(), Vec::new()];
             for (tag, text) in [("en", ""), ("de", GERMAN), ("fr", FRENCH)] {
                 catalogue.set(text);
-                theme.set_german_text(false);
-                theme.set_french_text(false);
-                theme.set_german_text(tag == "de");
-                theme.set_french_text(tag == "fr");
+                theme.set_text_language(tag.into());
                 for (at, (page, count)) in [("main", ROWS.len()), ("console", 6)].into_iter().enumerate() {
                     let name = format!("{page}_{look}_{tag}_{w}x{h}");
                     battle.set_pause_subscreen(page.into());
