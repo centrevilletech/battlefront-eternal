@@ -3,11 +3,11 @@
 
 /// Names that keep a plain I in Turkish capitals and a plain i in small letters: places,
 /// peoples and people of the games, and products.
-const PLAIN_I: [&str; 39] = [
-    "Anakin", "Bespin", "Calamari", "Debian", "Discord", "Droideka", "Eisley", "Felucia", "FidelityFX", "Geonosian",
+const PLAIN_I: [&str; 41] = [
+    "Anakin", "Bespin", "Calamari", "Debian", "Discord", "Droideka", "Eisley", "Felucia", "FidelityFX", "Geonosian", "Geonosianlar",
     "Geonosis", "Grievous", "Hailfire", "Intel", "Jedi", "Kamino", "Kenobi", "Ki-Adi-Mundi", "Leia", "Linux",
     "Massassi", "Nintendo", "NVIDIA", "Obi-Wan", "Palpatine", "PlayStation", "Polis", "Qui-Gon", "Sidious", "Tantive",
-    "Tatooine", "TIE", "Tipoca", "Windows", "Windu", "Wing", "WinRAR", "Wookiee", "Yavin",
+    "Tatooine", "TIE", "Tipoca", "Windows", "Windu", "Wing", "WinRAR", "Wookiee", "Wookieeler", "Yavin",
 ];
 
 /// How long the name at the start of `text` is, or 0.
@@ -74,6 +74,12 @@ mod tests {
         assert_eq!(lowercase("PING", "de"), "ping");
         assert_eq!(uppercase("größe", "de"), "GRÖSSE");
         assert_eq!(uppercase("เล่น 게임", "th"), "เล่น 게임");
+    }
+
+    #[test]
+    fn wording_turkish_names_keep_their_letters_in_the_plural() {
+        assert_eq!(uppercase("Geonosianlar ve Wookieeler", "tr"), "GEONOSIANLAR VE WOOKIEELER");
+        assert_eq!(lowercase("GEONOSIANLAR VE WOOKIEELER", "tr"), "geonosianlar ve wookieeler");
     }
 
     #[test]
