@@ -4419,48 +4419,64 @@ fn identical_errors_at_different_stripped_instructions_have_distinct_counters() 
     assert!(sites.iter().all(|d| d.site.is_some() && d.message.starts_with("ledger function ")));
 }
 
-#[test]
-fn target_and_degraded_deadlines_use_authority_ticks_and_standings() {
+fn check_target_and_degraded_deadline_case(scenario: u32, target: u32, finish: u32, expected: Option<BattleOutcome>) {
     let mission = include_bytes!("../../../tests/lua/19_decisions.luac");
+    let mut world = synthetic_world();
+    let (shooter, _) = spawn_soldier(&mut world, 1.0, false);
+    let (unit, character) = spawn_soldier(&mut world, 2.0, false);
+    let config = ScriptRulesConfig { assault_num_bots: Some(scenario), ..ScriptRulesConfig::strict(41) };
+    let (_, _, _) = admit_test_script(&mut world, probe_chain("meeting", mission), config, "meeting", Some(target), vec![]);
+    for tick in 2..=finish {
+        if (scenario == 7 && tick <= 4) || (scenario == 9 && (tick == 2 || tick == 31_000)) {
+            revive_soldier(&mut world, unit, character);
+            damage_kill_soldier(&mut world, unit, Attacker::Unit(shooter));
+        }
+        assert!(!world.sim.store.battle.over, "scenario {scenario} ended before {tick}");
+        tick_world(&mut world, 1.0 / 60.0);
+    }
+    let host = world.mission_state().unwrap().0.host();
+    assert_eq!(host.outcome, expected, "scenario {scenario}");
+    if scenario >= 11 {
+        println!("Target deductions case={scenario} tick={finish} digest={:016x}",
+            world.mission_state().unwrap().0.authoritative_digest());
+    }
+    assert_eq!(host.diagnostics.errors.iter().filter(|e| e.kind == DiagnosticKind::DecisionDeadline).count(),
+        usize::from((5..=9).contains(&scenario)), "scenario {scenario}");
+}
+
+#[test]
+fn target_and_degraded_deadlines_short_scenarios() {
     for (scenario, target, finish, expected) in [
-        (1, 2, 40_000, None),
         (2, 2, 1_801, Some(BattleOutcome::Victory(1))),
         (3, 2, 1_801, Some(BattleOutcome::Victory(2))),
         (4, 2, 1_801, Some(BattleOutcome::Draw(vec![]))),
-        (5, 10, 36_002, Some(BattleOutcome::Victory(2))),
-        (6, 10, 36_002, Some(BattleOutcome::Draw(vec![]))),
-        (7, 10, 36_004, Some(BattleOutcome::Draw(vec![]))),
-        (8, 10, 36_002, Some(BattleOutcome::Draw(vec![]))),
-        (9, 10, 36_002, Some(BattleOutcome::Draw(vec![]))),
         (10, 2, 1_801, Some(BattleOutcome::Victory(2))),
         (11, 2, 1_801, Some(BattleOutcome::Victory(2))),
         (12, 2, 4_201, Some(BattleOutcome::Victory(2))),
         (13, 2, 4_000, None),
         (14, 2, 1_801, Some(BattleOutcome::Victory(1))),
     ] {
-        let mut world = synthetic_world();
-        let (shooter, _) = spawn_soldier(&mut world, 1.0, false);
-        let (unit, character) = spawn_soldier(&mut world, 2.0, false);
-        let config = ScriptRulesConfig { assault_num_bots: Some(scenario), ..ScriptRulesConfig::strict(41) };
-        let (_, _, _) = admit_test_script(&mut world, probe_chain("meeting", mission), config, "meeting", Some(target), vec![]);
-        for tick in 2..=finish {
-            if (scenario == 7 && tick <= 4) || (scenario == 9 && (tick == 2 || tick == 31_000)) {
-                revive_soldier(&mut world, unit, character);
-                damage_kill_soldier(&mut world, unit, Attacker::Unit(shooter));
-            }
-            assert!(!world.sim.store.battle.over, "scenario {scenario} ended before {tick}");
-            tick_world(&mut world, 1.0 / 60.0);
-        }
-        let host = world.mission_state().unwrap().0.host();
-        assert_eq!(host.outcome, expected, "scenario {scenario}");
-        if scenario >= 11 {
-            println!("Target deductions case={scenario} tick={finish} digest={:016x}",
-                world.mission_state().unwrap().0.authoritative_digest());
-        }
-        assert_eq!(host.diagnostics.errors.iter().filter(|e| e.kind == DiagnosticKind::DecisionDeadline).count(),
-            usize::from((5..=9).contains(&scenario)), "scenario {scenario}");
+        check_target_and_degraded_deadline_case(scenario, target, finish, expected);
     }
 }
+
+#[test]
+fn target_and_degraded_deadlines_scenario_1() { check_target_and_degraded_deadline_case(1, 2, 40_000, None); }
+
+#[test]
+fn target_and_degraded_deadlines_scenario_5() { check_target_and_degraded_deadline_case(5, 10, 36_002, Some(BattleOutcome::Victory(2))); }
+
+#[test]
+fn target_and_degraded_deadlines_scenario_6() { check_target_and_degraded_deadline_case(6, 10, 36_002, Some(BattleOutcome::Draw(vec![]))); }
+
+#[test]
+fn target_and_degraded_deadlines_scenario_7() { check_target_and_degraded_deadline_case(7, 10, 36_004, Some(BattleOutcome::Draw(vec![]))); }
+
+#[test]
+fn target_and_degraded_deadlines_scenario_8() { check_target_and_degraded_deadline_case(8, 10, 36_002, Some(BattleOutcome::Draw(vec![]))); }
+
+#[test]
+fn target_and_degraded_deadlines_scenario_9() { check_target_and_degraded_deadline_case(9, 10, 36_002, Some(BattleOutcome::Draw(vec![]))); }
 
 #[test]
 fn a_script_error_in_the_setup_keeps_the_victory_the_mission_declared() {

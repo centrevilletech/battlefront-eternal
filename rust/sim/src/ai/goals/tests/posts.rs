@@ -891,23 +891,26 @@ fn stir(arena: &mut Arena, home: Ref<Post>, middle: Ref<Post>) {
     step_under_attack(arena, home);
 }
 
-#[test]
-fn enhanced_post_decisions_repeat_bit_for_bit() {
-    for swbf2 in [false, true] {
-        let run = || {
-            let (mut arena, home, middle) = contest(swbf2, true);
-            let mut held = [false; 3];
-            for _ in 0..1800 {
-                stir(&mut arena, home, middle);
-                held[owner(&arena, middle) as usize] = true;
-            }
-            assert_eq!(held, [true; 3], "swbf2 {swbf2}: nobody and each side in turn hold the middle post");
-            let goals: Vec<_> = (0..24).map(|i| arena.w.sim.store.character.get(character(&arena, i)).unwrap().objective).collect();
-            (arena.snapshot_bits(), goals)
-        };
-        assert!(run() == run(), "swbf2 {swbf2}");
-    }
+fn check_enhanced_post_decisions_repeat(swbf2: bool) {
+    let run = || {
+        let (mut arena, home, middle) = contest(swbf2, true);
+        let mut held = [false; 3];
+        for _ in 0..1800 {
+            stir(&mut arena, home, middle);
+            held[owner(&arena, middle) as usize] = true;
+        }
+        assert_eq!(held, [true; 3], "swbf2 {swbf2}: nobody and each side in turn hold the middle post");
+        let goals: Vec<_> = (0..24).map(|i| arena.w.sim.store.character.get(character(&arena, i)).unwrap().objective).collect();
+        (arena.snapshot_bits(), goals)
+    };
+    assert!(run() == run(), "swbf2 {swbf2}");
 }
+
+#[test]
+fn enhanced_post_decisions_repeat_bit_for_bit_2004() { check_enhanced_post_decisions_repeat(false); }
+
+#[test]
+fn enhanced_post_decisions_repeat_bit_for_bit_2005() { check_enhanced_post_decisions_repeat(true); }
 
 /// The most allocations in one tick of a warm battle: on ticks in which the Enhanced bots look for threats or a post
 /// changes hands, and on the others.
@@ -928,11 +931,14 @@ fn allocations(swbf2: bool, enhanced: bool) -> (usize, usize) {
     (deciding, quiet)
 }
 
-#[test]
-fn enhanced_post_decisions_allocate_nothing_in_a_warm_battle() {
-    for swbf2 in [false, true] {
-        let (classic, enhanced) = (allocations(swbf2, false), allocations(swbf2, true));
-        println!("most allocations in a tick, swbf2 {swbf2}: Classic {classic:?}, Enhanced {enhanced:?} (deciding, quiet)");
-        assert!(enhanced.0 <= enhanced.1.max(classic.0), "swbf2 {swbf2}: a decision costs no more than the tick around it");
-    }
+fn check_enhanced_post_decisions_allocations(swbf2: bool) {
+    let (classic, enhanced) = (allocations(swbf2, false), allocations(swbf2, true));
+    println!("most allocations in a tick, swbf2 {swbf2}: Classic {classic:?}, Enhanced {enhanced:?} (deciding, quiet)");
+    assert!(enhanced.0 <= enhanced.1.max(classic.0), "swbf2 {swbf2}: a decision costs no more than the tick around it");
 }
+
+#[test]
+fn enhanced_post_decisions_allocate_nothing_in_a_warm_battle_2004() { check_enhanced_post_decisions_allocations(false); }
+
+#[test]
+fn enhanced_post_decisions_allocate_nothing_in_a_warm_battle_2005() { check_enhanced_post_decisions_allocations(true); }
