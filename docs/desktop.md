@@ -751,7 +751,9 @@ thread (`rust/bfe-desktop/src/reprepare.rs`):
   launch does not read every stream again. A note kept with the copy's Enhanced
   sound names that record before the swap, so both move into place together. If
   the program stops before the record has moved, or it cannot be moved, the
-  tools find it by the note and finish the move. When preparing both
+  tools find it by the note and finish the move. The note holds only in the
+  place it names: a copy of the library is verified on its own, and so is one
+  whose note is behind a link. When preparing both
   games, 2004 swaps and frees its backup before 2005 stages, so peak extra disk
   space is the larger single game rather than both at once.
 - While preparation runs, **CANCEL** (or Escape / B on a controller) stops the
