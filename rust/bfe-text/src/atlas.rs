@@ -17,7 +17,9 @@ const BAND: usize = 64;
 /// The last rows wait for a frame that needs more letters than the others hold: the rest of
 /// its letters are drawn there at `SPARE` pixels to the em, less sharp for that one frame.
 const KEPT: usize = SIDE - 256;
-const SPARE: u16 = 24;
+// Keep room for a full batch of 2048 different Han glyphs, including their borders.
+// Only overflow glyphs use this small size. The next frame can still use at least 24 px.
+const SPARE: u16 = 12;
 const MARKS: usize = 6;
 const BLANKS: usize = 512;
 /// How far above and below the baseline a mark may reach, in ems. All of Thai stays inside.
@@ -432,7 +434,7 @@ pub fn begin_frame() {
     }
     let shown: usize = atlas.shelves.iter().filter(|s| s.used + 1 == atlas.frame).map(|s| s.filled * s.height).sum();
     if shown > SIDE * KEPT / 2 {
-        atlas.most = (atlas.most / 2).max(SPARE);
+        atlas.most = (atlas.most / 2).max(24);
     }
     atlas.pixels.fill(0);
     atlas.cells.clear();
