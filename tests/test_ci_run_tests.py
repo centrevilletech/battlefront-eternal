@@ -248,6 +248,15 @@ class RunnerTests(unittest.TestCase):
             "p test b\tm::more\trun", "p test b\tm::other\trun",
             "p test b\tm::played::x\trun", "p test b\tm::played::y\tignored"])
 
+    def test_each_part_leaves_out_the_tests_of_the_parts_before_it(self):
+        times = {"timed": {"p test b [played]": "real clocks"},
+                 "parts": {"p test b": {"stepped": ["::played::x"], "played": ["::played::"]}}}
+        code, output, ran, _ = self.run_case("parts", times=times)
+        self.assertEqual(code, 0, output)
+        self.assertIn("==> p test b: 4 tests in 3 parts, stepped 1, played 1, rest 2", output)
+        self.assertIn("::played:: --skip ::played::x", " ".join(ran))
+        self.assertIn("--skip ::played::x --skip ::played::", " ".join(ran))
+
     def test_a_test_in_two_parts_fails_before_any_test_runs(self):
         code, output, ran, _ = self.run_case("parts-both", times=self.PARTS)
         self.assertEqual(code, 1, output)

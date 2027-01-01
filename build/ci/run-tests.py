@@ -15,9 +15,10 @@ use one core for most of their time. This runs the same programs, several at a t
    doc tests (cargo test --doc, when cargo test would run them or --doc asks) as one more job.
 
 Programs named there as timed (they measure real time) run first, each alone, with all the cores.
-A program can be run in parts there: one job for each named part, with that part's filters (test
-names containing them), and one job for the rest (skipping them all); its parts must together
-list its tests each once, ignored as it lists them, and one part can be timed and the rest not.
+A program can be run in parts there: one job for each named part, in order, with that part's
+filters (test names containing them) less the earlier parts' tests, and one job for the rest
+(skipping them all). Its parts must together list its tests each once, ignored as it lists them;
+one part can be timed and the others not.
 The others then run together: the longest at the ordinary priority, the rest at a lower one. Each
 gets RUST_TEST_THREADS (half the cores, at least 2) unless it is set (cargo's environment
 otherwise), and counts for as many threads as it has tests to run, up to that; together they stay
@@ -714,7 +715,8 @@ def inventory(metadata, expected, built, runs):
 
 def split_parts(programs, parts):
     """A program named in the parts (test-times.json) runs as one job per part, each with its
-    filters, and one more, the rest, that skips them all; unless the harness arguments filter."""
+    filters less those of the parts before it, and one more, the rest, that skips them all; unless
+    the harness arguments filter."""
     known = {program.key for program in programs}
     for key, named in parts.items():
         filters = [text for texts in named.values() for text in texts]
@@ -729,10 +731,12 @@ def split_parts(programs, parts):
         if program.doc or not named or not unfiltered(program.harness):
             split.append(program)
             continue
-        skips = [part for text in (text for texts in named.values() for text in texts) for part in ("--skip", text)]
-        for part, select in [*named.items(), ("rest", skips)]:
+        # In order: each part skips the filters of the parts before it, and the rest skips them all.
+        skips = []
+        for part, texts in [*named.items(), ("rest", [])]:
             split.append(Program(program.key, program.argv, program.cwd, program.env, harness=program.harness,
-                                 part=part, select=select))
+                                 part=part, select=[*texts, *skips]))
+            skips += [word for text in texts for word in ("--skip", text)]
     return split
 
 
