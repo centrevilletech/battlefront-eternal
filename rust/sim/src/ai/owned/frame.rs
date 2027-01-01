@@ -118,6 +118,20 @@ impl<C:Changes+?Sized,M:Mounted,H:Hooks<C,M>> World for Frame<'_, '_,C,M,H> {
         }
     }
     fn uses_swbf2(&self) -> bool { self.rows.state.navigation.nav.swbf2.is_some() }
+    fn fooled_by_disguise(&self, observer: Obj, target: Obj) -> bool {
+        use super::entities::Entity;
+        let w = &self.rows.w;
+        if w.units.disguises.is_empty() { return false; }
+        let Some(Entity::Unit(r)) = self.rows.state.entities.get(target) else { return false };
+        let Some(unit) = w.sim.store.unit.get(r) else { return false };
+        let Some(kit) = crate::units::infantry::disguise::active(&w.units, r, unit) else { return false };
+        if self.unit_scalars(observer).team != 3. - unit.team { return false; }
+        let life = match self.rows.state.entities.get(observer) {
+            Some(Entity::Unit(r)) => w.sim.store.unit.get(r).map(|u| crate::combat::powers::LifeKey::of(r, u)),
+            _ => None,
+        };
+        kit.fools(life)
+    }
     fn cloaked(&self, unit: Obj) -> bool {
         let Some(super::entities::Entity::Unit(body)) = self.rows.state.entities.get(unit) else { return false };
         let Some(soldier) = self.rows.w.sim.store.unit.get(body) else { return false };

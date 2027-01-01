@@ -243,7 +243,7 @@ pub(super) fn players(battle: &BattleController, view: &View, playing: bool, eye
         let id = row[r::ID] as u32;
         let Some(slot) = hud.player_slot(id, row[r::GENERATION] as u32) else { continue };
         let Some(who) = participant(receiver, row, slot) else { continue };
-        let friendly = who.team == viewer;
+        let friendly = receiver.apparent(row).0 == viewer;
         if !friendly && (hud.team_relation(viewer, who.team as usize) >= 0. || !hud.reticle_visible) {
             continue;
         }
@@ -336,6 +336,11 @@ mod tests {
         let mut bytes = [1, 0, 0, 0, 1, 2, 1, 7, 0, 0, 0, 3, 0, 4, 0, 42, 0, 1, 3, b'A', b'c', b'e'];
         receiver.roster.receive(4, 70000, &bytes).unwrap();
         assert_eq!(participant(&receiver, &row, 0).unwrap().name(), "Ace");
+        receiver.control_family = bfe_family::GameFamily::Swbf2;
+        row[r::HEALTH] = 80.;
+        receiver.set_test_disguise(7, 3, 1);
+        assert_eq!(participant(&receiver, &row, 0).unwrap().team, 2);
+        assert_eq!(receiver.apparent(&row).0, receiver.own.team);
         assert!(participant(&receiver, &row, 1).is_none());
         receiver.roster.local = Some(0);
         assert!(participant(&receiver, &row, 0).is_none(), "own roster place");

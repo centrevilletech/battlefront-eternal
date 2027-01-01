@@ -13,12 +13,14 @@ impl Units {
     /// not offer schema 6, matching captureSnapshot's omission and retention.
     pub fn take(&mut self, tick: f64, store: &Store, strings: &Strings, defs: &WeaponDefs,
         maps: &Capture, stagger: &mut Stagger,
+        disguised: impl Fn(crate::store::Ref<crate::gen::Unit>, &crate::gen::Unit) -> bool,
         visible: impl Fn(crate::store::Ref<crate::gen::Unit>, &crate::gen::Unit) -> bool) -> Result<()> {
         for member in &store.units.list {
             let Member::Unit(reference) = *member else { continue };
             let Some(unit) = store.unit.get(reference).filter(|u| !u.removed) else { continue };
             let id = 100000. + reference.slot as f64;
-            if !stagger.due(tick, 6., id) { continue; }
+            let uniform = disguised(reference, unit);
+            if !stagger.unit_due(tick, id, uniform) { continue; }
             // captureUnitState omits removed registry lives but keeps dead bodies.
             // The roster field uses the Character's stable slot, not this loop index.
             // Visibility is the native owning phase's predicate at this completed tick.
@@ -29,7 +31,8 @@ impl Units {
             let mut words = [0.; presentation::UNIT_HEADER + 12 * presentation::WEAPON_WORDS];
             words[0] = reference.slot as f64;
             words[1] = (u8::from(unit.hero) | (u8::from(unit.targetable.unwrap_or(false)) << 1)
-                | (u8::from(visible(reference, unit)) << 2) | (u8::from(combat.blow_apart) << 3)) as f64;
+                | (u8::from(visible(reference, unit)) << 2) | (u8::from(combat.blow_apart) << 3)
+                | if uniform { presentation::UNIT_DISGUISED } else { 0 }) as f64;
             words[2] = jsrt::num_or(unit.dead_time, 0.);
             words[3] = jsrt::num_or(match &unit.soldier { UnitBody::Soldier(s) => s.state_time, UnitBody::Droideka(d) => d.state_time }, 0.);
             words[4] = unit.character.and_then(|r| store.character.get(r)).and_then(|c| c.roster_slot).unwrap_or(65535.);

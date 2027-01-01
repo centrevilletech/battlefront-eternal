@@ -205,7 +205,7 @@ impl Stagger {
             let bytes = self.native_payloads.pop().ok_or("world presentation capacity exceeded")?;
             self.entries.push(Entry { schema, id, token: 0., field: None, pending: Some(WireField {
                 id, schema, generation, payload: bytes }), native_state: None, state_team: None, round: self.round,
-                due: if schema == 9. || schema == 10. { tick } else { tick + (to_uint32(id * 2654435761.) as f64) % cadence } });
+                due: if schema == 9. || schema == 10. || (schema == 6. && uniform(payload)) { tick } else { tick + (to_uint32(id * 2654435761.) as f64) % cadence } });
             self.entries.len() - 1
         };
         let entry = &mut self.entries[at]; entry.round = self.round;
@@ -250,6 +250,14 @@ impl Stagger {
             entry.due = tick + cadence;
         }
         Ok(())
+    }
+    /// Ordinary equipment updates can wait. A change of uniform must
+    /// accompany the body, even when a newly offered field is still pending.
+    pub(super) fn unit_due(&mut self, tick: f64, id: f64, disguised: bool) -> bool {
+        let Some(entry) = self.entries.iter_mut().find(|e| e.schema == 6. && e.id == id) else { return true };
+        let previous = entry.field.as_ref().is_some_and(|field| uniform(&field.payload));
+        if previous != disguised { entry.due = tick; }
+        tick >= entry.due
     }
     pub fn offer_unit(&mut self, tick: f64, id: f64, generation: f64, payload: &[u8]) -> super::codec::Result<()> {
         self.offer_native(tick, 6., id, generation, payload, None)
@@ -413,6 +421,28 @@ if owner.staggers.get(p as usize).is_none() {return 0;}
 
 }
 
+
+fn uniform(bytes: &[u8]) -> bool {
+    bytes.get(4).is_some_and(|flags| flags & super::presentation::UNIT_DISGUISED != 0)
+}
+
+#[test]
+fn disguise_changes_leave_on_the_tick_of_activation_and_reveal() {
+    let mut stagger = Stagger::with_capacity(1);
+    let id = 100001.;
+    for (tick, disguised, due) in [(1., true, true), (2., true, false), (3., false, true), (4., true, true), (5., false, true)] {
+        stagger.begin();
+        assert_eq!(stagger.unit_due(tick, id, disguised), due);
+        if due {
+            let mut bytes = [0; 21];
+            bytes[4] = if disguised { super::presentation::UNIT_DISGUISED } else { 0 };
+            stagger.offer_unit(tick, id, 1., &bytes).unwrap();
+        }
+        stagger.keep(6., id);
+        stagger.finish(&[6.]);
+        assert_eq!(uniform(&stagger.world()[0].payload), disguised);
+    }
+}
 
 #[cfg(test)]
 mod capacity_tests {

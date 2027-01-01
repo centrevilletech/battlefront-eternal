@@ -2,6 +2,7 @@
 mod blade;
 pub mod bot_input;
 pub(crate) mod cloak;
+pub(crate) mod disguise;
 pub mod fake_console;
 pub mod screen;
 mod solid;
@@ -1231,6 +1232,9 @@ pub(crate) fn admit(
         eprintln!("hero powers refused for this battle: {e}");
     }
     super::target_lock::reserve_in(world, capacity + 1);
+    if defs.weapons.iter().any(|w| w.record.get("base").and_then(Value::as_str).is_some_and(|base| base.eq_ignore_ascii_case("disguise"))) {
+        world.units.disguises.reserve(capacity + 1);
+    }
     let power_kits = class_names.iter().map(|n| crate::combat::powers::powers_in(world).and_then(|p| p.kit_of(n))).collect::<Vec<_>>();
     world.units.infantry = Some(Box::new(Infantry {
         power_kits,
