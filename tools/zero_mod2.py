@@ -2040,13 +2040,17 @@ def prepare_mod(args):
                                       optional=map_id in manifests),
                               after=(f"map:{map_id}",) if map_id in all_map_manifests else ()))
 
-        # Side steps.
+        # A side can be scoped even when its archive lives under the game folder.
+        # Keep the add-on's vehicle names local to the sides it owns.
+        side_sources = {target: owner for scopes in (scoped_by_addon, game_scopes)
+                       for owner, mapping in scopes.items() for target in mapping.values()}
         for side, names in sorted(prepare_sides.items()):
             flags = [v for raw_name in names if (name := clean_unit_name(raw_name)) for v in ("--unit", name)]
             if names and side in whole_sides:
                 flags.append("--whole-side")
             def extract_side(work, s=side, f=tuple(flags)):
-                result = tool(work, "extract.py", "--only", "side", "--side", s, *f)
+                result = tool(work, "extract.py", "--only", "side", "--side", s, *f,
+                              env_extra={"BFE_MOD_SIDE_OWNER": side_sources.get(s, "")})
                 if result:
                     index = json.loads((work / "sides" / s / "units.json").read_bytes())
                     if not isinstance(index.get("units"), dict):
