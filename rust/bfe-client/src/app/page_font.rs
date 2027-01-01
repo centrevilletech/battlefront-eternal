@@ -54,6 +54,7 @@ pub fn atlas(bytes: &[u8]) -> Result<(Vec<u8>, Font), String> {
         Font {
             height: 64.,
             glyphs,
+            own: None,
         },
     ))
 }
