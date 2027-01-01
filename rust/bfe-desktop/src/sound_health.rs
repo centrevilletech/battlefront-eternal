@@ -628,7 +628,7 @@ pub(crate) mod tests {
         #[cfg(unix)]
         let old = fs::metadata(&live).unwrap().permissions();
         #[cfg(unix)]
-        fs::set_permissions(&live, std::os::unix::fs::PermissionsExt::from_mode(0)).unwrap();
+        fs::set_permissions(&live, std::os::unix::fs::PermissionsExt::from_mode(0o0)).unwrap();
         if fs::read(&live).is_err() { // The superuser reads it all the same.
             accept(&swap.records, &swap.live, &note);
         }
