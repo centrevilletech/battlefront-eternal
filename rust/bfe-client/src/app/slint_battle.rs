@@ -341,7 +341,7 @@ pub(super) fn sync_battle(root: &GameUi, lists: &BattleLists, battle: &mut Battl
     if bm.get_spawn_page_opacity() != fade {
         bm.set_spawn_page_opacity(fade);
     }
-    let mode = battle.scene.spectator.as_ref().filter(|_| !pause_open && !scoreboard_visible).map_or("", |s| caption(s.label()));
+    let mode = battle.scene.spectator.as_ref().filter(|_| !pause_open && !scoreboard_visible).map_or("", |s| s.label());
     if bm.get_spectator_mode().as_str() != mode { bm.set_spectator_mode(mode.into()); }
     let free_camera = battle.free_camera_active();
     if bm.get_free_camera_active() != free_camera { bm.set_free_camera_active(free_camera); }
