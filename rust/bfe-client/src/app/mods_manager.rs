@@ -3196,7 +3196,10 @@ fn plain_reason(reason: &str) -> String {
     let say = |text: &str, name: &str| super::text_language::caption(text).replace("{name}", name);
     if let Some((script, rest)) = reason.split_once(": listed by ") {
         if let Some((mod_folder, _)) = rest.split_once(" but not in its mission.lvl") {
-            return say("{name} is listed by {mod} but is missing from the mod's battle files.", script).replace("{mod}", mod_folder);
+            return bfe_render::hud_model2::message::message(
+                "{name} is listed by {mod} but is missing from the mod's battle files.",
+                &[("name", &script), ("mod", &mod_folder)],
+            );
         }
     }
     const COMMON: [(&str, &str); 5] = [
@@ -4738,4 +4741,10 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+#[test]
+fn a_script_name_can_contain_the_mod_placeholder() {
+    let shown = plain_reason("East. {mod}: listed by West but not in its mission.lvl");
+    assert!(shown.starts_with("East. {mod} is listed by West"), "{shown}");
 }
