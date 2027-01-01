@@ -25,13 +25,22 @@ impl Language {
 
     /// Parse only a selected dictionary. Returned references survive language changes.
     pub fn lookup(self, key: &str) -> Option<&'static str> {
-        type Dictionary = HashMap<String, String>;
-        static TABLES: [OnceLock<Dictionary>; ALL.len()] = [const { OnceLock::new() }; ALL.len()];
         if self.code == "en" { return None; }
+        self.table().get(key).filter(|v| !v.trim().is_empty()).map(String::as_str)
+    }
+
+    /// The English texts this catalogue translates.
+    pub fn keys(self) -> impl Iterator<Item = &'static str> {
+        self.table().keys().map(String::as_str)
+    }
+
+    fn table(self) -> &'static Dictionary {
+        static TABLES: [OnceLock<Dictionary>; ALL.len()] = [const { OnceLock::new() }; ALL.len()];
         TABLES[self.index].get_or_init(|| serde_json::from_str(self.raw).unwrap_or_default())
-            .get(key).filter(|v| !v.trim().is_empty()).map(String::as_str)
     }
 }
+
+type Dictionary = HashMap<String, String>;
 
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 static PREFERENCE: OnceLock<PathBuf> = OnceLock::new();
