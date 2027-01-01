@@ -371,12 +371,9 @@ jobs:
           CARGO_BUILD_TARGET: aarch64-apple-darwin
         run: bash build/ci/install-rust.sh
 
-      - name: Restore compiled dependencies
-        id: deps
-        uses: ./.github/actions/restore-cargo-deps
-        with:
-          name: macos-arm64
-
+      # No compiled dependency cache: the job runs only by hand and for pull requests from forks, so
+      # one saved by a manual run on main was rarely read before it expired, and it took about 0.9 GB
+      # of the repository's 10 GB of caches.
       - name: Cache toolchain downloads (mac-arm64)
         uses: actions/cache@v6
         with:
@@ -394,12 +391,6 @@ jobs:
           BFE_FFMPEG_DIR: ${{ github.workspace }}/toolchain/mac-arm64/bin
           BFE_TOOLCHAIN_FFMPEG: "1"
         run: bash build/ci/macos.sh
-
-      - name: Save compiled dependencies
-        if: github.ref == 'refs/heads/main' && steps.deps.outputs.hit != 'true'
-        uses: ./.github/actions/save-cargo-deps
-        with:
-          key: ${{ steps.deps.outputs.key }}
 
   # A job of its own, beside the tests: after them it ran into the tests' time limit.
   macos-package:
