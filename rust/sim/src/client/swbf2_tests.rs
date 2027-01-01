@@ -84,10 +84,14 @@ fn command(tick: usize) -> (MoveInput, Actions) {
 
 struct Step0 { soldier: Soldier, state: State, bytes: Vec<u8> }
 
-fn own_bytes(soldier: &Soldier, state: &State) -> Vec<u8> {
-    let mut own = crate::wire::store_own::Capture::new(&crate::combat::defs::WeaponDefs::default());
+fn own_bytes_with(own: &mut crate::wire::store_own::Capture, soldier: &Soldier, state: &State) -> Vec<u8> {
     assert_eq!(own.foot_swbf2(&UnitBody::Soldier(soldier.clone()), state, [false; 2], None).unwrap(), body::SCHEMA);
     own.body.value.clone()
+}
+
+fn own_bytes(soldier: &Soldier, state: &State) -> Vec<u8> {
+    let mut own = crate::wire::store_own::Capture::new(&crate::combat::defs::WeaponDefs::default());
+    own_bytes_with(&mut own, soldier, state)
 }
 
 fn authority() -> Vec<Step0> {

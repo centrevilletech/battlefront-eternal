@@ -94,6 +94,18 @@ enum Ev {
     Run(usize),
 }
 
+impl Ev {
+    fn key(self) -> (u8, u8, usize) {
+        match self {
+            Ev::Down => (0, 0, 0),
+            Ev::Up => (1, 0, 0),
+            Ev::Tap(b) => (2, b as u8, 0),
+            Ev::Keep(b, n) => (3, b as u8, n),
+            Ev::Run(n) => (4, 0, n),
+        }
+    }
+}
+
 /// One cell: the block setting, the edges by tick, the energy he starts with, the bursts of his commands the
 /// server takes late (each `[from, to)` applied together at `to`), the correction's delay, how the shared display
 /// reaches him and whether his correction's datagram carries his own combo record.
@@ -225,17 +237,28 @@ fn applied_at(cell: &Cell, t: usize) -> usize {
 /// The server's input on each tick: his command of that tick, or at a burst's end all of its commands at once
 /// (presses merged, the levels the latest); inside a burst no command comes and the levels are kept.
 fn server_inputs(cell: &Cell, client: &[Controls]) -> Vec<Controls> {
-    let mut last = Controls { hold_to_block: cell.hold, ..Controls::default() };
-    (0..cell.run)
-        .map(|x| {
-            let mut c = Controls { hold_to_block: cell.hold, block: last.block, melee_held: last.melee_held, sprint: last.sprint, ..Controls::default() };
-            for (t, cc) in client.iter().enumerate().take(x + 1) {
-                if applied_at(cell, t) == x {
+    let mut merged: Vec<Option<Controls>> = vec![None; cell.run];
+    for (t, cc) in client.iter().enumerate() {
+        let x = applied_at(cell, t);
+        if let Some(slot) = merged.get_mut(x) {
+            match slot {
+                Some(c) => {
                     c.block_pressed |= cc.block_pressed;
                     c.melee_pressed |= cc.melee_pressed;
                     (c.block, c.melee_held, c.sprint) = (cc.block, cc.melee_held, cc.sprint);
                 }
+                None => *slot = Some(Controls { hold_to_block: cell.hold, ..*cc }),
             }
+        }
+    }
+    let mut last = Controls { hold_to_block: cell.hold, ..Controls::default() };
+    merged
+        .into_iter()
+        .map(|slot| {
+            let c = match slot {
+                Some(c) => c,
+                None => Controls { hold_to_block: cell.hold, block: last.block, melee_held: last.melee_held, sprint: last.sprint, ..Controls::default() },
+            };
             last = c;
             c
         })
@@ -256,6 +279,20 @@ struct Tick {
 /// when he `jumps`).
 fn authority(tuning: &Tuning, m: &ComboMachine, inputs: &[Controls], energy: f64, jumps: bool) -> Vec<Tick> {
     let (world, mut collision) = floor();
+    let mut own = crate::wire::store_own::Capture::new(&crate::combat::defs::WeaponDefs::default());
+    authority_in(world, &mut collision, &mut own, tuning, m, inputs, energy, jumps)
+}
+
+fn authority_in(
+    world: u32,
+    collision: &mut collision::State,
+    own: &mut crate::wire::store_own::Capture,
+    tuning: &Tuning,
+    m: &ComboMachine,
+    inputs: &[Controls],
+    energy: f64,
+    jumps: bool,
+) -> Vec<Tick> {
     let mut movement = MovementOwner::new();
     movement.select_family(GameFamily::Swbf2).unwrap();
     let mut soldier = Soldier { grounded: true, normal: [0.0, 1.0, 0.0], ..class() };
@@ -276,7 +313,7 @@ fn authority(tuning: &Tuning, m: &ComboMachine, inputs: &[Controls], energy: f64
         crate::units::soldier::load_body(movement.mover(mover_id), &soldier, -1);
         let actions = Actions { sprint: controls.sprint, roll: false, ai: false };
         let (res, _) = movement
-            .with_soldier_scene(&mut collision, mover_id, |mover, scene| {
+            .with_soldier_scene(collision, mover_id, |mover, scene| {
                 step_soldier_combo_and_move_carrying(m, &mut combo, &cmd, mover, &mut state, tuning, &base, actions, scene, DT, false)
             })
             .unwrap();
@@ -292,15 +329,23 @@ fn authority(tuning: &Tuning, m: &ComboMachine, inputs: &[Controls], energy: f64
             swing_turn: res.swing_turn,
             reaction: None,
         };
-        out.push(Tick { bytes: own_bytes(&soldier, &state), soldier: soldier.clone(), pose, combo, energy: state.energy, sprinting: state.sprint_time.is_some() });
+        out.push(Tick { bytes: own_bytes_with(own, &soldier, &state), soldier: soldier.clone(), pose, combo, energy: state.energy, sprinting: state.sprint_time.is_some() });
     }
     out
+}
+
+#[derive(Default)]
+struct FrameScratch {
+    words: Vec<f64>,
+    heap: Vec<f64>,
+    controls: Vec<Controls>,
 }
 
 /// One frame of his prediction: the correction of tick `authority` with the commands the server had not applied
 /// by then (each at its own tick: the replay takes an older one on its first tick), up to tick `to`.
 #[allow(clippy::too_many_arguments)]
 fn frame(
+    scratch: &mut FrameScratch,
     prediction: &mut ClientPrediction,
     collision: &mut collision::State,
     world: u32,
@@ -312,8 +357,12 @@ fn frame(
     melee: Swbf2MeleeAuthority,
     jumps: bool,
 ) {
-    let mut words = vec![0.; ClientFrame::WORDS + Soldier::WORDS];
-    tick.soldier.put(&mut words[ClientFrame::WORDS..], &mut Vec::new());
+    let words = &mut scratch.words;
+    let heap = &mut scratch.heap;
+    words.clear();
+    words.resize(ClientFrame::WORDS + Soldier::WORDS, 0.);
+    heap.clear();
+    tick.soldier.put(&mut words[ClientFrame::WORDS..], heap);
     let correction_at = words.len() as u32;
     for chunk in tick.bytes.chunks(4) {
         let mut padded = [0; 4];
@@ -326,13 +375,15 @@ fn frame(
     for _ in pending {
         let at = words.len();
         words.resize(at + ClientLook::WORDS, 0.);
-        ClientLook { x: 0.0, y: 0.0 }.put(&mut words[at..], &mut Vec::new());
+        heap.clear();
+        ClientLook { x: 0.0, y: 0.0 }.put(&mut words[at..], heap);
     }
     let commands_at = words.len() as u32;
     let running = |c: &Controls| if c.sprint { (1u32 << ClientHeld::Forward as u8) | (1u32 << ClientHeld::Sprint as u8) } else { 0 };
     for (n, (t, c)) in pending.iter().enumerate() {
         let at = words.len();
         words.resize(at + ClientCommand::WORDS, 0.);
+        heap.clear();
         ClientCommand {
             tick: *t as f64,
             sequence: *t as f64,
@@ -344,7 +395,7 @@ fn frame(
             look_count: 1,
             ..Default::default()
         }
-        .put(&mut words[at..], &mut Vec::new());
+        .put(&mut words[at..], heap);
     }
     let frame = ClientFrame {
         epoch: 1.,
@@ -368,10 +419,12 @@ fn frame(
         mouse_scale: 1.,
         ..Default::default()
     };
-    frame.put(&mut words, &mut Vec::new());
-    let controls: Vec<Controls> = pending.iter().map(|p| p.1).collect();
-    prediction.set_swbf2_frame_inputs(held, &controls, Some(melee));
-    prediction.predict_session(&words, collision).unwrap();
+    heap.clear();
+    frame.put(words, heap);
+    scratch.controls.clear();
+    scratch.controls.extend(pending.iter().map(|p| p.1));
+    prediction.set_swbf2_frame_inputs(held, &scratch.controls, Some(melee));
+    prediction.predict_session(words, collision).unwrap();
 }
 
 /// What a cell did wrong: the predicted ticks drawn otherwise than the server outside every late input's window,
@@ -427,6 +480,43 @@ fn breaches(cell: &Cell, m: &ComboMachine, inputs: &[Controls], history: &[Tick]
     out
 }
 
+struct AuthorityRun {
+    client: Vec<Controls>,
+    inputs: Vec<Controls>,
+    applied: Vec<usize>,
+    history: Vec<Tick>,
+    breaches: Vec<String>,
+}
+
+type AuthorityKey = (bool, Vec<(usize, (u8, u8, usize))>, [u8; 8], Vec<(usize, usize)>, bool, usize);
+
+fn authority_key(cell: &Cell) -> AuthorityKey {
+    (
+        cell.hold,
+        cell.script.iter().map(|&(t, ev)| (t, ev.key())).collect(),
+        cell.energy.to_le_bytes(),
+        cell.bursts.clone(),
+        cell.jumps,
+        cell.run,
+    )
+}
+
+fn build_authority(
+    cell: &Cell,
+    world: u32,
+    collision: &mut collision::State,
+    own: &mut crate::wire::store_own::Capture,
+    tuning: &Tuning,
+    m: &ComboMachine,
+) -> AuthorityRun {
+    let client = controls(cell);
+    let inputs = server_inputs(cell, &client);
+    let applied = (0..cell.run).map(|t| applied_at(cell, t)).collect();
+    let history = authority_in(world, collision, own, tuning, m, &inputs, cell.energy, cell.jumps);
+    let breaches = breaches(cell, m, &inputs, &history);
+    AuthorityRun { client, inputs, applied, history, breaches }
+}
+
 /// Plays one cell: the server's run, then his prediction frame by frame, the property checked on every tick.
 fn play(cell: &Cell, tuning: Tuning, m: &ComboMachine) -> Outcome {
     play_traced(cell, tuning, m, false)
@@ -434,40 +524,83 @@ fn play(cell: &Cell, tuning: Tuning, m: &ComboMachine) -> Outcome {
 
 /// [`play`], printing every frame when `trace` (a reading aid).
 fn play_traced(cell: &Cell, tuning: Tuning, m: &ComboMachine, trace: bool) -> Outcome {
-    let client = controls(cell);
-    let inputs = server_inputs(cell, &client);
-    let history = authority(&tuning, m, &inputs, cell.energy, cell.jumps);
-    let mut outcome = Outcome { breaches: breaches(cell, m, &inputs, &history), ..Outcome::default() };
     let (world, mut collision) = floor();
+    let mut own = crate::wire::store_own::Capture::new(&crate::combat::defs::WeaponDefs::default());
+    let auth = build_authority(cell, world, &mut collision, &mut own, &tuning, m);
+    let mut way = RecordWay::new(cell.run, PUBLISH);
+    let mut scratch = FrameScratch::default();
+    let mut pending = Vec::new();
+    play_with(cell, &auth, tuning, m, world, &mut collision, &mut way, &mut scratch, &mut pending, trace)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn play_with(
+    cell: &Cell,
+    auth: &AuthorityRun,
+    tuning: Tuning,
+    m: &ComboMachine,
+    world: u32,
+    collision: &mut collision::State,
+    way: &mut RecordWay,
+    scratch: &mut FrameScratch,
+    pending: &mut Vec<(usize, Controls)>,
+    trace: bool,
+) -> Outcome {
+    let (client, inputs, history) = (&auth.client, &auth.inputs, &auth.history);
+    let mut outcome = Outcome { breaches: auth.breaches.clone(), ..Outcome::default() };
     let mut pred = ClientPrediction::default();
     pred.configure_actor_for_family(&[0.0], GameFamily::Swbf2).unwrap();
     pred.configure_swbf2(tuning).unwrap();
     pred.configure_swbf2_melee(Some(m.clone()));
-    // The newest publication whose own datagram (and whose display) has reached him by tick `to`.
-    let newest = |to: usize, display: bool| (0..=to).step_by(PUBLISH)
-        .filter(|&p| { let (own, shown) = cell.channel.arrivals(p, cell.delay); (if display { shown } else { own }).is_some_and(|at| at <= to) })
-        .last();
+    // Precompute every arrival and newest own/display publication per tick in O(run).
+    let mut events: Vec<(usize, usize, bool)> = Vec::with_capacity((cell.run / PUBLISH + 1) * 2);
+    let mut newest_own = vec![None; cell.run];
+    let mut newest_display = vec![None; cell.run];
+    for p in (0..cell.run).step_by(PUBLISH) {
+        let (own, shown) = cell.channel.arrivals(p, cell.delay);
+        if let Some(at) = shown.filter(|&at| at < cell.run) {
+            events.push((at, p, false));
+            newest_display[at] = newest_display[at].max(Some(p));
+        }
+        if let Some(at) = own.filter(|&at| at < cell.run) {
+            events.push((at, p, true));
+            newest_own[at] = newest_own[at].max(Some(p));
+        }
+    }
+    events.sort_unstable();
+    for to in 1..cell.run {
+        newest_own[to] = newest_own[to].max(newest_own[to - 1]);
+        newest_display[to] = newest_display[to].max(newest_display[to - 1]);
+    }
     // The newest tick whose server state his reconciled corrections have told him: the correction's own tick with the
     // record, the display's (no later than the correction) without it. A late input's window lasts until it reaches
     // the input's server tick.
     let (mut authority_tick, mut known, mut corrected) = (None, 0, 0);
     // His own datagrams through the codec and his session: the record his prediction gets is the one it rebuilds.
-    let mut way = RecordWay::new(cell.run, PUBLISH);
-    let sent = |t: usize| (history[t].bytes.clone(), history[t].combo);
+    way.reset(cell.run);
+    let sent = |t: usize| (history[t].bytes.as_slice(), history[t].combo);
+    let mut ev_cursor = 0;
+    let mut tick_events: Vec<(usize, bool)> = Vec::new();
     for to in 0..cell.run {
-        way.deliver(to, cell.delay, &|p| cell.channel.arrivals(p, cell.delay), &sent);
-        let Some(a) = newest(to, false) else { continue };
-        let s = newest(to, true);
+        tick_events.clear();
+        while ev_cursor < events.len() && events[ev_cursor].0 == to {
+            tick_events.push((events[ev_cursor].1, events[ev_cursor].2));
+            ev_cursor += 1;
+        }
+        way.deliver_events(to, cell.delay, &tick_events, &sent);
+        let Some(a) = newest_own[to] else { continue };
+        let s = newest_display[to];
         if authority_tick != Some(a) {
             authority_tick = Some(a);
             known = known.max(if cell.record { a } else { s.map_or(0, |s| s.min(a)) });
             corrected = corrected.max(a);
         }
-        let pending: Vec<(usize, Controls)> = (0..=to).filter(|&t| applied_at(cell, t) > a).map(|t| (t, client[t])).collect();
+        pending.clear();
+        pending.extend((0..=to).filter(|&t| auth.applied[t] > a).map(|t| (t, client[t])));
         let held = Controls { block: inputs[a].block, melee_held: inputs[a].melee_held, sprint: inputs[a].sprint, hold_to_block: cell.hold, ..Controls::default() };
         let own = cell.record.then(|| way.record(a)).flatten().map(|record| (a as f64, record));
         let melee = Swbf2MeleeAuthority { summary_tick: s.map_or(0.0, |s| s as f64), melee: s.map(|s| history[s].pose), own, choked: false, saber_locked: false };
-        frame(&mut pred, &mut collision, world, &history[a], a, to, held, &pending, melee, cell.jumps);
+        frame(scratch, &mut pred, collision, world, &history[a], a, to, held, pending, melee, cell.jumps);
         let drawn = pred.swbf2_melee().unwrap().state;
         let server = history[to].pose.state;
         let late = |known: usize| cell.bursts.iter().any(|&(from, end)| to >= from && known < end);
@@ -764,10 +897,10 @@ fn the_guard_keeps_its_table_on_the_server_and_in_a_prediction_with_his_own_comb
 #[test]
 fn his_own_combo_record_settles_late_inputs_the_shared_display_cannot() {
     let channels = [Channel { lag: PUBLISH, ..Channel::CLEAN }];
-    let without = run(&cells(&[4], &channels, &[30], &[5], &[false]), &machine());
+    let failing = run(&cells(&[4], &channels, &[30], &[5], &[false, true]), &machine());
+    let (with, without): (Vec<&String>, Vec<&String>) = failing.iter().partition(|f| f.contains("record on"));
     assert!(without.iter().any(|f| f.contains("drawn otherwise on") && !f.contains("drawn otherwise on 0 ")), "a late input misdrawn without the record");
-    let with = run(&cells(&[4], &channels, &[30], &[5], &[true]), &machine());
-    assert!(with.is_empty(), "{} cells fail with the record:\n{}", with.len(), with.join("\n"));
+    assert!(with.is_empty(), "{} cells fail with the record:\n{}", with.len(), with.into_iter().cloned().collect::<Vec<_>>().join("\n"));
 }
 
 /// The whole table (a measurement, minutes in release): both delays, every channel, the three phases of the 20 Hz
@@ -1109,10 +1242,64 @@ fn hero_cells(channels: &[Channel], delays: &[usize], record: bool) -> Vec<Cell>
 }
 
 /// Plays `cells` on `threads` threads: each cell's outcome, in the cells' order.
+/// Cells with the same server script, setting, energy and late bursts share one authority run.
 fn play_all(cells: &[Cell], tuning: Tuning, m: &ComboMachine, threads: usize) -> Vec<Outcome> {
-    let chunk = cells.len().div_ceil(threads.max(1)).max(1);
+    if cells.is_empty() {
+        return Vec::new();
+    }
+    let mut index_by_key: std::collections::BTreeMap<AuthorityKey, usize> = std::collections::BTreeMap::new();
+    let mut unique_cells: Vec<&Cell> = Vec::new();
+    let mut cell_auth: Vec<usize> = Vec::with_capacity(cells.len());
+    for cell in cells {
+        let key = authority_key(cell);
+        let idx = match index_by_key.get(&key) {
+            Some(&i) => i,
+            None => {
+                let i = unique_cells.len();
+                index_by_key.insert(key, i);
+                unique_cells.push(cell);
+                i
+            }
+        };
+        cell_auth.push(idx);
+    }
+    let nthreads = threads.max(1);
+    let auth_chunk = unique_cells.len().div_ceil(nthreads).max(1);
+    let auths: Vec<AuthorityRun> = std::thread::scope(|scope| {
+        let parts: Vec<_> = unique_cells
+            .chunks(auth_chunk)
+            .map(|part| {
+                scope.spawn(move || {
+                    let (world, mut collision) = floor();
+                    let mut own = crate::wire::store_own::Capture::new(&crate::combat::defs::WeaponDefs::default());
+                    part.iter()
+                        .map(|cell| build_authority(cell, world, &mut collision, &mut own, &tuning, m))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        parts.into_iter().flat_map(|part| part.join().unwrap()).collect()
+    });
+    let max_run = cells.iter().map(|c| c.run).max().unwrap_or(RUN);
+    let chunk = cells.len().div_ceil(nthreads).max(1);
     std::thread::scope(|scope| {
-        let parts: Vec<_> = cells.chunks(chunk).map(|part| scope.spawn(move || part.iter().map(|c| play(c, tuning, m)).collect::<Vec<_>>())).collect();
+        let auths = &auths;
+        let parts: Vec<_> = cells
+            .chunks(chunk)
+            .zip(cell_auth.chunks(chunk))
+            .map(|(part, auth_ids)| {
+                scope.spawn(move || {
+                    let (world, mut collision) = floor();
+                    let mut way = RecordWay::new(max_run, PUBLISH);
+                    let mut scratch = FrameScratch::default();
+                    let mut pending = Vec::new();
+                    part.iter()
+                        .zip(auth_ids)
+                        .map(|(c, &aid)| play_with(c, &auths[aid], tuning, m, world, &mut collision, &mut way, &mut scratch, &mut pending, false))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
         parts.into_iter().flat_map(|part| part.join().unwrap()).collect()
     })
 }
