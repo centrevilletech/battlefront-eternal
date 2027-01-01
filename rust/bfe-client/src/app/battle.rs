@@ -4096,7 +4096,7 @@ impl BattleController {
 
     fn controller_assist(&self) -> Option<(crate::input::controller::assist::Assist, u32)> {
         let pad = &self.input.controller;
-        if !pad.tuning.assist || !matches!(pad.seat, Some((_, ControlContext::Infantry | ControlContext::Jedi))) { return None; }
+        if !self.input.controller_assist_allowed() || !matches!(pad.seat, Some((_, ControlContext::Infantry | ControlContext::Jedi))) { return None; }
         let (receiver, replay, local) = match &self.authority {
             BattleAuthority::InstantAction { receiver, replay, .. } => (&**receiver, &**replay, true),
             BattleAuthority::Online { client, .. } if client.pad_aim_assist => (&*client.receiver, &*client.replay, false),
