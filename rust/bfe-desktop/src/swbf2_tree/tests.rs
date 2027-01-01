@@ -709,7 +709,8 @@ receipt = json.loads((root / ".prepare-swbf2.json").read_bytes())
 actual = products.inventory(root)
 prior = {key: products.listed(rows) for key, rows in receipt["outputs"].items()}
 print(json.dumps(sorted(key for key in set(prior) | set(actual)
-                        if not products.matches(prior.get(key), actual.get(key, [])))))
+                        if not products.matches(products.without_copies(prior.get(key)),
+                                                products.without_copies(actual.get(key, []))))))
 "#;
     let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools");
     let output = std::process::Command::new(python)
@@ -767,6 +768,182 @@ fn the_client_and_the_tools_leave_the_same_files_out_of_a_record() {
     if python.is_none() {
         eprintln!("no Python 3.11 here: only the client's side of this test ran");
     }
+}
+
+/// The KTX2 copies the tools' textures step makes after the core (tools/zero_textures2.py) never
+/// send a library back to preparation while no row lists them yet: the step was stopped. Only a
+/// copy beside a listed PNG passes, and a listed copy that is gone is recorded anew by the tools
+/// without a core step.
+#[test]
+fn unlisted_texture_copies_keep_a_library_complete_on_either_side() {
+    let python = python();
+    assert!(
+        python.is_some() || !(cfg!(target_os = "linux") && std::env::var_os("CI").is_some()),
+        "no Python 3.11 to run the preparation tools' side of this test"
+    );
+    let s = Scratch::new("copies");
+    let game = install(&s.join("game"));
+    const PNG: &str = "sides/qa/textures/silk.png";
+    const COPY: &str = "sides/qa/textures/silk.ktx2";
+    const LIST: &str = "sides/qa/textures/ktx2.json";
+    let ktx2 = include_bytes!("../../../../tests/fixtures/renderer-textures/opaque.ktx2");
+    const ODD: &str = "sides/qa/textures/odd.png";
+    let picture = |width: u8, height: u8| {
+        let mut head = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\0\0\0\0\0".to_vec();
+        (head[19], head[23]) = (width, height);
+        head
+    };
+    let list = json!({"version": 1, "encoder": "ktx", "skipped": {"odd.png": "6x6: both sides must be multiples of 4"}, "files": {"silk.png": {
+        "ktx2": "silk.ktx2", "width": 16, "height": 8, "bytes": ktx2.len(),
+        "sha1": "9040a7d6cdf7a0d6cab1823831c6ceb7d01af97f"}}});
+    let list_with = |at: &str, value: Value| {
+        let mut list = list.clone();
+        *list.pointer_mut(at).unwrap() = value;
+        list
+    };
+    let put_list = |dir: &Path, copy: &[u8], list: &Value| {
+        put(dir, COPY, copy);
+        put(dir, LIST, list.to_string().as_bytes());
+    };
+    let copies = |dir: &Path| put_list(dir, ktx2, &list);
+    // (what, the record lists the copies, the change on disk, the client opens it, the tools keep the army)
+    type Case<'a> = (&'a str, bool, &'a dyn Fn(&Path), bool, bool);
+    let cases: [Case; 9] = [
+        ("the core alone", false, &|_| {}, true, true),
+        ("the copies are there, unlisted", false, &copies, true, true),
+        ("a stop between two copies", false, &|dir| put(dir, COPY, b"copy"), true, true),
+        ("the record lists the copies", true, &copies, true, true),
+        ("the listed copies are gone", true, &|_| {}, false, true),
+        ("a copy no list names", false, &|dir| put(dir, COPY, b"mine"), true, true),
+        ("a copy of no texture", false, &|dir| put(dir, "sides/qa/textures/own.ktx2", b"mine"), false, false),
+        ("another file beside the textures", false, &|dir| put(dir, "sides/qa/textures/silk.txt", b"mine"), false, false),
+        ("a list in a folder without textures", false, &|dir| put(dir, "common/textures/ktx2.json", b"{}"), false, false),
+    ];
+    for (number, (what, listed, change, plays, kept)) in cases.iter().enumerate() {
+        let dir = swbf2_dir(&s.join(&format!("tree-{number}")));
+        tree(&dir, &game, |fields| {
+            let rows = fields["outputs"]["side:qa"].as_array_mut().unwrap();
+            rows.extend([json!([PNG, 3]), json!([ODD, 24])]);
+            if *listed {
+                rows.extend([json!([COPY, ktx2.len()]), json!([LIST, list.to_string().len()])]);
+            }
+        });
+        put(&dir, PNG, b"png");
+        put(&dir, ODD, &picture(6, 6));
+        change(&dir);
+        assert_eq!(found(&dir, &game) == Swbf2Record::Complete, *plays, "{what}: the client's check");
+        if let Some(python) = &python {
+            let again = steps_the_tools_would_redo(python, &dir);
+            assert_eq!(again.is_empty(), *kept, "{what}: the tools would run {again:?} again");
+        }
+    }
+    // An unlisted list counts only when it is right about its folder, as the tools' prepare_server reads it.
+    let dir = swbf2_dir(&s.join("lists"));
+    tree(&dir, &game, |fields| {
+        fields["outputs"]["side:qa"].as_array_mut().unwrap().extend([json!([PNG, 3]), json!([ODD, 24])]);
+    });
+    put(&dir, PNG, b"png");
+    put(&dir, ODD, &picture(6, 6));
+    copies(&dir);
+    let sound = |what: &str, whole: bool| {
+        assert_eq!(found(&dir, &game) == Swbf2Record::Complete, whole, "{what}: the client's check");
+        if let Some(python) = &python {
+            assert_eq!(tools_trust_the_list(python, &dir), whole, "{what}: the tools' check");
+        }
+    };
+    sound("as the encoder wrote it", true);
+    for (at, value) in [
+        ("/version", json!(2)),
+        ("/version", json!(true)),
+        ("/files", json!([])),
+        ("/files", json!(null)),
+        ("/files/silk.png", json!("silk.ktx2")),
+        ("/files/silk.png/ktx2", json!("../units.ktx2")),
+        ("/files/silk.png/bytes", json!(null)),
+        ("/files/silk.png/bytes", json!(ktx2.len() + 1)),
+        ("/files/silk.png/width", json!(8)),
+        ("/files/silk.png/sha1", json!(null)),
+        ("/files/silk.png/sha1", json!("0000000000000000000000000000000000000000")),
+        ("/skipped", json!(null)),
+        ("/skipped", json!({"silk.png": "twice"})),
+        ("/skipped/odd.png", json!(6)),
+        ("/skipped/odd.png", json!("6x6")),
+        ("/skipped/odd.png", json!("6x8: both sides must be multiples of 4")),
+        ("/skipped/odd.png", json!("not a PNG")),
+        ("/skipped/odd.png", json!("no time")),
+        ("/skipped", json!({"missing.png": "6x6: both sides must be multiples of 4"})),
+        ("/skipped", json!({"missing.png": "encode failed: no memory"})),
+        ("/skipped", json!({"../textures/odd.png": "6x6: both sides must be multiples of 4"})),
+        ("/skipped", json!({"..\\textures\\odd.png": "6x6: both sides must be multiples of 4"})),
+        ("/skipped", json!({"odd": "6x6: both sides must be multiples of 4"})),
+    ] {
+        put_list(&dir, ktx2, &list_with(at, value.clone()));
+        sound(&format!("{at} = {value}"), false);
+    }
+    // A list of nothing but a texture that is not there.
+    put_list(&dir, ktx2, &json!({"version": 1, "files": {}, "skipped": {"missing.png": "6x6"}}));
+    sound("only a missing texture", false);
+    // The reasons that are true of the PNG there now.
+    let because = |why: &str| list_with("/skipped/odd.png", json!(why));
+    for (picture, why, whole) in [
+        (picture(8, 6), "8x6: both sides must be multiples of 4", true),
+        (picture(8, 8), "8x8: both sides must be multiples of 4", false),
+        (picture(8, 8), "6x6: both sides must be multiples of 4", false),
+        (picture(8, 8), "encode failed: no memory", true),
+        (vec![b'x'; 24], "not a PNG", true),
+        (vec![b'x'; 24], "6x6: both sides must be multiples of 4", false),
+    ] {
+        put(&dir, ODD, &picture);
+        put_list(&dir, ktx2, &because(why));
+        sound(why, whole);
+    }
+    put(&dir, ODD, &picture(6, 6));
+    let absent = json!({"version": 1, "skipped": {}, "files": {"wool.png": list["files"]["silk.png"]}});
+    put_list(&dir, ktx2, &absent);
+    sound("a texture that is not there", false);
+    for text in ["{}", "[]", "["] {
+        put(&dir, LIST, text.as_bytes());
+        sound(text, false);
+    }
+    // Copies of the size the list gives that are no whole KTX2.
+    let mut foreign = ktx2.to_vec();
+    foreign[0] = b'P';
+    let mut beyond = ktx2.to_vec();
+    beyond[88..92].copy_from_slice(&1000_u32.to_le_bytes());
+    let mut endless = ktx2.to_vec();
+    endless[92] = 1;
+    let mut empty = ktx2.to_vec();
+    empty[40] = 0;
+    for (what, copy) in [("no KTX2", &foreign[..]), ("a level past the end", &beyond), ("a length past 4 GB", &endless), ("no level", &empty), ("one byte", b"x")] {
+        put_list(&dir, copy, &list_with("/files/silk.png/bytes", json!(copy.len())));
+        sound(what, false);
+    }
+    copies(&dir);
+    sound("put right", true);
+    put(&dir, PNG, b"PNG");
+    sound("a texture that changed", false);
+    // The textures of an optional pack or of the first-person folder are not the step's.
+    let listed = BTreeSet::from(["haze/zz1/textures/fog.png", "firstperson/textures/arm.png"]);
+    for path in ["haze/zz1/textures/fog.ktx2", "firstperson/textures/arm.ktx2"] {
+        assert!(!texture_copies::texture_copy(&Ops::REAL, &dir, path, &listed).ok().unwrap());
+    }
+}
+
+/// Whether the tools take the encoder's lists of the tree `dir` that its record lacks for right
+/// (`unproven_lists` in tools/zero_outputs2.py).
+fn tools_trust_the_list(python: &Path, dir: &Path) -> bool {
+    const SCRIPT: &str = r#"
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import zero_outputs2 as products
+root = Path(sys.argv[2])
+print(any(products.unproven_lists(root, rows, {}) for rows in products.inventory(root).values()))
+"#;
+    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools");
+    let output = std::process::Command::new(python).args(["-B", "-c", SCRIPT]).arg(&tools).arg(dir).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8_lossy(&output.stdout).trim() == "False"
 }
 
 /// The tools' view of the optional packs of the tree `dir`: their list of pack folders and step

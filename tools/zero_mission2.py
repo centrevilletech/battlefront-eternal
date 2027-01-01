@@ -1,5 +1,6 @@
 """Asset requests recorded while running Battlefront II mission setup."""
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -10,7 +11,9 @@ import subprocess
 import tempfile
 import threading
 
+import zero_memory
 import zero_outputs2 as products
+import zero_textures2 as textures
 
 from zero_family import SWBF2, profile, read_mission_manifest, read_script_globals
 from zero_paths import GAME, resolve
@@ -58,6 +61,9 @@ DEBUFF_EFFECTS_VERSION = 25
 # A mod's soldiers keep one weapon in each slot, borrow the saber moves another army carries and take their
 # first-person arms from their own side file. The game's own armies come out the same, so none is prepared again.
 MOD_SOLDIERS_VERSION = 26
+# Any map can declare lightning or place an object with no loaded class.
+# side_current checks tracked vehicles separately.
+WEATHER_AND_PLACEMENTS_VERSION = 27
 # Every generation since the first prepared files that still play (OLDEST_RULED), each with the rule
 # still_done applies for it. A generation step (content-version.json "swbf2") with no rule here stops the
 # preparation instead of keeping every step of an older tree and calling it the new generation.
@@ -76,6 +82,7 @@ GENERATION_RULES = {
     HUD_POSE_VERSION: "shared HUD and map overrides with unposed weapon art (checked by catalog)",
     DEBUFF_EFFECTS_VERSION: "mission effects with soldier poison (checked by zero_fx2.pack_current)",
     MOD_SOLDIERS_VERSION: "ground maps (path collisions), mod armies and first-person arms",
+    WEATHER_AND_PLACEMENTS_VERSION: "every map (lightning and undefined placements), shared scope HUD, armies missing track names",
     BUFF_EFFECTS_VERSION: "mission effects with soldier buff glows (checked by zero_fx2.pack_current)",
 }
 
@@ -98,11 +105,30 @@ OPTIONAL_MAP_PACKS = (("attached", "props.json", "Attached set pieces"), ("haze"
 # The optional steps' key prefixes, one per optional pack's folder (zero_outputs2.OPTIONAL_PACKS): outside the
 # recorded plan, and a failure only leaves the extra out (a later run tries it again).
 OPTIONAL_PREFIXES = tuple(f"{folder}:" for folder in products.OPTIONAL_PACKS)
+# The optional steps, the KTX2 copies of the core steps' textures among them (tools/zero_textures2.py).
+OPTIONAL_KEYS = (*OPTIONAL_PREFIXES, textures.STEP)
 # The order the core steps start in, as cores and memory allow (the plan the screen lists keeps its
 # own): the long ones first, so none is left running alone at the end. The armies (four of them 30-70 s
 # on four cores) used to come last; the shared step starts as soon as a core is free beside the maps,
 # and the effect packs, short since each map's missions share their textures, fill the cores at the end.
 RUN_ORDER = ("side:", "map:", "common", "effects:")
+
+
+# Each recorder starts a client process. Leave room for its libraries and the mission archive.
+RECORDERS = 8
+RECORDER_BYTES = 256 * zero_memory.MB
+# The folder of the run's session that keeps each original sound stream once for every map that opens it.
+STREAM_CACHE = "source-streams"
+
+
+def recorder_workers(jobs, cores=None):
+    """Keep the desktop reserve even when the caller asks for more workers than fit."""
+    if cores is None:
+        cores = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+    free = zero_memory.available()
+    if free is None:
+        return 1
+    return max(1, min(jobs, cores, RECORDERS, (free - zero_memory.reserve()) // RECORDER_BYTES))
 
 
 def run_order(item):
@@ -123,11 +149,14 @@ def still_done(done, version):
     if version < REMASTER_VERSION <= PREPARED_VERSION:
         return [key for key in done if key.startswith(("audio:", "movies:", "reticles:", "music:"))]
     prefixes = []
+    again = {f"map:{map_id}" for map_id in STOCK_SPACE_MAPS} if version < OWN_SOUND_VERSION else set()
+    if version < WEATHER_AND_PLACEMENTS_VERSION <= PREPARED_VERSION:
+        prefixes.append("map:")
+        again.add("common")  # The plain scope picture and its HUD presentation entry.
     if version < MAPS_CURRENT_VERSION or version < COLLISION_LISTS_VERSION or version < CYLINDERS_VERSION:
         prefixes.append("map:")
     if version < HULL_RIGS_VERSION:
         prefixes.append("side:")
-    again = {f"map:{map_id}" for map_id in STOCK_SPACE_MAPS} if version < OWN_SOUND_VERSION else set()
     if version < SCRIPTED_FIELDS_VERSION <= PREPARED_VERSION:
         again.update(f"{step}:{m}" for m in STOCK_SPACE_MAPS for step in ("map", "effects"))
     if version < MOD_SOLDIERS_VERSION <= PREPARED_VERSION:
@@ -751,9 +780,15 @@ def music_cached(root, recorded, game):
         and t["file"][1:] in files and files[t["file"][1:]][1] > 0 for t in tracks)
 
 
+def menu_first(extras):
+    """The optional steps with the menu's own music and movies first: a library of this game alone
+    has opened its menu by now, and it stays silent until they are there."""
+    return sorted(extras, key=lambda item: not item[0].startswith(("music:", "movies:")))
+
+
 def prepare_opening(args, *, initializing=False):
     """Prepare every listed mission together so an army shared by several has every roster."""
-    from prepare import (Ran, SoundStage, cause, clear_stream_sessions, deferring_extras, emit, ffmpeg_ok,
+    from prepare import (Ran, SoundStage, audio_jobs, cause, clear_stream_sessions, deferring_extras, emit, ffmpeg_ok,
                          has_modules, plainly, run_steps, run_tool, sound_step_cores, step, stream_session, why)
     from zero_fx2 import add_step as add_effect_step, pack_current as effects_current
     from zero_paths import PUBLIC, plain
@@ -818,6 +853,7 @@ def prepare_opening(args, *, initializing=False):
     # receipt that lists them, and a library that has them unlisted, both keep their shared step.
     prior = {key: products.listed(rows) for key, rows in prior.items()}
     actual, prior = normalized_in_place(PUBLIC, actual, prior)
+    loose_copies = textures.examine(PUBLIC, actual, prior)
     outputs = {}
     errors = []
     optional_failures = []  # optional steps that failed in a run keeping the receipt complete
@@ -850,9 +886,16 @@ def prepare_opening(args, *, initializing=False):
         manifests_by_map = {}
         missions_of = {}
         index = None
+        # Each recording is a program of its own that reads one mission: several at once, their results and the
+        # first failure taken in the list's order.
+        planned = prepared_missions(listed)
+        recordings = {}
+        recorder = ThreadPoolExecutor(recorder_workers(args.jobs))
         try:
-            for map_id, scripts in prepared_missions(listed).items():
-                manifests = [opening_manifest(map_id, script) for script in scripts]
+            for map_id, scripts in planned.items():
+                recordings[map_id] = [recorder.submit(opening_manifest, map_id, script) for script in scripts]
+            for map_id, recorded in recordings.items():
+                manifests = [recording.result() for recording in recorded]
                 manifests_by_map[map_id] = manifests
                 key = f"map:{map_id}"
                 if index is None:
@@ -889,6 +932,8 @@ def prepare_opening(args, *, initializing=False):
                                   lambda m=map_id, f=tuple(flags): run_core("extract.py", m, "--only", "map", *f)))
         except (ValueError, OSError, RuntimeError) as error:
             return cannot_start(f"map:{map_id}", error, f"reading what the battles of {map_id} need (mission.lvl)")
+        finally:
+            recorder.shutdown(cancel_futures=True)
         for side, names in sides.items():
             side_key = f"side:{side}"
             if state.done(side_key) and not side_current(PUBLIC / "sides" / side, version):
@@ -1169,6 +1214,22 @@ def prepare_opening(args, *, initializing=False):
                 return sound_stage.run(b, "--stream-session", directory)
             steps.append(step(key, "extra", f"Enhancing sound: {bank}", 6, available, enhance,
                               after=("map:",), cores=sound_step_cores(args.jobs), group=("sound", sound_stage.at_once)))
+        # The KTX2 copies of the textures the core steps wrote, for every one of them that is done. Beside the
+        # Enhanced sound the encoders have a share of the cores, which is what the step counts.
+        optional_off = args.core_only or deferring_extras()
+        encoders = args.jobs if args.no_enhanced_sound or not available else min(args.jobs, audio_jobs(args.jobs))
+        def build_textures():
+            def progress(share):
+                emit("step", key=textures.STEP, label="Compressing textures", phase="extra", weight=8,
+                     status="running", progress=round(share, 3))
+            try:
+                if textures.write(PUBLIC, outputs, encoders, water_lock, state.save, progress):
+                    return Ran(True, [])
+                return Ran(False, ["There is no KTX2 encoder. The game loads the PNGs."])
+            except (OSError, ValueError) as error:
+                return Ran(False, [str(error)])
+        steps.append(step(textures.STEP, "extra", "Compressing textures", 8,
+                          not optional_off and textures.available(), build_textures, cores=encoders))
         # The shared streams' treatments, decided in this order before the first sound step (one
         # battle plays its era's music once where the others loop it).
         sound_stage.battles = list(sounds)
@@ -1210,8 +1271,7 @@ def prepare_opening(args, *, initializing=False):
                 return False
             return all(not banks or sound_of.get(script) in banks for script, banks in missions_of.get(key, ()))
 
-        optional_off = args.core_only or deferring_extras()
-        plan = [s[0] for s in steps if (not optional_off if s[0].startswith(OPTIONAL_PREFIXES)
+        plan = [s[0] for s in steps if (not optional_off if s[0].startswith(OPTIONAL_KEYS)
                                         else s[1] != "extra" or not (args.core_only or args.no_enhanced_sound))]
         done = set(state.data["done"]) & keys
         pending, skipped = [], []
@@ -1222,7 +1282,7 @@ def prepare_opening(args, *, initializing=False):
             key, phase, label, weight, ready = item[:5]
             rows = actual.get(key, [])
             if phase == "core":
-                cached = (products.matches(prior.get(key), rows)
+                cached = (products.matches(products.without_copies(prior.get(key)), products.without_copies(rows))
                           and products.core_present(key, rows, effect_records.get(key))
                           and (key != "common" or (products.first_person_complete(PUBLIC, rows)
                                                    and interface_current(PUBLIC)))
@@ -1243,10 +1303,16 @@ def prepare_opening(args, *, initializing=False):
                 cached = optional_listed(PUBLIC, "reticles/", "shapes.json", prior.get("*"))
             elif key.startswith("music:"):
                 cached = music_cached(PUBLIC, prior.get("*"), GAME)
+            elif key == textures.STEP:
+                # The copies on disk say it, whichever step encoded them. A core step that runs writes new PNGs.
+                cached = not any(waiting[1] == "core" for waiting in pending) and textures.covered(PUBLIC, outputs)
+                if cached:
+                    done.add(key)
             else:
                 cached = True  # Enhanced Sound has its own manifest and verification.
             if key in done and cached:
-                outputs[key] = rows
+                unclaimed = loose_copies.get(key)
+                outputs[key] = [row for row in rows if row[0] not in unclaimed] if unclaimed else rows
                 if key in shared_files:
                     kept_files[key] = shared_files[key]
                     shared_out.update((rel, actual_shared[rel]) for rel in shared_files[key])
@@ -1254,7 +1320,9 @@ def prepare_opening(args, *, initializing=False):
             elif key not in plan:
                 known[key] = dict(status="off")
             elif not ready:
-                skipped.append(key)
+                # Without an encoder the game loads the PNGs: nothing of the library is missing.
+                if key != textures.STEP:
+                    skipped.append(key)
                 known[key] = dict(status="unavailable")
             else:
                 pending.append(item)
@@ -1302,7 +1370,7 @@ def prepare_opening(args, *, initializing=False):
             record_shared()
         # The optional packs stay out of the recorded plan: a build that does not know them plays the tree.
         state.data.update(swbf2Version=PREPARED_VERSION, missionInputs=inputs, outputs=outputs,
-                          plan=[key for key in plan if not key.startswith(OPTIONAL_PREFIXES)])
+                          plan=[key for key in plan if not key.startswith(OPTIONAL_KEYS)])
         # Even with every step cached, a shared-file conflict can postpone cleanup.
         state.data["previousOutputs"] = {**{k: v for k, v in prior.items() if k not in outputs},
                                          "*": sorted(known_shared.values())}
@@ -1310,10 +1378,13 @@ def prepare_opening(args, *, initializing=False):
         def finish(item, result, started, *, conflict=None):
             key, phase, label, weight = item[:4]
             if result:
-                if phase == "extra":
-                    outputs[key] = []
-                state.mark(key)
-            elif (keep or key.startswith(OPTIONAL_PREFIXES)) and phase == "extra":
+                # Together: the textures step saves the receipt meanwhile, and a list of a step that is not
+                # done is not of a finished library.
+                with state.lock:
+                    if phase == "extra":
+                        outputs[key] = []
+                    state.mark(key)
+            elif (keep or key.startswith(OPTIONAL_KEYS)) and phase == "extra":
                 # Optional: the game keeps playing the Classic sound for it (or its world without
                 # the water, its units without pieces, or its energy materials without a pulse); the
                 # receipt says it is missing (extras), and a later run tries it again.
@@ -1381,17 +1452,27 @@ def prepare_opening(args, *, initializing=False):
                 waiting_maps.append((item, started))
             else:
                 finish(item, result, started)
+            return result
 
         core = sorted((s for s in pending if s[1] == "core"), key=run_order)
-        if pending or removed:
+        misplaced = any(rel.endswith("/" + products.COPY_LIST) for copies in loose_copies.values() for rel in copies)
+        if pending or removed or misplaced:
             state.save(complete=keep)
+        textures.put_aside(PUBLIC, loose_copies)
         if core:
+            from zero_stream_cache import supports_links
+            # A volume without links would hold the streams twice for the rest of the run.
+            cache = Path(directory) / STREAM_CACHE if supports_links(directory) else None
             # Each step writes in a working folder of its own and is installed as it ends, so a stopped
             # preparation keeps every step that finished and loses only those still running.
             here = threading.local()
 
             def run_core(tool, *arguments):
-                return run_tool(tool, *arguments, env=dict(os.environ, BFE_CONTENT_DIR=str(here.work)))
+                # The maps share one copy of each original sound stream (tools/zero_stream_cache.py), and the
+                # KTX2 copies wait for the textures step.
+                return run_tool(tool, *arguments, env=dict(os.environ, BFE_CONTENT_DIR=str(here.work),
+                                                           BFE_TEXTURES_LATER="1",
+                                                           BFE_STREAM_CACHE=str(cache) if cache else ""))
 
             def in_workspace(item):
                 def run():
@@ -1402,7 +1483,7 @@ def prepare_opening(args, *, initializing=False):
                         return Staged(Ran(False, [str(error)]), here.work)
                 return (*item[:5], run, *item[6:])
 
-            run_steps([in_workspace(s) for s in core], args.jobs, step_ended)
+            run_steps([in_workspace(s) for s in core], args.jobs, step_ended, stop_when_full=True)
             if waiting_maps:
                 if blocked_maps:
                     blocked_maps.update(item[0] for item, _ in waiting_maps)
@@ -1452,7 +1533,8 @@ def prepare_opening(args, *, initializing=False):
             if ready and not errors:
                 from zero_sound2 import prepare_voices
                 prepare_voices(GAME, PUBLIC / "audio")
-        run_steps([s for s in pending if s[1] == "extra"], args.jobs, finish, workers=2)
+        run_steps(menu_first([s for s in pending if s[1] == "extra"]), args.jobs, finish, workers=2,
+                  stop_when_full=True)
     if keep:
         # Optional steps whose tools this computer lacks leave the sound Classic, not the game unprepared.
         skipped = [key for key in skipped if not key.startswith("audio:")]

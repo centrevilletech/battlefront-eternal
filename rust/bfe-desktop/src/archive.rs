@@ -147,6 +147,9 @@ pub fn safe_path_for(
     content_only: bool,
     family: GameFamily,
 ) -> Result<Vec<String>, String> {
+    if content_only && crate::sound_health::is_sound_note(name) {
+        return Err(format!("Not prepared game content: {}", name));
+    }
     if family == GameFamily::Swbf1 {
         return safe_path(name, content_only);
     }
@@ -322,6 +325,7 @@ pub fn list_content_files(root: &Path) -> Result<Vec<ContentFileRecord>, String>
             out.push((".prepare.json".to_string(), prep, meta.len(), key));
         }
     }
+    out.retain(|file| !crate::sound_health::is_sound_note(&file.0));
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
 }

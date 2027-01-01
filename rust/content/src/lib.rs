@@ -20,6 +20,7 @@ pub mod content;
 pub mod defs;
 pub mod derived;
 pub mod dump;
+pub mod enhanced;
 pub mod files;
 pub mod gear;
 pub mod intern;

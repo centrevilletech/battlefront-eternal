@@ -23,6 +23,7 @@ pub mod prepare;
 pub mod presence;
 pub mod reprepare;
 pub mod settings;
+mod sound_health;
 pub mod steam;
 pub mod swbf2_tree;
 pub mod update;

@@ -43,6 +43,7 @@ pub const SWBF2_LAYOUT_GENERATION: u32 = 23;
 /// The latter also corrects mod soldiers' loadouts, borrowed moves and first-person arms.
 const SWBF1_TURRET_GENERATION: u32 = 21;
 const SWBF2_PATHS_AND_SOLDIERS_GENERATION: u32 = 26;
+const SWBF2_PLACEMENTS_GENERATION: u32 = 27;
 
 /// Whether 2005 files prepared at `generation` can share buffers with the current one's.
 pub fn swbf2_layout_matches(generation: u32) -> bool {
@@ -594,8 +595,9 @@ impl ModRecord {
         let maps = !self.addon_dirs.is_empty() || self.replaces.iter().any(|r| r.kind == ModKind::Map);
         match self.game {
             GameFamily::Swbf1 => maps && generation < SWBF1_TURRET_GENERATION,
-            GameFamily::Swbf2 => generation < SWBF2_PATHS_AND_SOLDIERS_GENERATION
-                && (maps || crate::layout::family_dir(&self.prepared_dir(mods_dir, generation), self.game).join("sides").is_dir()),
+            GameFamily::Swbf2 => (maps && generation < SWBF2_PLACEMENTS_GENERATION)
+                || (generation < SWBF2_PATHS_AND_SOLDIERS_GENERATION
+                    && crate::layout::family_dir(&self.prepared_dir(mods_dir, generation), self.game).join("sides").is_dir()),
         }
     }
 
@@ -1916,6 +1918,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn generation_27_refreshes_mod_maps_without_requiring_unrelated_sound_to_be_prepared() {
+        let mods = temp_dir("placements");
+        let mut record = invented_record("quarry", GameFamily::Swbf2, vec![ModKind::Map]);
+        record.installed_at = Some("2026-01-01".into());
+        record.prepared_generation = Some(26);
+        assert!(!record.gameplay_outdated(&mods));
+        record.addon_dirs.push("QQ1".into());
+        assert!(record.gameplay_outdated(&mods));
+        assert!(!record.needs_swbf2_refresh());
+        record.prepared_generation = Some(27);
+        assert!(!record.gameplay_outdated(&mods));
+        fs::remove_dir_all(mods).unwrap();
+    }
+
     fn put(dir: &Path, files: &[(&str, &str)]) {
         for (rel, body) in files {
             let path = dir.join(rel);
@@ -2869,6 +2886,150 @@ mod tests {
         assert_eq!(fs::read_to_string(lib2.join("audio/enhanced/qq1cw/samples/b.flac")).unwrap(), "LIB_B");
         assert_eq!(manifest(&lib2)["source"], "library");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A battle's streams as the client reads them from the composed root, over a library and a mod
+    /// that each have a stream for the bank itself or shared by its banks: the mod's own are looked
+    /// for in both places before the library's, and nothing outside either is ever taken.
+    #[test]
+    fn a_mods_enhanced_streams_play_over_the_librarys_wherever_each_keeps_them() {
+        use crate::enhanced::EnhancedSound;
+        use crate::layout::family_dir;
+        let segments = |stream: &str, keys: &[&str]| -> serde_json::Value {
+            keys.iter()
+                .map(|key| (key.to_string(), serde_json::json!({"files": {"1ch": format!("streams/{stream}/{key}.opus")}})))
+                .collect::<serde_json::Map<_, _>>()
+                .into()
+        };
+        for (library_at, mod_at) in [("streams", "streams"), ("streams", "qq1cw/streams"), ("qq1cw/streams", "streams"), ("qq1cw/streams", "qq1cw/streams")] {
+            let case = format!("library {library_at}, mod {mod_at}");
+            let root = temp_dir("shared-streams");
+            let (mods_dir, library) = (root.join("mods"), root.join("library"));
+            let lib2 = family_dir(&library, GameFamily::Swbf2);
+            let vo = segments("vo", &["changed", "same", "lost"]);
+            let bank = serde_json::json!({"samples": {}, "streams": {"vo": vo, "music": segments("music", &["1"])}}).to_string();
+            let library_file = |name: &str| format!("audio/enhanced/{library_at}/{name}.opus");
+            put(&lib2, &[
+                (".prepare-swbf2.json", r#"{"complete":true}"#),
+                ("maps/qq1/map.json", r#"{"name":"qq1"}"#),
+                ("audio/index.json", r#"{"maps":{"qq1":"qq1cw"},"missions":{"qq1c_con":"qq1cw","qq1g_con":"qq1gcw"}}"#),
+                ("audio/qq1cw/sound.json", r#"{"map":"qq1"}"#),
+                ("audio/qq1gcw/sound.json", r#"{"map":"qq1"}"#),
+                ("audio/streams/vo.bin", "LIB"),
+                ("audio/enhanced/qq1cw/manifest.json", &bank),
+                ("audio/enhanced/streams/unnamed/1.opus", "no bank names it"),
+                (&library_file("vo/changed"), "LIB changed"),
+                (&library_file("vo/same"), "LIB same"),
+                (&library_file("vo/lost"), "LIB lost"),
+                (&library_file("music/1"), "LIB music"),
+            ]);
+            let compose = |enabled: &[&str]| {
+                let mut state = ModState::default();
+                state.default.enabled = enabled.iter().map(|id| id.to_string()).collect();
+                fs::create_dir_all(&mods_dir).unwrap();
+                fs::write(mods_dir.join(MOD_STATE_FILE), serde_json::to_vec(&state).unwrap()).unwrap();
+                family_dir(&battle_content_root(&mods_dir, &library, GameFamily::Swbf2, "qq1", None), GameFamily::Swbf2)
+            };
+            let played = |dir: &Path, file: &str| {
+                let named = json(&dir.join("audio/enhanced/qq1cw/manifest.json"));
+                let (stream, key) = file.split_once('/').unwrap();
+                named["streams"][stream].get(key)?;
+                EnhancedSound::at(dir).stream("qq1cw", &format!("streams/{file}.opus")).map(|path| fs::read_to_string(path).unwrap())
+            };
+
+            // A mod that leaves the sound alone: the library's bank as it is, with the streams it names.
+            let mut plain = invented_record("plain", GameFamily::Swbf2, vec![ModKind::Side]);
+            plain.replaces = vec![ModReplacement { kind: ModKind::Side, target: "side/aaa.lvl".into() }];
+            put(&mods_dir.join("plain/prepared/14/swbf2/.content"), &[("sides/aaa/units.json", "{}")]);
+            fs::write(mods_dir.join("plain").join(MOD_RECORD_FILE), serde_json::to_vec(&plain).unwrap()).unwrap();
+            let dir = compose(&["plain"]);
+            assert_eq!(played(&dir, "vo/changed").as_deref(), Some("LIB changed"), "{case}");
+            assert_eq!(played(&dir, "music/1").as_deref(), Some("LIB music"), "{case}");
+            assert!(!dir.join("audio/enhanced/streams/unnamed").exists(), "{case}");
+
+            // A mod's own version of the stream: its lines, the library's for one it left as it was,
+            // and none for a changed line whose file is gone.
+            let mut own = invented_record("own", GameFamily::Swbf2, vec![ModKind::Sound]);
+            own.replaces = vec![ModReplacement { kind: ModKind::Sound, target: "sound/qq1.lvl".into() }];
+            let mut named = vo.clone();
+            named["escape"] = serde_json::json!({"files": {"1ch": "streams/../../secret.opus"}});
+            named["loose"] = serde_json::json!({"files": {"1ch": "loose.opus"}});
+            named["sample"] = serde_json::json!({"files": {"1ch": "samples/1.flac"}});
+            put(&mods_dir.join("own/prepared/14/swbf2/.content"), &[
+                ("audio/streams/vo.bin", "MOD"),
+                ("audio/streams/vo.json", r#"{"librarySegments":["same"]}"#),
+                ("audio/enhanced/qq1cw/manifest.json", &serde_json::json!({"samples": {}, "streams": {"vo": named}}).to_string()),
+                (&format!("audio/enhanced/{mod_at}/vo/changed.opus"), "MOD changed"),
+                ("audio/secret.opus", "secret"),
+                // Both there, in the bank's folder, and neither the name of a stream.
+                ("audio/enhanced/qq1cw/loose.opus", "loose"),
+                ("audio/enhanced/qq1cw/samples/1.flac", "sample"),
+            ]);
+            fs::write(mods_dir.join("own").join(MOD_RECORD_FILE), serde_json::to_vec(&own).unwrap()).unwrap();
+            let dir = compose(&["plain", "own"]);
+            assert_eq!(played(&dir, "vo/changed").as_deref(), Some("MOD changed"), "{case}");
+            assert_eq!(played(&dir, "vo/same").as_deref(), Some("LIB same"), "{case}");
+            assert_eq!(played(&dir, "music/1").as_deref(), Some("LIB music"), "{case}");
+            let left = json(&dir.join("audio/enhanced/qq1cw/manifest.json"))["streams"]["vo"].as_object().unwrap().len();
+            assert_eq!(left, 2, "{case}: neither the lost line nor those naming what is no stream");
+            assert_eq!(fs::read_to_string(lib2.join(library_file("vo/changed"))).unwrap(), "LIB changed", "{case}");
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    /// A mod gives the map a bank of its own, which names recordings of the library that its
+    /// preparation left there. The library has no such bank, and need not have any.
+    #[test]
+    fn a_bank_only_a_mod_has_plays_the_librarys_streams_it_names() {
+        use crate::enhanced::EnhancedSound;
+        use crate::layout::family_dir;
+        for (library_has_bank, option) in [(true, false), (false, false), (false, true)] {
+            let case = format!("library has a bank {library_has_bank}, back to the game's stream {option}");
+            let root = temp_dir("unique-bank");
+            let (mods_dir, library) = (root.join("mods"), root.join("library"));
+            let lib2 = family_dir(&library, GameFamily::Swbf2);
+            put(&lib2, &[
+                (".prepare-swbf2.json", r#"{"complete":true}"#),
+                ("maps/qq1/map.json", r#"{"name":"qq1"}"#),
+                ("audio/index.json", r#"{"maps":{"qq1":"qq1cw"},"missions":{"qq1c_con":"qq1cw"}}"#),
+                ("audio/qq1cw/sound.json", r#"{"map":"qq1"}"#),
+                ("audio/streams/vo.bin", "LIB"),
+                ("audio/enhanced/streams/vo/1.opus", "LIB 1"),
+                ("audio/enhanced/streams/vo/2.opus", "LIB 2"),
+            ]);
+            if library_has_bank {
+                put(&lib2, &[("audio/enhanced/qq1cw/manifest.json", r#"{"samples":{},"streams":{}}"#)]);
+            }
+            let layer = mods_dir.join("own/prepared/14/swbf2/.content");
+            put(&layer, &[
+                ("audio/index.json", r#"{"maps":{"qq1":"qq1own"},"missions":{"qq1c_con":"qq1own"}}"#),
+                ("audio/qq1own/sound.json", r#"{"map":"qq1","streams":["vo"]}"#),
+                ("audio/qq1own/bank.bin", "MOD"),
+                ("audio/enhanced/qq1own/manifest.json", r#"{"samples":{},"streams":{"vo":{
+                    "1":{"files":{"1ch":"streams/vo/1.opus"}},"2":{"files":{"1ch":"streams/vo/2.opus"}},
+                    "gone":{"files":{"1ch":"streams/vo/gone.opus"}}}}}"#),
+            ]);
+            if option {
+                // The library's stream plays, and the mod still has its own version of one line.
+                put(&layer, &[("audio/enhanced/streams/vo/2.opus", "MOD 2")]);
+            }
+            let mut own = invented_record("own", GameFamily::Swbf2, vec![ModKind::Sound]);
+            own.replaces = vec![ModReplacement { kind: ModKind::Sound, target: "sound/qq1.lvl".into() }];
+            fs::write(mods_dir.join("own").join(MOD_RECORD_FILE), serde_json::to_vec(&own).unwrap()).unwrap();
+            let mut state = ModState::default();
+            state.default.enabled = vec!["own".into()];
+            fs::write(mods_dir.join(MOD_STATE_FILE), serde_json::to_vec(&state).unwrap()).unwrap();
+            let dir = family_dir(&battle_content_root(&mods_dir, &library, GameFamily::Swbf2, "qq1", None), GameFamily::Swbf2);
+            let vo = json(&dir.join("audio/enhanced/qq1own/manifest.json"))["streams"]["vo"].clone();
+            let plays = |key: &str| {
+                vo.get(key)?;
+                EnhancedSound::at(&dir).stream("qq1own", &format!("streams/vo/{key}.opus")).map(|path| fs::read_to_string(path).unwrap())
+            };
+            assert_eq!(plays("1").as_deref(), Some("LIB 1"), "{case}");
+            assert_eq!(plays("2").as_deref(), (!option).then_some("LIB 2"), "{case}");
+            assert!(vo.get("gone").is_none(), "{case}");
+            let _ = fs::remove_dir_all(&root);
+        }
     }
 
     #[test]
@@ -3854,12 +4015,12 @@ mod tests {
         let mods = root.join("mods");
         invented_library(&base);
         let manifest = r#"{"samples":{"s":{"file":"samples/s.flac"}},"streams":{"unit_vo":{
-            "changed":{"files":{"mono":"streams/voice.opus"}},
-            "same":{"files":{"mono":"streams/same.opus"}},
-            "lost":{"files":{"mono":"streams/lost.opus"}}
+            "changed":{"files":{"mono":"streams/unit_vo/voice.opus"}},
+            "same":{"files":{"mono":"streams/unit_vo/same.opus"}},
+            "lost":{"files":{"mono":"streams/unit_vo/lost.opus"}}
         }}}"#;
         let bank = "audio/enhanced/qq1cw";
-        let opus = "audio/enhanced/qq1cw/streams/voice.opus";
+        let opus = "audio/enhanced/qq1cw/streams/unit_vo/voice.opus";
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/audio-codecs");
         let stock_vo = fs::read(fixtures.join("opus-hybrid.opus")).unwrap();
         let mod_vo = fs::read(fixtures.join("opus-1ch.opus")).unwrap();
@@ -3872,8 +4033,8 @@ mod tests {
             ("audio/voices/fr/unit_vo.json", r#"{"segments":{"changed":[],"same":[]}}"#),
             ("audio/enhanced/qq1cw/manifest.json", manifest),
             ("audio/enhanced/qq1cw/samples/s.flac", "stock"),
-            ("audio/enhanced/qq1cw/streams/same.opus", "same"),
-            ("audio/enhanced/qq1cw/streams/lost.opus", "other recording"),
+            ("audio/enhanced/qq1cw/streams/unit_vo/same.opus", "same"),
+            ("audio/enhanced/qq1cw/streams/unit_vo/lost.opus", "other recording"),
         ]);
         fs::write(base.join(opus), &stock_vo).unwrap();
         let mut record = invented_record("audio-pack", GameFamily::Swbf2, vec![ModKind::Sound]);
@@ -3914,8 +4075,8 @@ mod tests {
                 assert_eq!(text_of(&dir, "audio/streams/unit_vo.bin"), expected_voice);
                 let expected = if voice == "original" { &stock_vo } else { &mod_vo };
                 assert!(fs::read(dir.join(opus)).unwrap() == *expected, "effects={effects}, voice={voice}");
-                assert_eq!(text_of(&dir.join(bank), "streams/same.opus"), "same");
-                assert_eq!(dir.join(bank).join("streams/lost.opus").is_file(), voice == "original");
+                assert_eq!(text_of(&dir.join(bank), "streams/unit_vo/same.opus"), "same");
+                assert_eq!(dir.join(bank).join("streams/unit_vo/lost.opus").is_file(), voice == "original");
                 assert_eq!(text_of(&dir, "audio/streams/cw_music.bin"), "music");
                 let dub = json(&dir.join("audio/voices/fr/unit_vo.json"));
                 assert!(dub["segments"].get("same").is_some());
@@ -3925,18 +4086,18 @@ mod tests {
         let dir = compose(&["audio-pack"], "mod", "alternate");
         assert_eq!(text_of(&dir, "audio/streams/unit_vo.bin"), "alternate");
         assert_eq!(text_of(&dir.join(bank), "samples/s.flac"), "mod");
-        assert!(!dir.join(bank).join("streams/voice.opus").exists());
+        assert!(!dir.join(bank).join("streams/unit_vo/voice.opus").exists());
         let mut first = invented_record("first", GameFamily::Swbf2, vec![ModKind::Sound]);
         first.replaces.push(ModReplacement { kind: ModKind::Sound, target: "sound/global.lvl".into() });
         add_delta_mod(&mods, &first, &[
             ("audio/streams/unit_vo.bin", "first"),
             ("audio/streams/unit_vo.json", "{}"),
             ("audio/enhanced/qq1cw/manifest.json", manifest),
-            ("audio/enhanced/qq1cw/streams/voice.opus", "first"),
+            ("audio/enhanced/qq1cw/streams/unit_vo/voice.opus", "first"),
         ]);
         let dir = compose(&["first", "audio-pack"], "mod", "original");
         assert_eq!(text_of(&dir, "audio/streams/unit_vo.bin"), "first");
-        assert_eq!(text_of(&dir.join(bank), "streams/voice.opus"), "first");
+        assert_eq!(text_of(&dir.join(bank), "streams/unit_vo/voice.opus"), "first");
         assert!(!dir.join("audio/voices/fr/unit_vo.bin").exists());
         let _ = fs::remove_dir_all(&root);
     }
