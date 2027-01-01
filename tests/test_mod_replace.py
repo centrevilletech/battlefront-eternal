@@ -116,6 +116,25 @@ class VirtualGameOverlay(unittest.TestCase):
 
 
 class ExtraStringsAndPruning(unittest.TestCase):
+    def test_vehicle_names_stay_with_the_owning_side(self):
+        from zero_spawn_screen import unit_name
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp) / "game"
+            key = "entity.arm.scout"
+            touch(game / "core.lvl", make_locl_archive([("english", {key: "Scout"})]))
+            addons = []
+            for owner, title in [("red", "Runner"), ("blue", "Rover"), ("blank", " ")]:
+                folder = Path(tmp) / owner
+                touch(folder / "core.lvl", make_locl_archive([("english", {key: title})]))
+                addons.append(zero_addon.AddOn(owner, folder, folder, None))
+            with mock.patch.object(zero_addon, "add_ons", return_value=addons):
+                for owner, title in [("red", "Runner"), ("blue", "Rover"), ("blank", "Scout"), ("", "Scout")]:
+                    with mock.patch.dict(os.environ, {"BFE_MOD_SIDE_OWNER": owner}):
+                        names = {}
+                        common = zero_addon.localization(game, "english", first=True, side_strings=names)
+                        self.assertEqual(unit_name({**common, **names}, "arm_scout"), title)
+                        self.assertEqual(unit_name(common, "arm_scout"), "Scout")
+
     def test_a_replaced_core_archive_leaves_the_games_maps_prepared_in_the_menus(self):
         def entry(name, ready, gcw="qq1a"):
             return {"id": "qq1", "name": name, "extracted": ready, "eras": {
