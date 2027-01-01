@@ -1936,6 +1936,19 @@ mod tests {
     use super::playlist_scenario_cell;
 
     #[test]
+    fn hosts_can_name_servers_and_scenarios_after_messages() {
+        crate::app::text_language::in_german(|| {
+            for name in ["SPACE", "Archive is truncated. {name}", "A. B. Keep it zipped."] {
+                assert_eq!(super::shown_name(name), name);
+                assert_eq!(playlist_scenario_cell(name, "", "{map}"), format!("{name} · {{map}}"));
+                assert_eq!(super::map_label(name, true).as_str(), name);
+                let question = bfe_render::say!("{server} asks for a password.", server = name);
+                assert!(question.contains(name));
+            }
+        });
+    }
+
+    #[test]
     fn named_playlist_entry_places_display_name_first() {
         assert_eq!(
             playlist_scenario_cell("Night Assault", "Heroes off", "Evening"),
