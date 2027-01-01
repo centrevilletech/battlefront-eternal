@@ -288,11 +288,13 @@ struct Data {
     manifest: Value,
     objects: Vec<SoundObject>,
     kinds: BTreeMap<String, KindTable>,
+    // Each material name can occur in several groups, including aliases on the same group.
+    foley_groups: Vec<(u32, usize)>,
 }
 
 impl Data {
     fn new(manifest: Value) -> Result<Self, String> {
-        let mut data = Self { manifest, objects: vec![], kinds: BTreeMap::new() };
+        let mut data = Self { manifest, objects: vec![], kinds: BTreeMap::new(), foley_groups: Vec::new() };
         for original in data.manifest.get("objects").and_then(Value::as_array).unwrap_or(&[]) {
             let kind = text(original.get("type"));
             let mut resolved = original.clone();
@@ -346,6 +348,10 @@ impl Data {
             for name in names {
                 let name = text(Some(name));
                 if name.is_empty() {
+                    continue;
+                }
+                if matches!(kind, "FoleyFXGroup" | "a1c9cbc5") {
+                    data.foley_groups.push((key_u32(name), id));
                     continue;
                 }
                 if let Some(&pos) = table.index.get(name) {
@@ -903,8 +909,8 @@ fn collapse_pairs(pairs: BTreeMap<String, Vec<PropValue>>) -> ClassProps {
     out
 }
 
-/// Builds a merged property map from an ODF class record. Its ordered `properties` list the ancestors'
-/// values ahead of the class's own, so the last value of a key counts. Keys that add up keep them all.
+/// Builds a merged property map from an ODF class record, preserving repeated
+/// `[key, value]` entries from ordered `properties` arrays as arrays.
 fn odf_record_to_props(val: &Value) -> Option<ClassProps> {
     let mut pairs: BTreeMap<String, Vec<PropValue>> = BTreeMap::new();
     let mut has_any = false;
@@ -940,11 +946,6 @@ fn odf_record_to_props(val: &Value) -> Option<ClassProps> {
     }
     if !has_any {
         return None;
-    }
-    for (k, vals) in &mut pairs {
-        if !MULTI_PROPS.iter().any(|name| k == name || *k == format!("{:08x}", zero_hash(name))) {
-            vals.drain(..vals.len().saturating_sub(1));
-        }
     }
     Some(collapse_pairs(pairs))
 }
@@ -990,11 +991,8 @@ fn strip_class_section_prefix(raw: &str) -> &str {
         .unwrap_or(token)
 }
 
-/// Keys whose repeated values add up.
-const MULTI_PROPS: [&str; 3] = ["boostsound", "vosound", "ambientsound"];
-
 fn is_multi_prop(lower_key: &str) -> bool {
-    MULTI_PROPS.contains(&lower_key)
+    matches!(lower_key, "boostsound" | "vosound" | "ambientsound")
 }
 
 /// Flattens a class and its `base` inheritance chain using pre-indexed section
@@ -1128,46 +1126,62 @@ fn extract_param_graphs(child: &Value) -> Vec<&Value> {
     out
 }
 
+/// Prepared ODF records list the ancestors' foot sounds first. The sound manifest has
+/// already resolved inheritance, so keep its normal first entry.
+fn foley_class(value: Option<PropRef<'_>>) -> &str {
+    match value {
+        Some(PropRef::Odf(PropValue::Array(values))) => values.last().and_then(PropValue::as_str).unwrap_or(""),
+        _ => prop_text(prop_first(value)),
+    }
+}
+
 /// The entry each class steps, jumps and lands with on each material, as (material, class, entry). A bank
 /// can hold several groups for one material, each for other armies, so all of them are searched, last first.
-fn foley_entries<'a>(data: &'a Data, materials: &[String], classes: &[(usize, String)]) -> Vec<(usize, usize, &'a Value)> {
+fn foley_entries<'a>(data: &'a Data, materials: &[String], classes: &[(usize, u32)]) -> Vec<(usize, usize, &'a Value)> {
     let mut out = Vec::new();
     for (material_id, material) in materials.iter().enumerate() {
-        let material = key(material);
-        let mut by_class: HashMap<&str, &Value> = HashMap::new();
-        for group in data.objects.iter().rev().map(|o| &o.data) {
-            if !matches!(text(group.get("type")), "FoleyFXGroup" | "a1c9cbc5") || text(group.get("Name")) != material {
+        let material = key_u32(material);
+        let mut by_class: HashMap<u32, &Value> = HashMap::new();
+        for &(name, id) in data.foley_groups.iter().rev() {
+            if name != material {
                 continue;
             }
+            let group = &data.objects[id].data;
             for n in group.get("FoleyFX").and_then(Value::as_array).unwrap_or(&[]) {
                 if let Some(entry) = data.object("FoleyFXSoldier", text(n.at(0))) {
-                    by_class.entry(text(entry.get("Class"))).or_insert(entry);
+                    by_class.entry(key_u32(text(entry.get("Class")))).or_insert(entry);
                 }
             }
         }
-        out.extend(classes.iter().filter_map(|(id, fx)| Some((material_id, *id, *by_class.get(fx.as_str())?))));
+        out.extend(classes.iter().filter_map(|(id, fx)| Some((material_id, *id, *by_class.get(fx)?))));
     }
     out
 }
 
-/// Classes that ask for steps the mission's bank does not hold (another army's), each with the class whose
-/// steps it takes in Enhanced: one of its own army, the first word of its name, with the set most of that
-/// army has. A class that asks for none stays silent.
-fn borrowed_steps(names: &[(String, String)], classes: &[(usize, String)], foley: &[(usize, usize, &Value)]) -> Vec<(usize, usize)> {
-    let army = |class: usize| names[class].1.split('_').next().unwrap_or("");
-    let steps: HashSet<usize> = foley.iter().map(|&(_, class, _)| class).collect();
-    let mut sets: Vec<(&str, &str, usize, usize)> = Vec::new();
-    for (class, fx) in classes.iter().filter(|(class, _)| steps.contains(class)) {
-        match sets.iter_mut().find(|set| set.0 == army(*class) && set.1 == fx) {
-            Some(set) => set.3 += 1,
-            None => sets.push((army(*class), fx, *class, 1)),
+/// Only borrow a missing infantry set when another soldier in the battle uses the
+/// same set under the borrower's army prefix. Heroes and locals can share a class
+/// prefix with soldiers whose steps sound nothing like theirs.
+fn borrowed_steps(soldiers: &[(usize, &str, &str)], foley: &[(usize, usize, &Value)]) -> Vec<(usize, usize)> {
+    let has_steps = |class| foley.iter().any(|&(_, id, _)| id == class);
+    let mut borrowed = Vec::new();
+    for &(class, name, requested) in soldiers {
+        if has_steps(class) {
+            continue;
+        }
+        let Some((army, _)) = name.split_once("_inf_") else { continue };
+        let Some((source, set)) = requested.split_once('_') else { continue };
+        if army == source || side_from_token(army).is_empty() || side_from_token(source).is_empty() {
+            continue;
+        }
+        let counterpart = format!("{army}_{set}");
+        if let Some(&(other, _, _)) = soldiers.iter().find(|&&(id, unit, fx)| {
+            unit.split_once("_inf_").is_some_and(|(side, _)| side == army)
+                && fx.eq_ignore_ascii_case(&counterpart) && has_steps(id)
+        }) {
+            borrowed.push((class, other));
         }
     }
-    let lender = |class| sets.iter().rev().filter(|set| set.0 == army(class)).max_by_key(|set| set.3);
-    classes.iter()
-        .filter(|(class, _)| !steps.contains(class))
-        .filter_map(|(class, _)| Some((*class, lender(*class)?.2)))
-        .collect()
+    borrowed
 }
 
 /// Loads all prepared `sides/<side>/combos.json` sound triggers into `runtime.phase.swbf2`
@@ -1391,6 +1405,7 @@ struct SoundInputs {
     side_names: Vec<String>,
     team_sides: [&'static str; 3],
     base_odf_classes: BTreeMap<String, ClassProps>,
+    soldiers: HashSet<String>,
     map_extra_classes: Vec<(String, ClassProps)>,
     fx_links: HashMap<String, FxLinkEntry>,
     map_regions: Option<Vec<RawRegion>>,
@@ -1510,8 +1525,15 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
 
     let defs = content.defs()?;
     let mut base_odf_classes = BTreeMap::new();
+    let mut soldiers = HashSet::new();
     for c in &defs.classes {
         let cname = defs.names.text(c.name);
+        if c.registry_id.is_some() && text(c.record.get("base")) == "soldier"
+            && !c.record.get("IsHero").is_some_and(Value::truthy)
+            && !c.record.get("hero").is_some_and(Value::truthy)
+        {
+            soldiers.insert(cname.to_ascii_lowercase());
+        }
         insert_odf_class(&mut base_odf_classes, cname, &c.record);
         if let Some(settings) = c.record.get("settings") {
             insert_odf_class(&mut base_odf_classes, cname, settings);
@@ -1796,6 +1818,7 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
         side_names,
         team_sides,
         base_odf_classes,
+        soldiers,
         map_extra_classes,
         fx_links,
         map_regions,
@@ -2777,14 +2800,21 @@ impl SoundInputs {
             row[material::GROUP] = id as f64;
             import(&mut runtime, import::MATERIAL, &row)?;
         }
-        let class_foley_keys: Vec<(usize, String)> = all_class_names
+        let mut soldiers = Vec::new();
+        let class_foley_keys: Vec<(usize, u32)> = all_class_names
             .iter()
             .enumerate()
             .filter_map(|(class_id, (_, lower))| {
                 let m_cls = manifest_props[class_id].as_ref();
                 let o_cls = odf_classes.get(lower);
-                let fx_class = prop_text(prop_first(lookup_prop_indexed(&prop_keys, m_cls, o_cls, "FoleyFXClass")));
-                (!fx_class.is_empty()).then(|| (class_id, key(fx_class)))
+                let fx_class = foley_class(lookup_prop_indexed(&prop_keys, m_cls, o_cls, "FoleyFXClass"));
+                if fx_class.is_empty() {
+                    return None;
+                }
+                if self.soldiers.contains(lower) {
+                    soldiers.push((class_id, lower.as_str(), fx_class));
+                }
+                Some((class_id, key_u32(fx_class)))
             })
             .collect();
         let foley = foley_entries(&data, &materials, &class_foley_keys);
@@ -2807,7 +2837,7 @@ impl SoundInputs {
             }
             import(&mut runtime, import::FOLEY, &row)?;
         }
-        for (class_id, lender) in borrowed_steps(&all_class_names, &class_foley_keys, &foley) {
+        for (class_id, lender) in borrowed_steps(&soldiers, &foley) {
             runtime.phase.swbf2_mut().unwrap().classes[class_id].steps_like = lender;
         }
 
@@ -3770,17 +3800,40 @@ mod tests {
 
     #[test]
     fn a_class_steps_with_its_own_sounds_ahead_of_its_ancestors() {
-        let own = |key: &str| {
-            let raw = format!(r#"{{"properties": [["{key}", "parent"], ["{key}", "child"]]}}"#);
-            odf_record_to_props(&bfe_content::json::parse(&raw).unwrap()).unwrap().remove(key).unwrap()
-        };
-        assert_eq!(own("99d55922").first().and_then(PropValue::as_str), Some("child"));
-        assert_eq!(own(&format!("{:08x}", zero_hash("VOSound"))).multi_len(), 2);
-        assert_eq!(own("ambientsound").multi_len(), 2);
+        let keys = PropKeyTable::new(KNOWN_CLASS_PROPS);
+        for name in ["FoleyFXClass", "99d55922"] {
+            let raw = format!(r#"{{"properties": [
+                ["{name}", "parent"], ["{name}", "child"],
+                ["HurtSound", "hurt"], ["HurtSound", "missing"],
+                ["FireSound", "fire"], ["FireSound", "missing"]
+            ]}}"#);
+            let props = odf_record_to_props(&bfe_content::json::parse(&raw).unwrap()).unwrap();
+            let get = |k| lookup_prop_indexed(&keys, None, Some(&props), k);
+            assert_eq!(foley_class(get("FoleyFXClass")), "child");
+            assert_eq!(prop_text(prop_first(get("HurtSound"))), "hurt");
+            assert_eq!(prop_text(prop_first(get("FireSound"))), "fire");
+        }
     }
 
     #[test]
-    fn every_foot_sound_table_of_a_material_counts_and_a_class_without_one_follows_its_army() {
+    fn foot_sounds_use_the_first_match_in_the_last_matching_group() {
+        let [ground, alias, red, a, b] = ["ground", "alias", "red", "a", "b"].map(key);
+        let raw = format!(
+            r#"{{"objects": [
+                {{"type": "FoleyFXSoldier", "Name": "{a}", "Class": "{red}"}},
+                {{"type": "FoleyFXSoldier", "Name": "{b}", "Class": "{red}"}},
+                {{"type": "FoleyFXGroup", "Name": "{ground}", "FoleyFX": [["{a}"]]}},
+                {{"type": "a1c9cbc5", "Name": ["{alias}", "{ground}"], "FoleyFX": [["{b}"], ["{a}"]]}}
+            ]}}"#
+        );
+        let data = Data::new(bfe_content::json::parse(&raw).unwrap()).unwrap();
+        let entries = foley_entries(&data, &["ground".into(), "alias".into()], &[(0, key_u32(&red))]);
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|(_, _, entry)| text(entry.get("Name")) == b));
+    }
+
+    #[test]
+    fn every_foot_sound_table_of_a_material_counts() {
         let [ground, red, blue, a, b] = ["ground", "red", "blue", "a", "b"].map(key);
         let raw = format!(
             r#"{{"objects": [
@@ -3791,13 +3844,27 @@ mod tests {
             ]}}"#
         );
         let data = Data::new(bfe_content::json::parse(&raw).unwrap()).unwrap();
-        // Class 4 names no foot sounds at all, classes 3 and 5 those of an army that is not here.
-        let names = ["one_guest", "one_scout", "one_guard", "one_stray", "one_ghost", "two_stray"].map(|n| (n.into(), n.into()));
-        let classes = [(0, blue), (1, red.clone()), (2, red), (3, key("absent")), (5, key("absent"))];
+        let classes = [(0, key_u32(&blue)), (1, key_u32(&red)), (2, key_u32(&red)), (3, key_u32("absent"))];
         let foley = foley_entries(&data, &["ground".into()], &classes);
         let mut heard: Vec<_> = foley.iter().map(|&(material, class, _)| (material, class)).collect();
         heard.sort_unstable();
         assert_eq!(heard, [(0, 0), (0, 1), (0, 2)]);
-        assert_eq!(borrowed_steps(&names, &classes, &foley), [(3, 1)]);
+    }
+
+    #[test]
+    fn only_a_matching_infantry_set_can_stand_in_for_a_missing_one() {
+        let soldiers = [
+            (0, "imp_inf_guest", "all_inf_soldier"),
+            (1, "imp_inf_guard", "imp_inf_trooper"),
+            (2, "imp_inf_scout", "rep_inf_trooper"),
+            (3, "imp_hero_guest", "rep_inf_trooper"),
+            (4, "imp_inf_quiet", ""),
+            (5, "cis_inf_guard", "rep_inf_trooper"),
+            (6, "imp_inf_droid", "cis_inf_droid"),
+            (7, "imp_inf_local", "npc_inf_trooper"),
+            (8, "imp_inf_visitor", "rep_inf_trooper"),
+        ];
+        let foley = [(0, 0, &Value::Null), (0, 1, &Value::Null), (0, 8, &Value::Null)];
+        assert_eq!(borrowed_steps(&soldiers, &foley), [(2, 1)]);
     }
 }
