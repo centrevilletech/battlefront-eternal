@@ -9,7 +9,8 @@ type Dictionary = HashMap<String, String>;
 static PREPARED: OnceLock<PathBuf> = OnceLock::new();
 
 pub(super) fn load_prepared(root: &Path) {
-    let _ = PREPARED.set(root.to_owned());
+    // Without the 2005 game yet, ADD A GAME can still bring its tables during this run.
+    if root.join("common/hud/presentation.json").is_file() { let _ = PREPARED.set(root.to_owned()); }
 }
 
 pub(crate) fn caption(text: &str) -> &str {

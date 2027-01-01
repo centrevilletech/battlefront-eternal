@@ -7,7 +7,6 @@ export global LanguageModel {
     in property <bool> first;
     in property <[string]> names;
     in property <string> heading;
-    in property <string> confirm;
     in property <string> back;
     in property <int> selected;
     in property <int> columns: 1;
@@ -24,9 +23,11 @@ component Choice inherits Rectangle {
     in property <bool> footer;
     callback entered();
     callback chosen();
+    property <bool> hovered: hit.has-hover && !Theme.keyboard-nav;
+    changed hovered => { if (root.hovered) { root.entered(); } }
     border-radius: Theme.bfe-panel-radius;
     background: root.current ? Theme.bfe-accent-fill
-        : hit.has-hover && !Theme.keyboard-nav ? Theme.bfe-list-hover : Theme.bfe-panel-bg;
+        : root.hovered ? Theme.bfe-list-hover : Theme.bfe-panel-bg;
     border-width: 1px;
     border-color: root.current ? Theme.bfe-accent : Theme.bfe-dialog-button-border;
     Text {
@@ -42,7 +43,6 @@ component Choice inherits Rectangle {
     }
     hit := TouchArea {
         mouse-cursor: pointer;
-        moved => { if (!Theme.keyboard-nav) { root.entered(); } }
         clicked => { root.chosen(); }
     }
 }
@@ -60,7 +60,8 @@ export component LanguageScreen inherits Rectangle {
     property <length> grid-h: root.rows * root.cell-h + (root.rows - 1) * root.gap;
     property <length> title-h: min(66px, root.height * 0.10);
     property <length> footer-h: min(52px, root.height * 0.105);
-    property <length> total: logo.height + root.title-h + root.grid-h + root.footer-h + 5 * root.gap;
+    property <length> total: logo.height + root.title-h + root.grid-h + 2 * root.gap
+        + (LanguageModel.first ? 0px : root.footer-h + 3 * root.gap);
     logo := Wordmark {
         size: min(72px, min(0.06 * root.width, 0.085 * root.height));
         x: (root.width - self.width) / 2;
@@ -90,20 +91,12 @@ export component LanguageScreen inherits Rectangle {
             chosen => { LanguageModel.accept(i); }
         }
     }
-    foot := Rectangle {
+    // A press on a name accepts it. An accept button below the names would take the last
+    // name the pointer crossed on its way there, so there is none.
+    if !LanguageModel.first: Choice {
         x: (root.width - self.width) / 2; y: grid.y + grid.height + 3 * root.gap;
-        width: min(root.width * 0.90, LanguageModel.first ? 420px : 650px);
-        height: root.footer-h;
-        if !LanguageModel.first: Choice {
-            x: 0px; y: 0px; width: foot.width * 0.32; height: foot.height;
-            label: LanguageModel.back; footer: true;
-            chosen => { LanguageModel.cancel(); }
-        }
-        Choice {
-            x: LanguageModel.first ? 0px : foot.width * 0.32 + root.gap;
-            width: foot.width - self.x; height: foot.height;
-            label: LanguageModel.confirm; footer: true;
-            chosen => { LanguageModel.accept(LanguageModel.selected); }
-        }
+        width: min(root.width * 0.90, 260px); height: root.footer-h;
+        label: LanguageModel.back; footer: true;
+        chosen => { LanguageModel.cancel(); }
     }
 }

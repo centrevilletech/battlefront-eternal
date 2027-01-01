@@ -268,9 +268,9 @@ impl StandaloneWindowApp {
             .unwrap_or_default();
         for action in actions {
             match action {
-                // A window can open under a parked pointer. Its initial position
-                // must not replace the computer's language before the first press.
-                SetupUiAction::Language(super::language_picker::Action::Hover(_)) if !self.cursor_seen => {}
+                // Discard a queued hover if a key or controller took focus since.
+                SetupUiAction::Language(super::language_picker::Action::Hover(_))
+                    if !self.cursor_seen || !self.pointer_takes_focus() => {}
                 SetupUiAction::Language(action) => self.language_action(action),
                 SetupUiAction::Hovered(index) => {
                     if let AppState::StartupLoader(StartupContentState::FirstRun(model)) =

@@ -23,8 +23,8 @@ impl Language {
     pub fn index(self) -> usize { self.index }
     pub fn complete(self) -> bool { self.complete }
 
-    /// Heading, confirmation and Back, without loading a dictionary on pointer motion.
-    pub fn picker_labels(self) -> [&'static str; 3] { PICKER[self.index] }
+    /// Heading and Back, without loading a dictionary on pointer motion.
+    pub fn picker_labels(self) -> [&'static str; 2] { PICKER[self.index] }
 
     /// Parse only a selected dictionary. Returned references survive language changes.
     pub fn lookup(self, key: &str) -> Option<&'static str> {
@@ -105,9 +105,24 @@ fn preferred(tags: impl IntoIterator<Item = impl AsRef<str>>) -> Language {
     tags.into_iter().filter_map(|tag| match_locale(tag.as_ref())).find(|lang| lang.complete).unwrap_or(ALL[0])
 }
 
+/// The language of a player who never chose one. Only French and German existed before the
+/// question, and only these variables picked them, so an update never changes a player's language.
+fn before_the_question(variable: impl Fn(&str) -> Option<String>) -> Language {
+    let value = ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().filter_map(variable).find(|v| !v.is_empty()).unwrap_or_default();
+    let base = value.split(['.', '@', '-', '_']).next().unwrap_or_default().to_ascii_lowercase();
+    let code = match base.as_str() { "fr" | "french" => "fr", "de" | "german" => "de", _ => "en" };
+    available().find(|lang| lang.code == code).unwrap_or(ALL[0])
+}
+
+/// The saved language, or the one an earlier version showed this player.
 pub fn init_language_preference(user_data: &Path) {
     let path = PREFERENCE.get_or_init(|| user_data.join("text-language"));
-    preview(initial(path, preferred(sys_locale::get_locales())));
+    preview(initial(path, before_the_question(|name| std::env::var(name).ok())));
+}
+
+/// Open the first start's question on the computer's own language. Nothing is saved.
+pub fn suggest_system_language() {
+    preview(preferred(sys_locale::get_locales()));
 }
 
 #[cfg(test)]
@@ -140,9 +155,26 @@ mod tests {
     }
 
     #[test]
+    fn a_player_who_never_chose_keeps_the_language_shown_before() {
+        for (set, code) in [
+            (&[][..], "en"), // Windows, and macOS from the Finder
+            (&[("LANGUAGE", "de")], "en"),
+            (&[("LANG", "es_ES.UTF-8")], "en"),
+            (&[("LANG", "pt_BR.UTF-8")], "en"),
+            (&[("LANG", "de_AT.UTF-8")], "de"),
+            (&[("LANG", "french")], "fr"),
+            (&[("LC_ALL", ""), ("LC_MESSAGES", "fr_FR@euro"), ("LANG", "de_DE")], "fr"),
+            (&[("LC_ALL", "C"), ("LANG", "de_DE")], "en"),
+        ] {
+            let found = before_the_question(|name| set.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string()));
+            assert_eq!(found.code, code, "{set:?}");
+        }
+    }
+
+    #[test]
     fn picker_previews_agree_with_the_selected_catalogue() {
         for lang in available() {
-            let expected = ["TEXT LANGUAGE", "ACCEPT AND CONTINUE", "BACK"].map(|key| lang.lookup(key).unwrap_or(key));
+            let expected = ["TEXT LANGUAGE", "BACK"].map(|key| lang.lookup(key).unwrap_or(key));
             assert_eq!(lang.picker_labels(), expected);
         }
     }

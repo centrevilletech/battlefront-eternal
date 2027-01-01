@@ -415,6 +415,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
     bfe_render::hud_model2::catalog::init_language_preference(&paths.user_data_dir);
     let ask_language = opts.script.is_none() && std::env::var_os("BFE_BENCH").is_none()
         && language_picker::first_start(&paths, opts.content_dir.as_deref());
+    if ask_language { language_picker::begin_question(&paths.user_data_dir); }
     let mut settings = AppSettingsStore::load(paths);
     if let Some(fullscreen) = opts.fullscreen_override(std::env::var_os("BFE_BENCH").is_some()) {
         settings.interface.override_value("fullscreen", fullscreen);
@@ -2851,8 +2852,15 @@ impl ApplicationHandler for StandaloneWindowApp {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_physical = [position.x, position.y];
+                let first_position = !self.cursor_seen;
                 self.cursor_seen = true;
-                if self.choosing_language() { return; }
+                if self.choosing_language() {
+                    // A parked pointer can appear over a choice on the first frame.
+                    if first_position {
+                        if let Some(ui) = &mut self.slint_ui { ui.set_keyboard_nav(true); }
+                    }
+                    return;
+                }
                 // The highlight goes to the pointer only after real movement (pointer_gate.rs,
                 // checked as the screen hears of the move).
                 let [x, y] = self.interface_cursor();
