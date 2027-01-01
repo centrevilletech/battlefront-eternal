@@ -4,18 +4,18 @@ import { Theme, SurfaceBorder, SurfaceShadow } from "../theme.slint";
 // polygon. The same path is used by buttons, options panels and popups.
 export enum ChamferStyle { diagonal, top-right }
 
-export component Surface inherits Rectangle {
+// The drawn shapes of a Surface. A page that puts children in a Surface gets its own copy of
+// the Surface; keeping the shapes in this separate component lets every copy share them.
+component SurfaceShapes inherits Rectangle {
     in property <image> blurred-underlay;
-    in property <brush> fill: Theme.bfe-panel-bg;
-    in property <SurfaceBorder> edge: Theme.bfe-panel-border;
-    in property <length> radius: Theme.bfe-panel-radius;
-    in property <length> chamfer: Theme.bfe-panel-clip;
-    in property <bool> bottom-cut: true;
-    in property <ChamferStyle> chamfer-style: ChamferStyle.diagonal;
-    in property <[SurfaceShadow]> shadows: [];
-    // Fades the surface's own shapes, not what it holds: an opacity on an element with children
-    // draws it through a layer of its own, which costs a software renderer dearly every frame.
-    in property <float> fade: 1;
+    in property <brush> fill;
+    in property <SurfaceBorder> edge;
+    in property <length> radius;
+    in property <length> chamfer;
+    in property <bool> bottom-cut;
+    in property <ChamferStyle> chamfer-style;
+    in property <[SurfaceShadow]> shadows;
+    in property <float> fade;
     for shadow in root.shadows: Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         opacity: root.fade;
@@ -56,6 +56,32 @@ export component Surface inherits Rectangle {
         LineTo { x: 0; y: root.height / 1px; }
         LineTo { x: 0; y: root.chamfer-style == ChamferStyle.top-right ? 0 : root.chamfer / 1px; }
         Close {}
+    }
+}
+
+export component Surface inherits Rectangle {
+    in property <image> blurred-underlay;
+    in property <brush> fill: Theme.bfe-panel-bg;
+    in property <SurfaceBorder> edge: Theme.bfe-panel-border;
+    in property <length> radius: Theme.bfe-panel-radius;
+    in property <length> chamfer: Theme.bfe-panel-clip;
+    in property <bool> bottom-cut: true;
+    in property <ChamferStyle> chamfer-style: ChamferStyle.diagonal;
+    in property <[SurfaceShadow]> shadows: [];
+    // Fades the surface's own shapes, not what it holds: an opacity on an element with children
+    // draws it through a layer of its own, which costs a software renderer dearly every frame.
+    in property <float> fade: 1;
+    SurfaceShapes {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        blurred-underlay: root.blurred-underlay;
+        fill: root.fill;
+        edge: root.edge;
+        radius: root.radius;
+        chamfer: root.chamfer;
+        bottom-cut: root.bottom-cut;
+        chamfer-style: root.chamfer-style;
+        shadows: root.shadows;
+        fade: root.fade;
     }
     @children
 }
