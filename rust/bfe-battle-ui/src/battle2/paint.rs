@@ -776,8 +776,9 @@ impl<'a> Painter<'a> {
             let mut in_button = false;
             // The run's width as the font measures it: each glyph's rounded advance and spacing.
             let mut run_width = 0.;
+            let mut reader = font.reader(text);
             for i in start + 1..=text.len() {
-                run_width += font.step(text, i - 1, scale, spacing);
+                run_width += reader.step(i - 1, scale, spacing);
                 if run_width > width {
                     fit = i - 1;
                     break;
@@ -889,8 +890,9 @@ fn hint_break(chars: &[u16], font: &bfe_render::interface::Font, scale: f64, spa
         let mut used: f64 = 0.;
         let mut breaks = [false; CAPTION_GLYPHS];
         bfe_text::breaks(chars, &mut breaks);
+        let mut reader = font.reader(chars);
         for (i, &ch) in chars.iter().enumerate() {
-            let advance = font.step(chars, i, scale, spacing);
+            let advance = reader.step(i, scale, spacing);
             if ch == u16::from(b'[') { binding = true; }
             if ch == u16::from(b']') { binding = false; }
             let space = ch == u16::from(b' ');

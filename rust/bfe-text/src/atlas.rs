@@ -9,12 +9,22 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use swash::scale::{Render, ScaleContext, Source};
 use swash::zeno::{Format, Transform, Vector};
 
-const SIDE: usize = 1024;
-const MOST: usize = 2048;
+/// The texture is this wide and high, which every graphics card the game runs on can hold.
+/// Its rows take memory from the top as glyphs need them.
+pub const SIDE: usize = 2048;
 /// Rows of the texture that are uploaded together.
-pub const BAND: usize = 64;
+const BAND: usize = 64;
+/// The last rows wait for a frame that needs more letters than the others hold: the rest of
+/// its letters are drawn there at `SPARE` pixels to the em, less sharp for that one frame.
+const KEPT: usize = SIDE - 256;
+const SPARE: u16 = 24;
 const MARKS: usize = 6;
 const BLANKS: usize = 512;
+/// How far above and below the baseline a mark may reach, in ems. All of Thai stays inside.
+const LINE: [f32; 2] = [-1.25, 0.57];
+/// Frames a row of glyphs is left alone after its last use. Two interfaces may each begin a
+/// frame between drawing a letter and showing it.
+const IDLE: u32 = 8;
 
 /// Whether a unit belongs to the letter before it.
 fn joined(code: u32) -> bool {
@@ -26,6 +36,13 @@ fn joined(code: u32) -> bool {
 /// Whether `ch` is a mark on the letter before it.
 pub fn joins(ch: char) -> bool {
     joined(u32::from(ch))
+}
+
+/// A character that draws nothing and takes no room: a mark of the writing direction, a place a
+/// line may break, a joiner, a choice between forms of a letter.
+pub fn hidden(ch: char) -> bool {
+    matches!(u32::from(ch), 0..=0x1f | 0x7f..=0x9f | 0xad | 0x61c | 0x180e | 0x200b..=0x200f
+        | 0x2028..=0x202e | 0x2060..=0x206f | 0xfe00..=0xfe0f | 0xfeff | 0xfff9..=0xfffb)
 }
 
 /// The units drawn together from `at`: 0 when `at` belongs to the letter before it.
@@ -62,20 +79,30 @@ struct Cell {
     from: [i16; 2],
 }
 
+/// A row of glyphs of about one height.
+struct Shelf {
+    top: usize,
+    height: usize,
+    filled: usize,
+    used: u32,
+}
+
 struct Atlas {
     faces: HashMap<(Units, u16, u8), Option<(Face, f32)>>,
     shapers: HashMap<Face, ShaperData>,
     scale: ScaleContext,
     cells: HashMap<Key, Cell>,
     blanks: HashSet<Key>,
+    /// The rows in use so far, `SIDE` wide.
     pixels: Vec<u8>,
-    side: usize,
-    /// Top, height and filled width of each row of glyphs.
-    shelves: Vec<[usize; 3]>,
-    bottom: usize,
+    /// From the top down, without gaps: first those above `KEPT`, then those below it.
+    shelves: Vec<Shelf>,
+    frame: u32,
+    /// The largest size drawn. Smaller once one frame's letters did not fit the texture.
+    most: u16,
     full: bool,
     stamp: u32,
-    bands: Vec<u32>,
+    bands: [u32; SIDE / BAND],
 }
 
 fn atlas() -> MutexGuard<'static, Atlas> {
@@ -89,20 +116,34 @@ fn atlas() -> MutexGuard<'static, Atlas> {
                 cells: HashMap::new(),
                 blanks: HashSet::new(),
                 pixels: Vec::new(),
-                side: SIDE,
                 shelves: Vec::new(),
-                bottom: 0,
+                frame: IDLE,
+                most: 160,
                 full: false,
                 stamp: 0,
-                bands: Vec::new(),
+                bands: [0; SIDE / BAND],
             })
         })
         .lock()
         .unwrap_or_else(|e| e.into_inner())
 }
 
+/// The letter and at most two different marks on it, which is all that Thai, Vietnamese and
+/// every accented alphabet write. More would climb over the lines above and below.
 fn units(text: &[u16]) -> Units {
-    std::array::from_fn(|i| text.get(i).copied().unwrap_or(0))
+    let mut out = [0; MARKS];
+    let pair = text.get(1).is_some_and(|low| (0xdc00..0xe000).contains(low));
+    let base = (1 + usize::from(pair)).min(text.len());
+    out[..base].copy_from_slice(&text[..base]);
+    let mut count = base;
+    for &mark in &text[base..] {
+        let shown = char::from_u32(mark.into()).is_some_and(|ch| !hidden(ch));
+        if shown && count < base + 2 && !out[base..count].contains(&mark) {
+            out[count] = mark;
+            count += 1;
+        }
+    }
+    out
 }
 
 fn decode(units: &Units) -> impl Iterator<Item = char> + '_ {
@@ -110,8 +151,8 @@ fn decode(units: &Units) -> impl Iterator<Item = char> + '_ {
 }
 
 /// Sizes a letter is drawn at: every pixel where it shows, coarser where it does not.
-fn step(pixels: f64) -> u16 {
-    let n = pixels.clamp(6., 160.).round() as u16;
+fn step(pixels: f64, most: u16) -> u16 {
+    let n = pixels.clamp(6., f64::from(most)).round() as u16;
     let grain = if n <= 32 { 1 } else if n <= 64 { 2 } else { 4 };
     n.div_ceil(grain) * grain
 }
@@ -132,7 +173,12 @@ impl Atlas {
         if self.faces.len() >= 8192 {
             self.faces.clear();
         }
-        let found = decode(&units).next().and_then(|ch| Face::of(ch, weight)).and_then(|face| {
+        // The first face that has the letter and its marks, else the first that has the letter.
+        let found = decode(&units).next().and_then(|first| {
+            let faces = Face::of(first, weight);
+            let whole = faces.into_iter().flatten().find(|face| decode(&units).all(|ch| face.has(ch)));
+            whole.or(faces.into_iter().flatten().next())
+        }).and_then(|face| {
             let (_, advance) = self.shape(face, &units)?;
             Some((face, advance))
         });
@@ -159,7 +205,8 @@ impl Atlas {
         buffer.guess_segment_properties();
         let shaped = shaper.shape(buffer, ShapeOptions::new());
         let mut pen = 0.;
-        let pieces = shaped.glyph_infos().iter().zip(shaped.glyph_positions()).map(|(info, at)| {
+        // A mark the face lacks is left out, and takes no room.
+        let pieces = shaped.glyph_infos().iter().zip(shaped.glyph_positions()).filter(|(info, _)| info.glyph_id != 0).map(|(info, at)| {
             let piece = Piece {
                 glyph: info.glyph_id as u16,
                 x: (pen + at.x_offset as f32) / em,
@@ -171,31 +218,77 @@ impl Atlas {
         Some((pieces.collect(), pen / em))
     }
 
-    fn room(&mut self, [w, h]: [usize; 2]) -> Option<[usize; 2]> {
+    /// Room for a picture among the rows above `KEPT`, or with `spare` among those below.
+    fn room(&mut self, [w, h]: [usize; 2], spare: bool) -> Option<[usize; 2]> {
         let (w, h) = (w + 2, h + 2);
-        let side = self.side;
-        let shelf = self.shelves.iter_mut().find(|s| s[1] >= h && s[1] <= h + h / 4 + 2 && s[2] + w <= side);
-        if let Some([top, _, filled]) = shelf {
-            *filled += w;
-            return Some([*filled - w + 1, *top + 1]);
-        }
-        if self.bottom + h > side || w > side {
-            return None;
-        }
-        self.shelves.push([self.bottom, h, w]);
-        self.bottom += h;
-        Some([1, self.bottom - h + 1])
+        let (from, to) = if spare { (KEPT, SIDE) } else { (0, KEPT) };
+        let split = self.shelves.partition_point(|s| s.top < KEPT);
+        let range = if spare { split..self.shelves.len() } else { 0..split };
+        let fits = |s: &Shelf| s.height >= h && s.height <= h + h / 4 + 2 && s.filled + w <= SIDE;
+        let at = if let Some(at) = range.clone().find(|&i| fits(&self.shelves[i])) {
+            at
+        } else {
+            let bottom = self.shelves[range.clone()].last().map_or(from, |s| s.top + s.height);
+            if w > SIDE {
+                return None;
+            }
+            if bottom + h <= to {
+                self.shelves.insert(range.end, Shelf { top: bottom, height: h, filled: 0, used: 0 });
+                range.end
+            } else {
+                self.reuse(range, h)?
+            }
+        };
+        let shelf = &mut self.shelves[at];
+        let x = shelf.filled + 1;
+        shelf.filled += w;
+        shelf.used = self.frame;
+        Some([x, shelf.top + 1])
     }
 
-    fn draw(&mut self, key: Key) -> Option<Cell> {
+    /// Empty the neighbouring rows that were used the longest ago and are `height` high
+    /// together. None while every letter is still shown.
+    fn reuse(&mut self, range: std::ops::Range<usize>, height: usize) -> Option<usize> {
+        let (mut best, mut first, mut sum) = (None, range.start, 0);
+        for last in range {
+            sum += self.shelves[last].height;
+            while sum - self.shelves[first].height >= height {
+                sum -= self.shelves[first].height;
+                first += 1;
+            }
+            let used = self.shelves[first..=last].iter().map(|s| s.used).max().unwrap_or(0);
+            if sum >= height && used + IDLE <= self.frame && best.is_none_or(|(_, _, least)| used < least) {
+                best = Some((first, last, used));
+            }
+        }
+        let (first, last, _) = best?;
+        let (top, end) = (self.shelves[first].top, self.shelves[last].top + self.shelves[last].height);
+        self.cells.retain(|_, cell| !(top..end).contains(&usize::from(cell.at[1])));
+        self.pixels[top * SIDE..end * SIDE].fill(0);
+        self.changed(top, end);
+        let rest = end - top - height;
+        // A sliver too low for any letter stays with its neighbour.
+        let height = if rest < 8 { end - top } else { height };
+        let fresh = |top, height| Shelf { top, height, filled: 0, used: 0 };
+        let shelves = [fresh(top, height), fresh(top + height, rest)];
+        self.shelves.splice(first..=last, shelves.into_iter().take(if rest < 8 { 1 } else { 2 }));
+        Some(first)
+    }
+
+    /// Rows `top` to `end` are to be uploaded.
+    fn changed(&mut self, top: usize, end: usize) {
+        self.stamp += 1;
+        self.bands[top / BAND..end.div_ceil(BAND)].fill(self.stamp);
+    }
+
+    fn draw(&mut self, key: Key, spare: bool) -> Option<Cell> {
         if let Some(&cell) = self.cells.get(&key) {
+            let at = self.shelves.partition_point(|s| s.top < usize::from(cell.at[1]));
+            self.shelves[at - 1].used = self.frame;
             return Some(cell);
         }
         if self.blanks.contains(&key) {
             return Some(Cell::default());
-        }
-        if self.full {
-            return None;
         }
         let (pieces, _) = self.shape(key.face, &key.units)?;
         let size = f32::from(key.pixels);
@@ -204,7 +297,8 @@ impl Atlas {
         let mut scaler = self.scale.builder(key.face.font()?).size(size).build();
         let images: Vec<_> = pieces
             .iter()
-            .filter_map(|p| {
+            .enumerate()
+            .filter_map(|(n, p)| {
                 let (x, y) = (p.x * size * narrow, p.y * size);
                 let offset = Vector::new(x.fract(), y.fract());
                 let image = Render::new(&[Source::Outline])
@@ -213,38 +307,41 @@ impl Atlas {
                     .offset(offset)
                     .render(&mut scaler, p.glyph)?;
                 let at = [x.trunc() as i32 + image.placement.left, -(y.trunc() as i32) - image.placement.top];
+                let end = at[1] + image.placement.height as i32;
+                if n > 0 && ((at[1] as f32) < LINE[0] * size - 1. || end as f32 > LINE[1] * size + 1.) {
+                    return None;
+                }
                 (image.placement.width > 0 && image.placement.height > 0).then_some((at, image))
             })
             .collect();
         let mut cell = Cell::default();
-        if !images.is_empty() {
+        // A damaged file can hold outlines of any size.
+        let sane = images.iter().all(|(at, m)| {
+            let most = 4 * i32::from(key.pixels);
+            at.iter().all(|v| v.abs() < most) && (m.placement.width.max(m.placement.height) as i32) < most
+        });
+        if !images.is_empty() && sane {
             let low = |i: usize| images.iter().map(|(at, _)| at[i]).min().unwrap_or(0);
             let (left, top) = (low(0), low(1));
             let right = images.iter().map(|(at, m)| at[0] + m.placement.width as i32).max().unwrap_or(0);
             let bottom = images.iter().map(|(at, m)| at[1] + m.placement.height as i32).max().unwrap_or(0);
             let size = [(right - left) as usize, (bottom - top) as usize];
-            let Some([x, y]) = self.room(size) else {
-                self.full = true;
-                return None;
-            };
-            if self.pixels.is_empty() {
-                self.pixels.resize(self.side * self.side, 0);
-                self.bands.resize(self.side / BAND, 0);
+            let [x, y] = self.room(size, spare)?;
+            let end = (y + size[1]).next_multiple_of(4 * BAND).min(SIDE) * SIDE;
+            if self.pixels.len() < end {
+                self.pixels.resize(end, 0);
             }
             for (at, image) in &images {
                 let (dx, dy) = (x + (at[0] - left) as usize, y + (at[1] - top) as usize);
                 let width = image.placement.width as usize;
                 for (row, line) in image.data.chunks_exact(width).enumerate() {
-                    let start = (dy + row) * self.side + dx;
+                    let start = (dy + row) * SIDE + dx;
                     for (to, from) in self.pixels[start..start + width].iter_mut().zip(line) {
                         *to = (*to).max(*from);
                     }
                 }
             }
-            self.stamp += 1;
-            for band in y / BAND..=(y + size[1] - 1) / BAND {
-                self.bands[band] = self.stamp;
-            }
+            self.changed(y, y + size[1]);
             cell = Cell { at: [x as u16, y as u16], size: size.map(|v| v as u16), from: [left as i16, top as i16] };
             self.cells.insert(key, cell);
         } else {
@@ -259,26 +356,41 @@ impl Atlas {
     }
 }
 
+fn nothing(text: &[u16]) -> bool {
+    text.first().and_then(|&c| char::from_u32(c.into())).is_some_and(hidden)
+}
+
 /// How far the pen moves after the letter `text` holds with its marks, in ems. None when no
 /// face has it.
 pub fn advance(text: &[u16], weight: u16) -> Option<f64> {
+    if nothing(text) {
+        return Some(0.);
+    }
     atlas().face(units(text), weight).map(|(_, advance)| f64::from(advance))
 }
 
-/// The same letter to draw, at about `pixels` to the em and `narrow` of its width. None while the texture is full: the
-/// next frame has room.
+/// The same letter to draw, at about `pixels` to the em and `narrow` of its width.
 pub fn glyph(text: &[u16], weight: u16, pixels: f64, narrow: f64) -> Option<Drawn> {
+    if nothing(text) {
+        return Some(Drawn::default());
+    }
     let mut atlas = atlas();
     let units = units(text);
     let (face, _) = atlas.face(units, weight)?;
-    let pixels = step(pixels);
-    let narrow = (narrow.clamp(0.5, 1.) * 100.).round() as u8;
-    let cell = atlas.draw(Key { units, face, pixels, narrow })?;
-    let side = atlas.side as f64;
+    let mut key = Key { units, face, pixels: step(pixels, atlas.most), narrow: (narrow.clamp(0.5, 1.) * 100.).round() as u8 };
+    let cell = match atlas.draw(key, false) {
+        Some(cell) => cell,
+        None => {
+            atlas.full = true;
+            key.pixels = key.pixels.min(SPARE);
+            atlas.draw(key, true)?
+        }
+    };
+    let side = SIDE as f64;
     let [x, y] = cell.at.map(f64::from);
     let [w, h] = cell.size.map(f64::from);
     let [left, top] = cell.from.map(f64::from);
-    let em = f64::from(pixels);
+    let em = f64::from(key.pixels);
     Some(Drawn {
         rect: [left, top, left + w, top + h].map(|v| v / em),
         uv: [x / side, y / side, (x + w) / side, (y + h) / side],
@@ -298,51 +410,49 @@ pub fn width(text: &str, weight: u16, tracking: f64) -> f64 {
     width
 }
 
-/// Before a frame's first letter: make room when the last frame ran out of it. The texture
-/// grows once, then starts again with the letters still in use.
+/// Before a frame's first letter. When the last frame's letters did not fit the texture, start
+/// it again, with the largest ones at half their size so that the same letters fit.
 pub fn begin_frame() {
     let mut atlas = atlas();
-    if !atlas.full {
+    let atlas = &mut *atlas;
+    atlas.frame += 1;
+    if !std::mem::take(&mut atlas.full) {
         return;
     }
-    atlas.full = false;
-    if atlas.side < MOST {
-        let (old, side) = (atlas.side, MOST);
-        let mut pixels = vec![0; side * side];
-        for (to, from) in pixels.chunks_exact_mut(side).zip(atlas.pixels.chunks_exact(old)) {
-            to[..old].copy_from_slice(from);
+    let shown: usize = atlas.shelves.iter().filter(|s| s.used + 1 == atlas.frame).map(|s| s.filled * s.height).sum();
+    if shown > SIDE * KEPT / 2 {
+        atlas.most = (atlas.most / 2).max(SPARE);
+    }
+    atlas.pixels.fill(0);
+    atlas.cells.clear();
+    atlas.shelves.clear();
+    atlas.changed(0, atlas.pixels.len() / SIDE);
+}
+
+/// Brings a copy of the texture made at `seen` up to date: `upload` takes each run of changed
+/// rows, its first row and its coverage.
+pub fn with_pixels(seen: &mut u32, mut upload: impl FnMut(usize, &[u8])) {
+    let atlas = atlas();
+    if atlas.stamp == *seen {
+        return;
+    }
+    for (row, count) in band(&atlas.bands, *seen) {
+        let rows = row * SIDE..((row + count) * SIDE).min(atlas.pixels.len());
+        if !rows.is_empty() {
+            upload(row, &atlas.pixels[rows]);
         }
-        atlas.pixels = pixels;
-        atlas.side = side;
-    } else {
-        atlas.pixels.fill(0);
-        atlas.cells.clear();
-        atlas.shelves.clear();
-        atlas.bottom = 0;
     }
-    atlas.stamp += 1;
-    let (stamp, count) = (atlas.stamp, atlas.side / BAND);
-    atlas.bands = vec![stamp; count];
+    *seen = atlas.stamp;
 }
 
-/// Calls `upload` with the side of the texture and its coverage when a copy made at `seen`
-/// is out of date, and brings `seen` up to date. `band` tells which rows changed.
-pub fn with_pixels(seen: &mut u32, upload: impl FnOnce(usize, &[u8], &[u32])) {
-    let atlas = atlas();
-    if atlas.stamp != *seen {
-        upload(atlas.side, &atlas.pixels, &atlas.bands);
-        *seen = atlas.stamp;
-    }
-}
-
-/// The side and coverage of the texture, for a text composed on the processor.
-pub fn read_pixels<T>(read: impl FnOnce(usize, &[u8]) -> T) -> T {
-    let atlas = atlas();
-    read(if atlas.pixels.is_empty() { 0 } else { atlas.side }, &atlas.pixels)
+/// The coverage of the texture's first rows, all that hold a glyph, for a text composed on
+/// the processor.
+pub fn read_pixels<T>(read: impl FnOnce(&[u8]) -> T) -> T {
+    read(&atlas().pixels)
 }
 
 /// The runs of rows changed since `seen`, as first row and count.
-pub fn band(bands: &[u32], seen: u32) -> impl Iterator<Item = (usize, usize)> + '_ {
+fn band(bands: &[u32], seen: u32) -> impl Iterator<Item = (usize, usize)> + '_ {
     let mut at = 0;
     std::iter::from_fn(move || {
         while at < bands.len() && bands[at] <= seen {

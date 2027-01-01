@@ -44,6 +44,9 @@ where
         }
         // Mapped when a text first has such a character.
         fonts.load_fonts_from_paths(bfe_text::cjk_file());
+        if fonts.family_id(family).is_none() {
+            bfe_text::cjk(); // Says once what is wrong with the file, in the menus as in a battle.
+        }
     }
     let ours: Vec<_> = bfe_text::SMALL_FAMILIES.into_iter().chain([family]).filter_map(|name| fonts.family_id(name)).collect();
     for generic in [GenericFamily::SansSerif, GenericFamily::SystemUi] {

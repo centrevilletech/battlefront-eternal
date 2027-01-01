@@ -80,3 +80,40 @@ fn a_warm_line_allocates_nothing() {
     assert_eq!(frame(), first);
     assert_eq!(bfe_test_alloc::thread_allocations(), before);
 }
+
+#[test]
+fn a_long_word_costs_as_much_a_letter_as_a_short_one() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut font = font();
+    font.complete(9, 600, 1.);
+    let time = |count: usize| {
+        let word = vec![u16::from(b'x'); count];
+        (0..30).map(|_| {
+            let began = std::time::Instant::now();
+            assert!(font.width(std::hint::black_box(&word), 1., 1.) > 0.);
+            began.elapsed().as_secs_f64()
+        }).fold(f64::MAX, f64::min)
+    };
+    let (short, long) = (time(128), time(4096));
+    assert!(long < short * 32. * 4., "{short} {long}");
+}
+
+#[test]
+fn a_font_without_an_accent_gives_the_whole_word_to_our_face() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut font = font();
+    font.glyphs.remove(&0xe9);
+    font.complete(9, 600, 1.);
+    let pages = |font: &Font, text: &str| {
+        let mut out = Vec::new();
+        font.layout([0.; 2], &units(text), 0, 1., 1., 1., |g, _| out.push(g.page));
+        out
+    };
+    assert_eq!(pages(&font, "café or"), [9, 9, 9, 9, 4, 4]);
+    assert_eq!(pages(&font, "cafe\u{301} or"), [9, 9, 9, 9, 4, 4]);
+    // No font has these: a question mark of the game's own, and nothing for a mere control.
+    assert_eq!(pages(&font, "ب😃"), [4, 4]);
+    assert_eq!(pages(&font, "a\u{202e}b"), [4, 4]);
+    font.glyphs.remove(&63);
+    assert_eq!(pages(&font, "ب"), [9]);
+}

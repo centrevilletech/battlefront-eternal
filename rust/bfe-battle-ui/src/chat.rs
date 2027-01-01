@@ -134,7 +134,8 @@ impl ChatLog {
     ///
     /// Control characters (`<= 0x1F` and `0x7F`) in `text` are replaced with spaces before trimming
     /// and truncating to [`CHAT_LIMIT`] (`240`) characters, while control characters in `name` are
-    /// stripped outright and capped at 48 characters. Empty post-trim messages are dropped.
+    /// stripped outright and capped at 48 characters. Characters that draw nothing, such as those
+    /// that turn the writing direction, are left out of both. Empty post-trim messages are dropped.
     pub fn receive(
         &mut self,
         channel_name: &str,
@@ -146,6 +147,7 @@ impl ChatLog {
         // Replace ASCII control characters in message text with spaces (`replace(/[\x00-\x1f\x7f]/g, ' ')`).
         let clean_text: String = text
             .chars()
+            .filter(|&c| c.is_control() || !bfe_text::hidden(c))
             .map(|c| {
                 if (c as u32) <= 0x1f || (c as u32) == 0x7f {
                     ' '
@@ -161,7 +163,7 @@ impl ChatLog {
         // Strip ASCII control characters from speaker names (`replace(/[\x00-\x1f\x7f]/g, '')`).
         let clean_name: String = name
             .chars()
-            .filter(|&c| (c as u32) > 0x1f && (c as u32) != 0x7f)
+            .filter(|&c| !bfe_text::hidden(c))
             .take(48)
             .collect();
         let msg = ChatMessage {
@@ -365,6 +367,14 @@ pub fn route_battle_key(
 #[cfg(test)]
 mod transport_tests {
     use super::*;
+
+    #[test]
+    fn a_line_cannot_turn_the_writing_direction_or_hide_characters() {
+        let mut log = ChatLog::new();
+        let line = log.receive("global", "Ce\u{202e}dar\u{200b}\u{2066}", "ho\u{202e}ld\u{200d} ที่ นำ้\u{feff}", 0.).unwrap();
+        assert_eq!((line.name.as_str(), line.text.as_str()), ("Cedar", "hold ที่ นำ้"));
+        assert!(log.receive("global", "Cedar", "\u{202e}\u{200b}", 0.).is_none());
+    }
 
     #[test]
     fn a_line_is_its_channel_and_speaker_then_its_text() {

@@ -341,6 +341,8 @@ pub struct Own {
     narrow: f64,
     /// Sizes of Thai and of Chinese, Japanese and Korean, which fill more of the line.
     tall: [f64; 2],
+    /// The letters below U+0220 the game's font has, one bit each.
+    held: [u32; 17],
 }
 impl Own {
     /// The em and width of the letter `code` begins.
@@ -349,6 +351,33 @@ impl Own {
             0xe00..=0xe7f => (self.tall[0], 1.),
             0x1100..=0x11ff | 0x2e80.. => (self.tall[1], 1.),
             _ => (self.em, self.narrow),
+        }
+    }
+    fn step(&self, text: &[u16], scale: f64, spacing: f64) -> f64 {
+        if bfe_text::hidden(char::from_u32(text[0].into()).unwrap_or(' ')) {
+            return 0.;
+        }
+        let (em, narrow) = self.size(text[0]);
+        bfe_text::advance(text, self.weight).map_or(0., |v| v * em * narrow * scale + spacing)
+    }
+    /// Emits the picture of one letter and its marks; returns its step.
+    fn draw(
+        &self, text: &[u16], [pen, y]: [f64; 2], scale: f64, spacing: f64, unit: f64, emit: &mut impl FnMut(&Glyph, [f64; 4]),
+    ) -> f64 {
+        let (em, narrow) = self.size(text[0]);
+        let em = em * scale;
+        let drawn = bfe_text::glyph(text, self.weight, em * unit, narrow);
+        if let Some(g) = drawn.filter(|g| g.uv[0] < g.uv[2]) {
+            let base = y + self.baseline * scale;
+            let [l, t, r, b] = g.rect.map(|v| v * em);
+            emit(&Glyph { page: self.page, uv: g.uv, ..Glyph::default() }, [pen + l, base + t, pen + r, base + b]);
+        }
+        self.step(text, scale, spacing)
+    }
+    fn holds(&self, glyphs: &HashMap<u16, Glyph>, code: u16) -> bool {
+        match self.held.get(usize::from(code / 32)) {
+            Some(bits) => bits >> (code % 32) & 1 != 0,
+            None => glyphs.contains_key(&code),
         }
     }
 }
@@ -363,9 +392,81 @@ impl Default for Font {
         Self { height: 18., glyphs: HashMap::new(), own: None }
     }
 }
-/// A letter of an alphabet, which joins its neighbours into a word; not Thai, Han or kana.
+/// A letter of an alphabet or an accent on it, which join into a word; not Thai, Han or kana.
 fn letter(code: u16) -> bool {
-    matches!(code, 0x41..=0x5a | 0x61..=0x7a | 0xc0..=0xd6 | 0xd8..=0xf6 | 0xf8..=0x24f | 0x370..=0x52f | 0x1e00..=0x1fff)
+    matches!(code, 0x41..=0x5a | 0x61..=0x7a | 0xc0..=0xd6 | 0xd8..=0xf6 | 0xf8..=0x24f | 0x300..=0x36f | 0x370..=0x52f | 0x1e00..=0x1fff)
+}
+
+/// What a unit of a text draws.
+enum Part<'a> {
+    /// The game font's glyph.
+    Game(&'a Glyph),
+    /// Our face's picture of this many units.
+    Own(&'a Own, usize),
+    /// Our face's question mark: no font at hand has the character.
+    Unknown(&'a Own),
+    /// Nothing: it is drawn with the unit before it, or the font alone lacks it.
+    Nothing,
+}
+const UNKNOWN: u16 = b'?' as u16;
+
+/// Reads a text in order and decides once for each word which face writes it. A word never
+/// mixes the two.
+pub struct Reader<'a> {
+    font: &'a Font,
+    text: &'a [u16],
+    word: std::ops::Range<usize>,
+    /// Whether our face writes the word.
+    ours: bool,
+}
+impl<'a> Reader<'a> {
+    fn part(&mut self, i: usize) -> Part<'a> {
+        let font = self.font;
+        let code = self.text[i];
+        let game = || font.glyphs.get(&code);
+        let Some(own) = &font.own else { return game().map_or(Part::Nothing, Part::Game) };
+        let ours = letter(code) && self.ours(own, i);
+        let single = self.text.get(i + 1).is_none_or(|&next| next < 0x300) && code < 0x300;
+        let count = if single { 1 } else { bfe_text::cluster(self.text, i) };
+        if let Some(glyph) = (!ours && count == 1).then(game).flatten() {
+            return Part::Game(glyph);
+        }
+        let text = &self.text[i..i + count];
+        if count == 0 {
+            Part::Nothing
+        } else if bfe_text::advance(text, own.weight).is_some() {
+            Part::Own(own, count)
+        } else if char::from_u32(code.into()).is_some_and(|ch| bfe_text::joins(ch) || ch.is_whitespace()) {
+            font.glyphs.get(&32).map_or(Part::Nothing, Part::Game)
+        } else {
+            font.unknown().map_or(Part::Unknown(own), Part::Game)
+        }
+    }
+    /// Whether our face writes the word around `i`: the game's font lacks a letter of it, or
+    /// the letters of the display language.
+    fn ours(&mut self, own: &Own, i: usize) -> bool {
+        if !self.word.contains(&i) {
+            let (before, after) = self.text.split_at(i);
+            let start = i - before.iter().rev().take_while(|&&c| letter(c)).count();
+            let end = i + after.iter().take_while(|&&c| letter(c)).count();
+            let needed = bfe_text::needed_letter();
+            let held = |code| own.holds(&self.font.glyphs, code);
+            self.ours = needed != 0 && !held(needed) || !self.text[start..end].iter().all(|&code| held(code));
+            self.word = start..end;
+        }
+        self.ours
+    }
+    /// How far the pen moves over the unit at `i`: each advance rounds on its own, including
+    /// scaled countdown and stat text. Our face keeps its exact advances. A mark on the letter
+    /// before it adds nothing, nor does a character this font lacks when it stands alone.
+    pub fn step(&mut self, i: usize, scale: f64, spacing: f64) -> f64 {
+        match self.part(i) {
+            Part::Nothing => 0.,
+            Part::Game(g) => (g.advance * scale + 0.5).floor() + spacing,
+            Part::Own(own, count) => own.step(&self.text[i..i + count], scale, spacing),
+            Part::Unknown(own) => own.step(&[UNKNOWN], scale, spacing),
+        }
+    }
 }
 impl Font {
     /// Add our face, as large as this font's capitals and on its baseline.
@@ -383,53 +484,34 @@ impl Font {
         });
         let narrow = if ours > 0. { (theirs / ours).clamp(0.82, 1.) } else { 1. };
         let tall = [em.min(self.height / 1.15), (em * 0.9).min(self.height)];
-        self.own = Some(Own { page, weight, unit, em, baseline: bottom, narrow, tall });
+        let mut held = [0; 17];
+        for &code in self.glyphs.keys() {
+            if let Some(bits) = held.get_mut(usize::from(code / 32)) {
+                *bits |= 1 << (code % 32);
+            }
+        }
+        self.own = Some(Own { page, weight, unit, em, baseline: bottom, narrow, tall, held });
     }
-    /// The units our face draws together from `i`, when the letter there is not this font's:
-    /// it lacks the letter or the marks on it, another letter of the same word, or the letters
-    /// of the display language. A word never mixes the two faces.
-    fn own(&self, text: &[u16], i: usize) -> Option<(Own, usize)> {
-        let own = self.own?;
-        let code = text[i];
-        let count = bfe_text::cluster(text, i);
-        let needed = bfe_text::needed_letter();
-        let theirs = count == 1 && self.glyphs.contains_key(&code)
-            && (!letter(code) || (needed == 0 || self.glyphs.contains_key(&needed)) && self.spells(text, i));
-        (!theirs).then_some((own, count))
+    /// The glyph that stands for a character no font at hand has.
+    fn unknown(&self) -> Option<&Glyph> {
+        [0xfffd, UNKNOWN].into_iter().find_map(|code| self.glyphs.get(&code))
     }
-    /// Whether this font has every letter of the word around `i`. Its first 256 characters are
-    /// taken as read: only a letter beyond them is looked up.
-    fn spells(&self, text: &[u16], i: usize) -> bool {
-        let held = |&c: &u16| c < 0x100 || self.glyphs.contains_key(&c);
-        text[i..].iter().take_while(|&&c| letter(c)).all(held)
-            && text[..i].iter().rev().take_while(|&&c| letter(c)).all(held)
+    pub fn reader<'a>(&'a self, text: &'a [u16]) -> Reader<'a> {
+        Reader { font: self, text, word: 0..0, ours: false }
     }
-    /// Whether the text's letter at `i` can be drawn, or belongs to the one before it.
+    /// Whether the text's letter at `i` can be drawn, or belongs to the one before it. One
+    /// that cannot is shown as a question mark.
     pub fn writes(&self, text: &[u16], i: usize) -> bool {
-        match self.own(text, i) {
-            Some((_, 0)) => true,
-            Some((own, count)) => bfe_text::advance(&text[i..i + count], own.weight).is_some(),
-            None => self.glyphs.contains_key(&text[i]),
-        }
-    }
-    /// How far the pen moves over the unit at `i`: each advance rounds on its own, including
-    /// scaled countdown and stat text. Our face keeps its exact advances. A missing glyph and
-    /// a mark on the letter before it add nothing.
-    pub fn step(&self, text: &[u16], i: usize, scale: f64, spacing: f64) -> f64 {
-        match self.own(text, i) {
-            Some((_, 0)) => 0.,
-            Some((own, count)) => bfe_text::advance(&text[i..i + count], own.weight)
-                .map_or(0., |v| {
-                    let (em, narrow) = own.size(text[i]);
-                    v * em * narrow * scale + spacing
-                }),
-            None => self.glyphs.get(&text[i]).map_or(0., |g| (g.advance * scale + 0.5).floor() + spacing),
-        }
+        let Some(own) = &self.own else { return self.glyphs.contains_key(&text[i]) };
+        let count = bfe_text::cluster(text, i);
+        count == 0 || count == 1 && self.glyphs.contains_key(&text[i])
+            || bfe_text::advance(&text[i..i + count], own.weight).is_some()
     }
     // Fonts.width deliberately includes the trailing spacing and rounds each
     // advance separately.
     pub fn width(&self, text: &[u16], scale: f64, spacing: f64) -> f64 {
-        (0..text.len()).fold(0., |width, i| width + self.step(text, i, scale, spacing))
+        let mut reader = self.reader(text);
+        (0..text.len()).fold(0., |width, i| width + reader.step(i, scale, spacing))
     }
     // Fonts.capsMiddle uses the capital A rather than half a line height when
     // available. Flight prompts are capital labels; centring their visible box
@@ -483,27 +565,20 @@ impl Font {
             2 => x - width * 0.5,
             _ => x,
         };
+        let mut reader = self.reader(text);
         for i in 0..text.len() {
-            match self.own(text, i) {
-                Some((_, 0)) => {}
-                Some((own, count)) => {
-                    let (em, narrow) = own.size(text[i]);
-                    let em = em * scale;
-                    let drawn = bfe_text::glyph(&text[i..i + count], own.weight, em * unit, narrow);
-                    if let Some(g) = drawn.filter(|g| g.uv[0] < g.uv[2]) {
-                        let base = y + own.baseline * scale;
-                        let [l, t, r, b] = g.rect.map(|v| v * em);
-                        emit(&Glyph { page: own.page, uv: g.uv, ..Glyph::default() }, [pen + l, base + t, pen + r, base + b]);
-                    }
-                }
-                None => {
-                    if let Some(g) = self.glyphs.get(&text[i]).filter(|g| g.bounds[0] < g.bounds[2]) {
+            pen += match reader.part(i) {
+                Part::Nothing => 0.,
+                Part::Own(own, count) => own.draw(&text[i..i + count], [pen, y], scale, spacing, unit, &mut emit),
+                Part::Unknown(own) => own.draw(&[UNKNOWN], [pen, y], scale, spacing, unit, &mut emit),
+                Part::Game(g) => {
+                    if g.bounds[0] < g.bounds[2] {
                         let r = g.scaled_bounds(scale);
                         emit(g, [pen + r[0], y + r[1], pen + r[2], y + r[3]]);
                     }
+                    (g.advance * scale + 0.5).floor() + spacing
                 }
-            }
-            pen += self.step(text, i, scale, spacing);
+            };
         }
     }
 }

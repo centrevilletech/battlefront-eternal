@@ -18,17 +18,26 @@ For Polish and Turkish it checks the language's letters even in words spelled
 with ASCII alone. Names and chat may use these scripts in every language.
 
 `bfe-text` draws a glyph when a text first needs it, at the size it is shown,
-into a 1024 × 1024 texture. When full, the atlas skips new glyphs until the
-next frame, when it grows to 2048 × 2048 or clears if already at that size.
-Blank glyphs use a separate cache of up to 512 entries. Renderers copy
-changed bands of 64 rows. Reusing cached glyphs and line breaks with a
-retained HUD batch avoids allocations. Slint scans the CJK collection
+into one 2048 × 2048 single-channel texture. Renderers copy only the rows that
+changed. When the texture is full, the shelves that no text used for the longest
+time are emptied for new glyphs; letters on the screen keep their places. If one
+frame asks for more than fits, its remaining letters use a reserved strip at a
+smaller size, and the atlas starts afresh in the next frame. Reusing cached glyphs
+and line breaks with a retained HUD batch avoids allocations. Blank glyphs use a
+separate cache of up to 512 entries. Slint scans the CJK collection
 (`resources/fonts/noto-sans-cjk.ttc`) during setup. The HUD maps it on demand.
+
+Names and chat may hold anything. A letter keeps at most two different visible
+marks, which is what Vietnamese and Thai need, and none reaches further than Thai's own
+tones, so a pile of marks stays in its line. Writing direction controls and zero-width characters draw nothing. A
+character without a glyph, also because the CJK file is missing or damaged, draws
+the game font's replacement character or a question mark. The log names the file
+once.
 
 Rules for new text:
 
-- Measure with the font that draws: `Font::width`, `Font::step`, and
-  `bfe_text::width` for the page labels.
+- Measure with the font that draws: `Font::width`, `Font::reader` for single
+  letters of a text, and `bfe_text::width` for the page labels.
 - Wrap with `bfe_text::breaks` or `bfe_text::words`. Thai has no spaces between
   words, and Chinese and Japanese may not start a line with a closing mark.
 - Use `bfe_text::upper` and `bfe_text::lower` for display text, or
