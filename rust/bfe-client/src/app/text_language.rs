@@ -221,8 +221,8 @@ mod tests {
         let mut found = Vec::new();
         namers(&source, &mut found);
         found.sort();
-        // battle.rs hands its key to the HUD, which names it; this file holds the tests.
-        assert_eq!(found, ["battle.rs", "control_strings.rs", "hud.rs", "screens.rs", "text_language.rs"]);
+        // battle.rs hands its key to the HUD, which names it; control_capture.rs asks in a test.
+        assert_eq!(found, ["battle.rs", "control_capture.rs", "control_strings.rs", "hud.rs", "screens.rs", "text_language.rs"]);
     }
 
     #[test]
