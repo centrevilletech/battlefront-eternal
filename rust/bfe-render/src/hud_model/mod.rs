@@ -365,7 +365,7 @@ impl HudModel {
     pub fn add_text(&mut self, text: &str, uppercase: bool) -> u32 {
         let id = self.texts.len();
         self.texts.push(if uppercase {
-            text.to_uppercase().encode_utf16().collect()
+            bfe_text::upper(text).encode_utf16().collect()
         } else {
             text.encode_utf16().collect()
         });

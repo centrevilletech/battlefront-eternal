@@ -268,7 +268,7 @@ impl StatsPage {
             fade,
         );
         if self.is_details {
-            let name_upper = subject_name.unwrap_or("").to_uppercase();
+            let name_upper = bfe_text::upper(subject_name.unwrap_or(""));
             ClassicScoreboardView::draw_flashy_text(
                 surface,
                 batch,
@@ -311,7 +311,7 @@ impl StatsPage {
                 1.0,
             );
             if !row.value.is_empty() {
-                let val_upper = row.value.to_uppercase();
+                let val_upper = bfe_text::upper(&row.value);
                 ClassicScoreboardView::draw_flashy_text(
                     surface,
                     batch,
@@ -485,7 +485,7 @@ impl ClassicScoreboardView {
         let list = layout.side(side);
         let side_idx = if side == 2 { 1 } else { 0 };
         if let Some(team) = &model.titles[side_idx] {
-            let title = format!("{} : {}", team.name.to_uppercase(), team.reinforcements);
+            let title = format!("{} : {}", bfe_text::upper(&team.name), team.reinforcements);
             surface.draw_text(
                 batch,
                 m,

@@ -372,11 +372,11 @@ pub fn wrap_lines(text: &str, max_width: f64, mut measure: impl FnMut(&str) -> f
     for raw_para in text.split('\n') {
         let para = raw_para.trim_end_matches('\r');
         let mut line = String::new();
-        for word in para.split_whitespace() {
+        for (word, spaced) in bfe_text::words(para) {
             if line.is_empty() {
                 line.push_str(word);
             } else {
-                let candidate = format!("{} {}", line, word);
+                let candidate = format!("{line}{}{word}", if spaced { " " } else { "" });
                 if measure(&candidate) > max_width {
                     out.push(line);
                     line = word.to_string();
@@ -448,6 +448,9 @@ fn wrap_paragraph(
     let mut line_end = 0usize;
     let mut has_line = false;
     let mut i = start;
+    let mut breaks = [false; 512];
+    bfe_text::breaks(&text[start..end], &mut breaks);
+    let breaks_at = |i: usize| breaks.get(i - start) == Some(&true);
     // Scan whitespace-delimited words within the paragraph and pack as many
     // words onto the current line as fit within `max_width`.
     while i < end {
@@ -458,7 +461,8 @@ fn wrap_paragraph(
             break;
         }
         let word_start = i;
-        while i < end && text[i] != b' ' as u16 && text[i] != b'\t' as u16 {
+        i += 1;
+        while i < end && text[i] != b' ' as u16 && text[i] != b'\t' as u16 && !breaks_at(i) {
             i += 1;
         }
         let word_end = i;
@@ -644,13 +648,13 @@ impl TitleIntro {
 #[inline]
 pub fn encode_utf16_into(s: &str, uppercase: bool, out: &mut Vec<u16>) {
     out.clear();
-    for u in s.encode_utf16() {
-        let c = if uppercase && (b'a' as u16..=b'z' as u16).contains(&u) {
-            u - 32
-        } else {
-            u
-        };
-        out.push(c);
+    if uppercase {
+        let mut units = [0; 2];
+        for c in s.chars().flat_map(bfe_text::upper_char) {
+            out.extend_from_slice(c.encode_utf16(&mut units));
+        }
+    } else {
+        out.extend(s.encode_utf16());
     }
 }
 

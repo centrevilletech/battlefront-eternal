@@ -304,6 +304,7 @@ impl OwnedUiSurface {
             Font {
                 height: line_h,
                 glyphs,
+                own: None,
             }
         };
         let fonts = [

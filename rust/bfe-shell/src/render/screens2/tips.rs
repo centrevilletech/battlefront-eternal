@@ -60,19 +60,20 @@ pub fn wrap_bitmap_tip(text: &str, font: &Font, width: f64) -> Vec<Vec<u16>> {
         let mut row = Vec::new();
         let mut used = 0.;
         let space = font.width(&[32], 1., 0.);
-        for word in paragraph.split_whitespace() {
+        for (word, spaced) in bfe_text::words(paragraph) {
             let word: Vec<_> = word.encode_utf16().collect();
+            let space = if spaced { space } else { 0. };
             if !row.is_empty() {
                 if used + space + font.width(&word, 1., 0.) > width {
                     lines.push(std::mem::take(&mut row));
                     used = 0.;
-                } else {
+                } else if spaced {
                     row.push(32);
                     used += space;
                 }
             }
-            for ch in word {
-                let advance = font.width(std::slice::from_ref(&ch), 1., 0.);
+            for (i, &ch) in word.iter().enumerate() {
+                let advance = font.step(&word, i, 1., 0.);
                 if !row.is_empty() && used + advance > width {
                     lines.push(std::mem::take(&mut row));
                     used = 0.;
@@ -112,6 +113,11 @@ pub fn tip_pages(text: &str, mut fits: impl FnMut(&str) -> bool) -> Vec<Range<us
             chunk
                 .rmatch_indices(char::is_whitespace)
                 .find_map(|(i, ch)| (!chunk[..i].trim().is_empty()).then_some(from + i + ch.len()))
+                .or_else(|| {
+                    // No spaces: between the words of Thai, the characters of Chinese or Japanese.
+                    let last = bfe_text::words(chunk).pop()?.0.len();
+                    (last < chunk.len()).then_some(limit - last)
+                })
                 .unwrap_or(limit)
         };
         pages.push(from..cut);

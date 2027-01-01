@@ -274,7 +274,7 @@ impl Catalog {
             let mut candidates: HashMap<String, Option<String>> = HashMap::new();
             for (id, label) in &english {
                 let Some(value) = local.get(id).filter(|v| !v.trim().is_empty()) else { continue };
-                for (key, translation) in [(label.clone(), value.clone()), (label.to_uppercase(), value.to_uppercase())] {
+                for (key, translation) in [(label.clone(), value.clone()), (label.to_uppercase(), bfe_text::upper(value))] {
                     candidates.entry(key).and_modify(|previous| {
                         if previous.as_ref() != Some(&translation) { *previous = None; }
                     }).or_insert(Some(translation));

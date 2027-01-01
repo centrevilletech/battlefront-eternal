@@ -7,6 +7,7 @@ publish = false
 description = "Battle renderer: the static world and soldiers drawn through glow"
 
 [dependencies]
+bfe-text = { path = "../bfe-text" }
 three = { path = "../three" }
 v8math = { path = "../v8math" }
 jsrt = { path = "../jsrt" }

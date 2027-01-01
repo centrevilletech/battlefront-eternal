@@ -175,12 +175,10 @@ pub fn wrap_name(caption: &str, limit: f64, measure: &dyn Fn(&str) -> f64) -> [S
         return [caption.to_string(), String::new()];
     }
     let mut best: Option<(f64, [String; 2])> = None;
-    for (at, c) in caption.char_indices() {
-        let (first, second) = match c {
-            ' ' => (&caption[..at], &caption[at + 1..]),
-            '-' => (&caption[..at + 1], &caption[at + 1..]),
-            _ => continue,
-        };
+    let hyphens = caption.match_indices('-').map(|(at, _)| at + 1);
+    let words = bfe_text::words(caption).into_iter().map(|(word, _)| word.as_ptr().addr() - caption.as_ptr().addr());
+    for at in words.chain(hyphens) {
+        let (first, second) = caption.split_at(at);
         let (first, second) = (first.trim_end(), second.trim_start());
         if first.is_empty() || second.is_empty() {
             continue;
