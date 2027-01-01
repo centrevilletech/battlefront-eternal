@@ -40,6 +40,29 @@ class RatchetTest(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 budgets.check(path, lower, "missing-base")
 
+    def test_measured_owners_alone_must_match_and_the_file_still_may_not_grow(self):
+        """build/ci/quick.sh measures only the packages a change can affect."""
+        with tempfile.TemporaryDirectory() as tmp, patch.object(budgets, "ROOT", Path(tmp)):
+            def git(*args):
+                subprocess.run(["git", "-C", tmp, *args], check=True, capture_output=True)
+
+            git("init", "-q")
+            path = "budget.json"
+            file = Path(tmp) / path
+            before = {"measured": {"wide": 2}, "other": {"wide": 5}}
+            file.write_text(json.dumps(before))
+            git("add", path)
+            git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base")
+            budgets.check(path, {"measured": {"wide": 2}}, "HEAD", owners={"measured"})
+            with self.assertRaisesRegex(ValueError, "must match"):
+                budgets.check(path, {"measured": {"wide": 2}}, "HEAD")
+            with self.assertRaisesRegex(ValueError, "must match"):
+                budgets.check(path, {"measured": {"wide": 1}}, "HEAD", owners={"measured"})
+            # An entry the change did not measure still may not grow since the base.
+            file.write_text(json.dumps({"measured": {"wide": 2}, "other": {"wide": 6}}))
+            with self.assertRaisesRegex(ValueError, "grew"):
+                budgets.check(path, {"measured": {"wide": 2}}, "HEAD", owners={"measured"})
+
     def test_split_package_keeps_the_total(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(budgets, "ROOT", Path(tmp)), \
                 patch.object(budgets, "SPLITS", {"part": "whole"}):

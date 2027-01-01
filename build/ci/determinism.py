@@ -64,6 +64,8 @@ def measure(manifest_dir=None, whole=WHOLE, modules=None, mir=None):
     modules = MODULES if modules is None else modules
     mir = MIR if mir is None else mir
     packages = list(whole) + list(modules)
+    if not packages:
+        return {}
     by_name = {p["name"]: p for p in lints.packages_by_id(manifest_dir).values()}
     directories = {name: Path(by_name[name]["manifest_path"]).parent.relative_to(manifest_dir).as_posix() + "/"
                    for name in packages}
@@ -82,7 +84,8 @@ def measure(manifest_dir=None, whole=WHOLE, modules=None, mir=None):
         if package not in totals or not in_scope(modules.get(package), directories[package], file_name):
             continue
         totals[package][rule] = totals[package].get(rule, 0) + 1
-    for package, found in lints.hash_iteration(mir, manifest_dir).items():
+    # No package: cargo build would build the whole workspace.
+    for package, found in (lints.hash_iteration(mir, manifest_dir) if mir else {}).items():
         if found:
             totals[package][HASH_RULE] = len(found)
     return totals
@@ -94,8 +97,18 @@ if __name__ == "__main__":
     parser.add_argument("--show", action="store_true", help="print the measured counts")
     parser.add_argument("--lower", action="store_true", help="write lower counts as the budget")
     parser.add_argument("--reset", action="store_true", help="write the measured counts (merging two budgeted trees)")
+    parser.add_argument("--only", action="append", default=[],
+                        help="measure only this package (repeat; with --base: build/ci/quick.sh)")
     args = parser.parse_args()
-    totals = measure()
+    known = set(WHOLE) | set(MODULES)
+    if args.only and (args.show or args.lower or args.reset or set(args.only) - known):
+        parser.error("--only takes packages of the budget, and only with --base")
+    if args.only:
+        totals = measure(whole=[p for p in WHOLE if p in args.only],
+                         modules={p: m for p, m in MODULES.items() if p in args.only},
+                         mir=[p for p in MIR if p in args.only])
+    else:
+        totals = measure()
     if args.show:
         print(json.dumps(totals, indent=2, sort_keys=True))
     elif args.lower or args.reset:
@@ -103,4 +116,4 @@ if __name__ == "__main__":
     elif not args.base:
         parser.error("--base is required")
     else:
-        budgets.check(BUDGET, totals, args.base)
+        budgets.check(BUDGET, totals, args.base, owners=set(args.only) or None)
