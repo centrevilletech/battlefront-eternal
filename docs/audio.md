@@ -925,6 +925,13 @@ The 2004 control path, mixer, and movie muting are unchanged.
   follow the soldier's position and the sound's own distance limit. When the
   voices run out, another soldier's steps give way to every sound that is not
   at least 20 dB quieter.
+  After Preview 508, a class uses its own `FoleyFXClass` ahead of its
+  ancestors'. When several `FoleyFXGroup` tables name the same surface,
+  the last table with a matching entry wins. If a soldier requests another
+  army's missing set, Enhanced can use the same set under the soldier's
+  own army prefix when a fellow infantry unit uses it in this battle.
+  Classic leaves the missing set silent. A class that names no set stays
+  silent in both modes.
 - **Stealth field.** Switching on a stealth field plays its weapon's
   `FireSound` at the soldier, together with the weapon's fire clip on his
   body and first-person arms. It makes no muzzle flash. The player's own
