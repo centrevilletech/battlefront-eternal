@@ -4,6 +4,7 @@
   "bfe-server test next_battle": "asserts real waits of the server program (results, votes); 2 of 12 failed under heavy load",
   "bfe-server test server_tests": "asserts real deadlines and intervals of the server program",
   "bfe-client lib bfe_client": "its played online tests run a server and clients on real clocks",
+  "bfe-client-core lib bfe_client_core": "a harness filter keeps this program whole, including any played tests",
   "bfe-client-core lib bfe_client_core [played]": "the client's played online tests (a server and clients on real clocks) since the client split; its stepped poor link tests run apart"
  },
  "parts": {

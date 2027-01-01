@@ -808,7 +808,8 @@ def main():
         metadata = cargo_metadata(cargo_args)
         expected, doc_libraries = expected_programs(metadata, cargo_args)
         _, targets = without_targets(cargo_args)
-        doc_libraries = doc_selection(doc_libraries, explicit=options.doc)
+        if not targets or options.doc:
+            doc_libraries = doc_selection(doc_libraries, explicit=options.doc)
         built = build(cargo_args)
         print(f"\n==> Built in {time.monotonic() - started:.0f}s", flush=True)
         programs = split_parts(inventory(metadata, expected, built, recorded_runs(cargo_args, harness_args)), parts)
