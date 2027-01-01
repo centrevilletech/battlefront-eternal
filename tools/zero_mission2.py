@@ -751,6 +751,12 @@ def music_cached(root, recorded, game):
         and t["file"][1:] in files and files[t["file"][1:]][1] > 0 for t in tracks)
 
 
+def menu_first(extras):
+    """The optional steps with the menu's own music and movies first: a library of this game alone
+    has opened its menu by now, and it stays silent until they are there."""
+    return sorted(extras, key=lambda item: not item[0].startswith(("music:", "movies:")))
+
+
 def prepare_opening(args, *, initializing=False):
     """Prepare every listed mission together so an army shared by several has every roster."""
     from prepare import (Ran, SoundStage, cause, clear_stream_sessions, deferring_extras, emit, ffmpeg_ok,
@@ -1381,6 +1387,7 @@ def prepare_opening(args, *, initializing=False):
                 waiting_maps.append((item, started))
             else:
                 finish(item, result, started)
+            return result
 
         core = sorted((s for s in pending if s[1] == "core"), key=run_order)
         if pending or removed:
@@ -1402,7 +1409,7 @@ def prepare_opening(args, *, initializing=False):
                         return Staged(Ran(False, [str(error)]), here.work)
                 return (*item[:5], run, *item[6:])
 
-            run_steps([in_workspace(s) for s in core], args.jobs, step_ended)
+            run_steps([in_workspace(s) for s in core], args.jobs, step_ended, stop_when_full=True)
             if waiting_maps:
                 if blocked_maps:
                     blocked_maps.update(item[0] for item, _ in waiting_maps)
@@ -1452,7 +1459,8 @@ def prepare_opening(args, *, initializing=False):
             if ready and not errors:
                 from zero_sound2 import prepare_voices
                 prepare_voices(GAME, PUBLIC / "audio")
-        run_steps([s for s in pending if s[1] == "extra"], args.jobs, finish, workers=2)
+        run_steps(menu_first([s for s in pending if s[1] == "extra"]), args.jobs, finish, workers=2,
+                  stop_when_full=True)
     if keep:
         # Optional steps whose tools this computer lacks leave the sound Classic, not the game unprepared.
         skipped = [key for key in skipped if not key.startswith("audio:")]

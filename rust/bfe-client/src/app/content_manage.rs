@@ -259,14 +259,12 @@ impl ContentManager {
         };
         let mut out = Vec::new();
         if health.swbf1.enhanced_sound_off()
-            && !self.pending_sound.contains(&GameFamily::Swbf1)
             && self.runnable_copy(setup, GameFamily::Swbf1).is_some()
         {
             out.push(GameFamily::Swbf1);
         }
         if setup.two_games
             && health.swbf2.enhanced_sound_off()
-            && !self.pending_sound.contains(&GameFamily::Swbf2)
             && self.runnable_copy(setup, GameFamily::Swbf2).is_some()
         {
             out.push(GameFamily::Swbf2);
@@ -393,8 +391,10 @@ impl ContentManager {
             ));
         }
         if let Some(choice) = FamilyChoice::from_list(&sound_addable) {
+            // What the menus are making can be finished here in one go instead.
+            let pending = sound_addable.iter().all(|family| self.pending_sound.contains(family));
             out.push(button(
-                "ADD ENHANCED SOUND",
+                if pending { "FINISH ENHANCED SOUND" } else { "ADD ENHANCED SOUND" },
                 Action::SelectReprepare(ReprepareTarget::AddSound(choice)),
             ));
         }
@@ -694,7 +694,7 @@ impl ContentManager {
         let method = if target.is_beside_and_swap() {
             "Builds fresh in a temporary folder beside your current library and swaps it in only after every file verifies. Your current library stays untouched and playable if you cancel."
         } else if matches!(target, ReprepareTarget::AddSound(_)) {
-            "Adds Enhanced Sound to your existing prepared library without rebuilding maps or armies. Cancelling leaves your Classic sound playable."
+            "Adds Enhanced Sound to your existing prepared library without rebuilding maps or armies. Cancelling leaves your Classic Sound playable."
         } else if in_library_only {
             "Updates older Battlefront II (2005) gameplay files directly inside your prepared library without needing your original game folder. Takes a few seconds and keeps shared links safe."
         } else {
@@ -810,13 +810,13 @@ fn check_expected_bytes(family: GameFamily, check: Option<&Value>, enhanced_soun
 }
 
 fn sound_status(enhanced: bool, pending: bool) -> &'static str {
-    if enhanced {
+    super::text_language::caption(if enhanced {
         "Enhanced Sound on"
     } else if pending {
         "Enhanced Sound pending"
     } else {
-        "Classic sound only"
-    }
+        "Classic Sound only"
+    })
 }
 
 fn swbf1_status_line(
@@ -1001,7 +1001,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_sound_resumes_in_the_menu_without_a_duplicate_add_action() {
+    fn pending_sound_resumes_in_the_menu_or_is_finished_here_in_one_go() {
         let health = LibraryHealth {
             swbf1: complete_swbf1(false),
             swbf2: swbf2_health(Swbf2Record::Complete, false),
@@ -1010,9 +1010,10 @@ mod tests {
         setup.manage.as_mut().unwrap().pending_sound = vec![GameFamily::Swbf1, GameFamily::Swbf2];
         let view = setup.view();
         assert_eq!(view.facts.iter().filter(|row| row.value.contains("Enhanced Sound pending")).count(), 2);
+        assert!(view.actions.iter().any(|action| action == "FINISH ENHANCED SOUND"));
         assert!(!view.actions.iter().any(|action| action == "ADD ENHANCED SOUND"));
         setup.manage.as_mut().unwrap().pending_sound.pop();
-        assert_eq!(setup.manage.as_ref().unwrap().sound_addable_families(&setup), vec![GameFamily::Swbf2]);
+        assert!(setup.view().actions.iter().any(|action| action == "ADD ENHANCED SOUND"));
     }
 
     #[test]

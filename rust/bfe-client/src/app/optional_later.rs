@@ -15,6 +15,7 @@
 //! seconds and the menu carries on. A stage that was far too slow on this computer
 //! (`sound_stage::peek`) is not started by itself again. YOUR GAME CONTENT still adds it.
 
+use super::text_language::caption;
 use bfe_desktop::prepare::{PrepareSession, PrepareSnapshot};
 use bfe_family::GameFamily;
 use std::path::{Path, PathBuf};
@@ -539,6 +540,10 @@ pub fn attached_tried(user_data: &Path, content: &Path, generation: Option<u32>)
 #[derive(Default)]
 pub struct Session {
     failed: Vec<(PathBuf, GameFamily)>,
+    /// The folder was in use (tools just stopped still closing it): when it is tried again, and
+    /// how often that happened in a row.
+    waiting: Option<std::time::Instant>,
+    waited: u32,
     pub notices: std::collections::VecDeque<String>,
 }
 
@@ -555,26 +560,50 @@ impl Session {
     /// KEEP_COMPLETE can finish successfully even when individual sound banks failed.
     /// Leave retries to YOUR GAME CONTENT so a bad bank cannot loop at every launch.
     pub fn finish_extras(&mut self, user_data: &Path, content: &Path, family: GameFamily, snapshot: &PrepareSnapshot) {
+        self.waited = 0;
         forget(user_data, content, family);
         if snapshot.steps.iter().any(|step| step.id.starts_with("audio:") && step.status == "failed") {
             let name = super::games::game_name(family);
-            self.notices.push_back(format!(
-                "Some {name} battles use Classic sound because Enhanced Sound could not be prepared. Choose ADD ENHANCED SOUND in YOUR GAME CONTENT to try again."
-            ));
+            self.notices.push_back(caption(
+                "Some {game} battles use the Classic Sound because their Enhanced Sound could not be made. Choose ADD ENHANCED SOUND in YOUR GAME CONTENT to try again."
+            ).replace("{game}", name));
         }
     }
 
-    pub fn fail(&mut self, content: &Path, family: GameFamily, whole: bool) {
+    /// Not tried again before the next launch.
+    pub fn rest(&mut self, content: &Path, family: GameFamily) {
         self.failed.push((content.to_path_buf(), family));
+    }
+
+    /// Whether a run ended because another one still holds the folder: it is tried again shortly,
+    /// for a minute, before that counts as a failure.
+    pub fn wait_for_folder(&mut self, error: Option<&str>) -> bool {
+        if !error.is_some_and(|error| error.starts_with("Another preparation is already")) || self.waited >= 12 {
+            return false;
+        }
+        self.waited += 1;
+        self.waiting = Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
+        true
+    }
+
+    pub fn fail(&mut self, content: &Path, family: GameFamily, whole: bool, last: Option<&PrepareSnapshot>) {
+        self.rest(content, family);
         let name = super::games::game_name(family);
-        let work = if whole { "setup" } else { "optional content" };
-        self.notices.push_back(format!(
-            "{name} {work} could not finish. Check your game copy and free disk space, then restart Battlefront Eternal to retry."
-        ));
+        let full = last.is_some_and(|last| super::games::ran_out_of_space(&last.logs, last.error.as_deref()));
+        self.notices.push_back(caption(if full {
+            "The drive that holds your prepared game content filled up while {game} was being prepared. The work done so far is kept, and what is ready still plays. Free some space on that drive (empty the trash, or remove files or programs you no longer need). Preparation continues the next time you start Battlefront Eternal."
+        } else if whole {
+            "{game} could not be prepared. What is ready still plays. Check your game copy and the free disk space. It is tried again the next time you start Battlefront Eternal."
+        } else {
+            "The rest of {game} could not be prepared. Everything still plays. Check your game copy and the free disk space. It is tried again the next time you start Battlefront Eternal."
+        }).replace("{game}", name));
     }
 
     /// A queued copy takes priority over optional work for an already playable game.
     pub fn next(&self, user_data: &Path, content: &Path) -> Option<(GameFamily, Option<PathBuf>)> {
+        if self.waiting.is_some_and(|at| std::time::Instant::now() < at) {
+            return None;
+        }
         queued(user_data, content).into_iter()
             .find(|(family, _)| self.can_run(content, *family))
             .map(|(family, game)| (family, Some(game)))
@@ -636,7 +665,7 @@ impl MenuMedia {
 
 fn optional_note(snapshot: &PrepareSnapshot) -> String {
     let sound = snapshot.steps.iter().any(|s| s.status == "running" && (s.id.starts_with("audio:") || s.id == "sound:enhanced"));
-    let what = if sound { "ENHANCED SOUND" } else { "FINISHING UP" };
+    let what = caption(if sound { "ENHANCED SOUND" } else { "FINISHING UP" });
     // Final checks and receipt writing can outlast the last reported step.
     let share = optional_share(snapshot).min(0.99);
     if share > 0. { format!("{what}: {}%", (share * 100.).floor() as u32) } else { what.to_string() }
@@ -660,9 +689,9 @@ impl Later {
     /// The menu's line while it runs.
     pub fn note(&self) -> String {
         if self.whole {
-            let name = super::games::game_name(self.family).to_uppercase();
+            let what = caption("PREPARING {game}").replace("{game}", &super::games::game_name(self.family).to_uppercase());
             let share = self.latest.percent.clamp(0., 0.99);
-            return if share > 0. { format!("PREPARING {name}: {}%", (share * 100.).floor() as u32) } else { format!("PREPARING {name}") };
+            return if share > 0. { format!("{what}: {}%", (share * 100.).floor() as u32) } else { what };
         }
         optional_note(&self.latest)
     }
@@ -715,9 +744,30 @@ mod tests {
         }
         assert_eq!(session.notices.len(), 1);
         let message = &session.notices[0];
-        assert!(message.contains("2004") && message.contains("Classic sound"));
+        assert!(message.contains("2004") && message.contains("Classic Sound"));
         assert!(message.contains("ADD ENHANCED SOUND") && message.contains("YOUR GAME CONTENT"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_full_drive_is_named_in_every_language() {
+        use bfe_desktop::prepare::{apply_event, create_snapshot};
+        let mut last = create_snapshot();
+        apply_event(&mut last, &serde_json::json!({"event":"error", "message":"Preparation stopped while preparing the game: broken."}), 1);
+        let mut session = Session::default();
+        let content = Path::new("game-data");
+        session.fail(content, GameFamily::Swbf1, false, Some(&last));
+        assert!(!session.notices.pop_front().unwrap().contains("filled up"));
+        apply_event(&mut last, &serde_json::json!({"event":"error", "message":"Preparation stopped while preparing the game: No space left on device."}), 2);
+        for whole in [false, true] {
+            session.fail(content, GameFamily::Swbf2, whole, Some(&last));
+            let notice = session.notices.pop_front().unwrap();
+            assert!(notice.contains("filled up while Battlefront II (2005) was being prepared") && notice.contains("Free some space on that drive"), "{notice}");
+            let words = notice.replace(super::super::games::game_name(GameFamily::Swbf2), "{game}");
+            for table in [include_str!("catalogue-fr.json"), include_str!("catalogue-de.json")] {
+                assert!(serde_json::from_str::<serde_json::Value>(table).unwrap()[&words].is_string(), "{words}");
+            }
+        }
     }
 
     #[test]
@@ -798,9 +848,17 @@ mod tests {
         assert!(!queued_for(&dir, &dir.join("elsewhere"), GameFamily::Swbf2));
         let mut session = Session::default();
         assert_eq!(session.next(&dir, &content), Some((GameFamily::Swbf2, Some(copy.clone()))));
-        session.fail(&content, GameFamily::Swbf2, true);
+        session.fail(&content, GameFamily::Swbf2, true, None);
         let notice = session.notices.pop_front().unwrap();
-        assert!(notice.contains("2005") && notice.contains("restart"));
+        // A folder still in use is not a failure: nothing is said, and it is tried again later.
+        let mut busy = Session::default();
+        assert!(!busy.wait_for_folder(None) && !busy.wait_for_folder(Some("No space left on device")));
+        for _ in 0..12 {
+            assert!(busy.wait_for_folder(Some("Another preparation is already running in /games")));
+        }
+        assert!(busy.next(&dir, &content).is_none() && busy.notices.is_empty() && busy.can_run(&content, GameFamily::Swbf2));
+        assert!(!busy.wait_for_folder(Some("Another preparation is already running in /games")));
+        assert!(notice.contains("2005") && notice.contains("the next time you start"));
         assert_eq!(session.next(&dir, &content), Some((GameFamily::Swbf1, None)));
         // The 2004 optional work ends first; the record stays for the queued game.
         forget(&dir, &content, GameFamily::Swbf1);

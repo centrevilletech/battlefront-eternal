@@ -19,11 +19,11 @@ pub const WIDTH_ENV: &str = "BFE_SOUND_WIDTH";
 /// and the next one leaves the Enhanced sound out.
 pub const FLOOR: f64 = 0.25;
 /// What the preparing screen says when the Enhanced sound was left out for this reason.
-pub const LEFT_OUT: &str = "This computer ran out of free memory while it made the Enhanced sound, so the game uses the Classic sound for now. Everything else is prepared as usual. You can add the Enhanced sound later from YOUR GAME CONTENT.";
+pub const LEFT_OUT: &str = "This computer ran out of free memory while it made the Enhanced Sound, so the game uses the Classic Sound for now. Everything else is prepared as usual. You can add Enhanced Sound later in YOUR GAME CONTENT.";
 
 /// What the preparing screen says when the Enhanced sound was left out because the last sound
 /// stage ran far past its time or stopped reporting, and was closed or cancelled meanwhile.
-pub const LEFT_OUT_SLOW: &str = "The Enhanced sound took far too long on this computer last time, so the game uses the Classic sound for now. Everything else is prepared as usual. You can add the Enhanced sound later from YOUR GAME CONTENT.";
+pub const LEFT_OUT_SLOW: &str = "The Enhanced Sound took far too long on this computer last time, so the game uses the Classic Sound for now. Everything else is prepared as usual. You can add Enhanced Sound later in YOUR GAME CONTENT.";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Record {
@@ -99,8 +99,12 @@ impl Mark {
             .is_ok_and(|body| std::fs::write(path, body).is_ok())
     }
 
-    /// Writes the record once a sound step has started (the stage is running).
+    /// Writes the record once a sound step has started (the stage is running). A battle made at this
+    /// width shows that it works: a pause then leaves no record of an earlier stage's end.
     pub fn started(&mut self, steps: &[bfe_desktop::prepare::PrepareStep]) {
+        if self.written && steps.iter().any(|s| s.id.starts_with("audio:") && s.status == "done" && !s.cached) {
+            self.previous = None;
+        }
         if self.written || !steps.iter().any(is_running_sound) {
             return;
         }
@@ -217,6 +221,17 @@ mod tests {
             assert_eq!(peek(dir.path()), Next::Width(0.25));
         }
         assert_eq!(peek(dir.path()), Next::Width(0.5));
+        // A battle from an earlier run says nothing about this width; one made now does.
+        let mut kept = step("audio:geo1cw", "done");
+        kept.cached = true;
+        for (made, after) in [(kept.clone(), 0.5), (step("audio:geo1cw", "done"), 1.)] {
+            let mut mark = Mark::new(dir.path(), 0.5);
+            mark.started(&running);
+            mark.started(&[made, running[0].clone()]);
+            drop(mark);
+            assert_eq!(peek(dir.path()), Next::Width(after));
+        }
+        std::fs::write(dir.path().join(FILE), br#"{"width":1.0}"#).unwrap();
         let mut resumed = Mark::new(dir.path(), 0.5);
         resumed.started(&running);
         resumed.finish();

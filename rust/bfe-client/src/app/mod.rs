@@ -1280,11 +1280,21 @@ impl StandaloneWindowApp {
             && self.sound_content.is_none()
             && self.sound_left.is_empty()
             && !self.in_battle
+            // An update that is starting opens the same library.
+            && !self.updates.restarting()
             // One preparation at a time: MODS has the content for the whole visit.
             && !self.shell.as_ref().is_some_and(|shell| shell.mods.is_some());
         if !in_menus {
             Self::pause_optional_work(&mut self.additions, &mut self.later);
             return;
+        }
+        // Players may be on a server this computer hosts while its owner is in the menus.
+        let user_data = self.settings.paths.user_data.clone();
+        let wanted = self.later.is_some()
+            || content.as_ref().is_some_and(|content| self.later_session.next(&user_data, content).is_some());
+        let hosting = wanted && self.host_watch.hosting(&self.host_controller) != Some(false);
+        if hosting && self.later.is_some() {
+            Self::pause_optional_work(&mut self.additions, &mut self.later);
         }
         if let Some(folder) = self.shell.as_ref().and_then(|shell| shell.late_look()) {
             eprintln!("mods: reloading the menu with their look");
@@ -1318,7 +1328,7 @@ impl StandaloneWindowApp {
                     later.session.note(&format!("no progress reported for {quiet:.0} s: stopped; not started by itself again"));
                     eprintln!("optional work: {} reported nothing for {quiet:.0} s; stopped", later.family.as_str());
                     later.sound.slow(&later.latest.steps);
-                    self.later_session.fail(&later.content, later.family, later.whole);
+                    self.later_session.fail(&later.content, later.family, later.whole, None);
                     self.later = None;
                 }
                 return;
@@ -1356,9 +1366,11 @@ impl StandaloneWindowApp {
                     }
                 }
                 startup::record_sound_update(&folder, &self.settings);
+            } else if self.later_session.wait_for_folder(later.latest.error.as_deref()) {
+                eprintln!("optional work: the folder of {} is in use; tried again in a moment", family.as_str());
             } else {
                 eprintln!("optional work: {} ended without finishing; tried again next start", family.as_str());
-                self.later_session.fail(&folder, family, whole);
+                self.later_session.fail(&folder, family, whole, Some(&later.latest));
             }
             self.later = None;
             return;
@@ -1380,13 +1392,16 @@ impl StandaloneWindowApp {
             }
             return;
         }
-        let user_data = self.settings.paths.user_data.clone();
+        if hosting {
+            return;
+        }
         let Some((family, copy)) = self.later_session.next(&user_data, &content) else {
             return;
         };
         let whole = copy.is_some();
         let Some(game) = copy.or_else(|| self.settings.desktop.game_dir_for(family).map(PathBuf::from)) else {
-            self.later_session.fail(&content, family, whole);
+            // Content from another computer: there is no copy here to finish it from, and nothing to say.
+            self.later_session.rest(&content, family);
             return;
         };
         let mut options = first_run::options_for(family, &game, &content, &self.settings, false);
@@ -1405,9 +1420,12 @@ impl StandaloneWindowApp {
                 let latest = bfe_desktop::prepare::create_snapshot();
                 self.later = Some(optional_later::Later { session, sound, latest, family, content, heard: Instant::now(), whole });
             }
+            Err(error) if self.later_session.wait_for_folder(Some(&error)) => {
+                eprintln!("optional work: {error}; tried again in a moment");
+            }
             Err(error) => {
                 eprintln!("optional work: {} could not start: {error}", family.as_str());
-                self.later_session.fail(&content, family, whole);
+                self.later_session.fail(&content, family, whole, None);
             }
         }
     }
@@ -1635,6 +1653,7 @@ impl StandaloneWindowApp {
                     expected: seconds(games[0].0),
                     book: pace::load_book(&self.settings.paths.user_data),
                     back: back.clone(),
+                    finish_first: pace::finishes_first(),
                     ..Default::default()
                 };
                 if let Err(error) = games::can_write(&target) {

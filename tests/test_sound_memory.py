@@ -329,6 +329,12 @@ class MemoryFactsTests(unittest.TestCase):
                 windll.kernel32.GlobalMemoryStatusEx.side_effect = report
                 self.assertEqual(zero_memory._windows(), (64 * GB, min(available, commit) * GB))
 
+    def test_the_memory_installed_is_never_more_than_the_limit_the_app_runs_in(self):
+        for total, limit, expected in [(16 * GB, 4 * GB, 4 * GB), (4 * GB, 16 * GB, 4 * GB), (8 * GB, None, 8 * GB), (None, None, None)]:
+            with (mock.patch.object(sys, "platform", "linux"), mock.patch.object(zero_memory, "memory", return_value=(total, None)),
+                  mock.patch.object(zero_memory, "_cgroup_room", return_value=limit)):
+                self.assertEqual(zero_memory.installed(), expected)
+
     def test_the_tightest_cgroup_limit_counts(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "cgroup"
@@ -524,6 +530,8 @@ for line in sys.stdin:
                                  "tail": ["concurrent.futures.process.BrokenProcessPool: terminated abruptly"]}), flush=True)
         sys.exit(1)
     ok = not battle.startswith("bad")
+    if battle == "bad2cw":
+        print("[out#0/opus] Error closing file: No space left on device", flush=True)
     print(f"[{battle}] wrote it", flush=True)
     print("@@" + json.dumps({"event": "battle", "battle": battle, "ok": ok, "tail": [] if ok else ["bad bank"]}), flush=True)
 '''
@@ -639,6 +647,12 @@ class SoundStageTests(unittest.TestCase):
         self.assertFalse(result)
         self.assertEqual(result.tail, ["bad bank"])
         self.assertEqual(len(self.started), 1)
+
+    def test_a_battle_whose_encoder_found_the_drive_full_says_so(self):
+        """The encoder says why in the log. The battle's own end only says that the encoder failed."""
+        with mock.patch.object(self.prepare.shutil, "disk_usage", return_value=mock.Mock(free=GB)):
+            self.assertFalse(self.prepare.drive_full(self.stage.run("bad1cw")))
+            self.assertTrue(self.prepare.drive_full(self.stage.run("bad2cw")))
 
     def test_an_idle_service_ends_and_the_next_plans_again(self):
         self.stage.IDLE = 0.05

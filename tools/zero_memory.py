@@ -209,14 +209,20 @@ def available():
     return free if room is None else min(free, room)
 
 
+def installed():
+    """The computer's memory, or the app's cgroup limit where that is less; None where nothing says."""
+    total, _ = memory()
+    limit = _cgroup_room(limits=True) if sys.platform.startswith("linux") else None
+    if limit is not None:
+        total = limit if total is None else min(total, limit)
+    return total
+
+
 def reserve(total=None):
     """The memory kept free: 1 GB, or an eighth of the computer's (or of the app's cgroup limit,
     where that is less)."""
     if total is None:
-        total, _ = memory()
-        limit = _cgroup_room(limits=True) if sys.platform.startswith("linux") else None
-        if limit is not None:
-            total = limit if total is None else min(total, limit)
+        total = installed()
     return max(RESERVE_MIN, int((total or 0) * RESERVE_SHARE))
 
 

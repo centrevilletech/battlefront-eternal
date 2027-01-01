@@ -52,6 +52,13 @@ impl HostWatch {
         self.latest.try_lock().ok().and_then(|slot| slot.clone())
     }
 
+    /// Whether this computer hosts a server now, asked at most every two seconds; none until the
+    /// first answer.
+    pub(super) fn hosting(&mut self, controller: &Arc<Mutex<HostController>>) -> Option<bool> {
+        self.poll(controller);
+        self.latest().map(|status| status.active || status.starting)
+    }
+
     /// Starts the check before START once per visit of the screen.
     pub(super) fn check(&mut self) {
         if self.checked {
