@@ -1821,10 +1821,9 @@ impl ModsManager {
                                 say!("{name} is installed and on.", name)
                             };
                             let lost = current.record.problems.iter().filter(|p| p.starts_with(bfe_desktop::mods::MAP_LEFT_OUT)).count();
-                            match lost {
-                                0 => {}
-                                1 => p.detail.push_str(" 1 map was left out. See NOTES."),
-                                _ => p.detail.push_str(&format!(" {}", counted!("{n} maps were left out. See NOTES.", "{n} map was left out. See NOTES.", lost))),
+                            if lost > 0 {
+                                let note = counted!("{n} maps were left out. See NOTES.", "{n} map was left out. See NOTES.", lost);
+                                p.detail = bfe_render::hud_model2::message::sentences([&p.detail, &note]);
                             }
                             p.outcome = Some(Ok(name));
                             p.installed_id = Some(id.clone());
@@ -4093,6 +4092,13 @@ mod tests {
 
     #[test]
     fn a_partial_install_names_the_loss_on_the_finished_sheet() {
+        partial_install_detail("1 map was left out. See NOTES.");
+        crate::app::text_language::in_german(|| {
+            partial_install_detail("1 Karte wurde ausgelassen. Siehe HINWEISE.");
+        });
+    }
+
+    fn partial_install_detail(expected: &str) {
         let dir = temp_profile("partial-install");
         let ctx = ModContext::new(&dir, &dir.join("content"));
         let mut pack = record("ridge", "Ridge", GameFamily::Swbf2, &[]);
@@ -4102,7 +4108,7 @@ mod tests {
         let installed = manager.installed[0].clone();
         manager.sheet = Some(Sheet::Progress(Progress::new("INSTALLING".into(), "Ridge".into(), false)));
         manager.job_event(JobEvent::Installed(Ok(Box::new(installed))));
-        assert!(matches!(manager.sheet, Some(Sheet::Progress(ref p)) if p.detail.ends_with("1 map was left out. See NOTES.")));
+        assert!(matches!(manager.sheet, Some(Sheet::Progress(ref p)) if p.detail.ends_with(expected)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
