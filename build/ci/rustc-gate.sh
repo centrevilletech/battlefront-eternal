@@ -2,8 +2,8 @@
 # RUSTC_WRAPPER of the CI test builds (build/ci/memory.sh sets it): the compiles and links that need
 # gigabytes share a memory budget, everything else runs beside them as cargo plans it.
 #
-# The generated UI library needs up to 10 GB to compile, the client's and the simulation's libraries
-# and the same libraries built with their tests 3 to 5 GB each, and cargo starts them side by side,
+# The generated UI library and the simulation built with its tests need about 5 GB each to compile,
+# the client's libraries and their tests 2.5 to 4 GB, and cargo starts them side by side,
 # on runners with 7 GB (macOS) and 16 GB (Linux). The macOS build spent most of an hour swapping,
 # and the Linux ARM64 runner was shut down mid-build. Taking one large compile at a time kept them
 # in memory but left three of four cores idle for most of a Linux build.
@@ -52,17 +52,17 @@ for argument in "$@"; do
   previous="${argument}"
 done
 
-# Peaks measured in MB (Linux x86-64, no debug information), with some room: the UI 10,102; the
-# client's tests 4,742, its library 3,405, a client program 3,094 at most (most near 2,250); the
-# simulation's tests 4,362 and its library 2,758.
+# Peaks measured in MB (Linux x86-64, no debug information), with some room: the UI 4,800; the
+# client core's tests 3,855 and library 2,402; the client's tests 2,381 and program 2,438; a program
+# that links the client 1,919 at most; the simulation's tests 4,725 and its library 2,755.
 weight=0
 case "${crate}:${harness}" in
-  bfe_ui:*) weight=10240 ;;
-  bfe_client:1 | bfe_client_core:1) weight=5120 ;;
-  bfe_client:0 | bfe_client_core:0) weight=3584 ;;
-  bfe_sim:1) weight=4608 ;;
+  bfe_ui:*) weight=5120 ;;
+  bfe_sim:1) weight=5120 ;;
+  bfe_client_core:1) weight=4096 ;;
   bfe_sim:0) weight=3072 ;;
-  *) if [[ "${client_program}" == 1 ]]; then weight=3584; fi ;;
+  bfe_client:* | bfe_client_core:0) weight=2560 ;;
+  *) if [[ "${client_program}" == 1 ]]; then weight=2048; fi ;;
 esac
 # A check (clippy, the budgets) writes no machine code and needs little.
 if [[ "${weight}" == 0 || "${links}" != 1 ]]; then
