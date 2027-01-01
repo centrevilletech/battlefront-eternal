@@ -110,6 +110,7 @@ fn learn(lang: Language) -> Spelling {
 /// everything between the words with `None`.
 fn each_word<'a>(text: &'a str, colon: bool, mut take: impl FnMut(&'a str, Option<bool>)) {
     let (mut rest, mut first) = (text, true);
+    let mut letters = 0;
     while let Some(c) = rest.chars().next() {
         let value = if c == '{' { rest.find('}').map(|end| end + 1) } else { None };
         let word = c.is_alphabetic();
@@ -121,7 +122,10 @@ fn each_word<'a>(text: &'a str, colon: bool, mut take: impl FnMut(&'a str, Optio
         take(&rest[..end], word.then_some(first));
         first = if word || value.is_some() || c.is_numeric() { false } else {
             first || matches!(c, '?' | '!' | '\n' | '\u{2022}' | '\u{b7}') || colon && matches!(c, '.' | ':' | '\u{2026}')
+                // A short word may be an abbreviation: "MAX. 32".
+                || c == '.' && letters > 4
         };
+        letters = if word { rest[..end].chars().count() } else { 0 };
         rest = &rest[end..];
     }
 }
@@ -174,6 +178,8 @@ mod tests {
             ("de", "NUR BATTLEFRONT II (2005)", "Nur Battlefront II (2005)"),
             ("de", "SPIEL FORTSETZEN", "Spiel fortsetzen"),
             ("de", "ZUM FORTSETZEN KLICKEN", "Zum Fortsetzen klicken"),
+            ("de", "TASTE DRÜCKEN. RÜCKTASTE ZUM LÖSCHEN", "Taste drücken. Rücktaste zum Löschen"),
+            ("es", "STICK DER. PUNTERO", "Stick der. puntero"),
             ("de", "NEU EINSTEIGEN", "Neu einsteigen"),
             ("de", "GEFECHT VERLASSEN", "Gefecht verlassen"),
             ("de", "SZENARIO BEARBEITEN", "Szenario bearbeiten"),
