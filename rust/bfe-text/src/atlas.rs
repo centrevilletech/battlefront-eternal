@@ -143,6 +143,17 @@ fn units(text: &[u16]) -> Units {
             count += 1;
         }
     }
+    // A base and its accents may live in different subsets. For example, Saira has e
+    // and ê, while Exo 2 has ế. Pick the face of the complete letter when it exists.
+    if matches!(out[1], 0x300..=0x36f) {
+        let nfc = icu_normalizer::ComposingNormalizer::new_nfc();
+        let mut letters = nfc.normalize_iter(decode(&out));
+        if let (Some(letter), None) = (letters.next(), letters.next()) {
+            let mut composed = [0; MARKS];
+            letter.encode_utf16(&mut composed);
+            return composed;
+        }
+    }
     out
 }
 

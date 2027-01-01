@@ -265,3 +265,20 @@ fn stacked_marks_stay_in_their_line() {
         assert_eq!((advance(&units(none), 600), glyph(&units(none), 600, 32., 1.)), (Some(0.), Some(Default::default())));
     }
 }
+
+#[test]
+fn decomposed_names_keep_both_vietnamese_marks() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    // Comparing atlas coordinates alone can pass when two slots contain the same ink.
+    for (split, composed) in [
+        ("e\u{302}\u{301}", "ế"), ("a\u{323}\u{302}", "ậ"), ("A\u{302}\u{303}", "Ẫ"),
+        ("o\u{31b}\u{301}", "ớ"), ("u\u{308}", "ü"), ("n\u{303}", "ñ"),
+    ] {
+        for size in [10., 32., 64.] {
+            let drawn = |s| glyph(&units(s), 600, size, 1.).unwrap();
+            let (a, b) = (drawn(split), drawn(composed));
+            assert!(picture(a) == picture(b) && a.rect == b.rect, "{split:?} must look like {composed} at {size}px");
+            assert_eq!(advance(&units(split), 600), advance(&units(composed), 600));
+        }
+    }
+}
