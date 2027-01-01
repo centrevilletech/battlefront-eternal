@@ -108,7 +108,13 @@ pub fn join_message(fault: Fault, error: &str) -> String {
 }
 
 pub(super) fn disconnected(reason: &str) -> String {
-    say!("DISCONNECTED: {reason}", reason = told(reason))
+    let shown = told(reason);
+    // A newer server can report a protocol error this build has never seen. Give
+    // the player a translated explanation, then keep the exact diagnostic.
+    if shown == reason && super::text_language::code() != "en" {
+        return format!("{}\n{reason}", caption("The connection to the server closed."));
+    }
+    say!("DISCONNECTED: {reason}", reason = shown)
 }
 
 /// The log folder as a player finds it. A Windows player asked for it had no way to it.

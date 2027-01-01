@@ -343,3 +343,112 @@ fn the_source_reader_sees_what_a_page_would_show() {
     assert_eq!(unnamed("Part {n} of {}"), "Part {} of {}");
     assert!(on_a_page("{} is not set up.", false) && !on_a_page("options-controls", true) && on_a_page("SHOW MAP", true));
 }
+
+/// Battle and transport code keep their English data. Check the producing sites too:
+/// unlike a menu caption, a received string need not appear at its point of display.
+#[test]
+fn every_battle_notice_and_refusal_is_in_each_complete_catalogue() {
+    let root = crates();
+    let mut shown = Vec::new();
+    for file in [
+        "bfe-render/src/hud_model/panels.rs",
+        "bfe-client/src/local/mission_view.rs",
+        "bfe-client/src/local/tape.rs",
+        "bfe-storage/src/replay.rs",
+        "bfe-client/src/online/receiver.rs",
+        "bfe-client/src/online/chat.rs",
+        "bfe-client/src/online/client.rs",
+        "bfe-client/src/online/lobby_client.rs",
+        "bfe-client/src/online/info.rs",
+        "bfe-client/src/online/match2005.rs",
+        "bfe-transport/src/endpoint.rs",
+        "sim/src/wire/revisions.rs",
+        "bfe-server/src/main.rs",
+        "bfe-server/src/local_server.rs",
+        "bfe-server/src/udp_server.rs",
+        "bfe-server/src/game_session.rs",
+    ] {
+        let source = shipped(&root.join(file));
+        let start = shown.len();
+        for (at, text) in literals(&source) {
+            if text.is_empty() { continue; }
+            let call = source[..at].trim_end();
+            let line = call.rsplit_once('\n').map_or(call, |(_, tail)| tail);
+            let close = call.rsplit_once(';').is_some_and(|(_, stmt)| stmt.contains(".close_peer("));
+            let visible = match file.rsplit('/').next().unwrap() {
+                "panels.rs" => statement(&source, at).starts_with("let english = ["),
+                "mission_view.rs" => line.contains("_NOTICE: &str ="),
+                "tape.rs" => text.ends_with('.') && text.contains(' '),
+                "replay.rs" => call.ends_with("invalid("),
+                "receiver.rs" => call.ends_with(".fault = Some(") || call.ends_with("Err(") || call.ends_with("ok_or("),
+                "chat.rs" => call.ends_with("map_err(|_|") || call.ends_with("Err("),
+                "client.rs" | "lobby_client.rs" => call.ends_with("return Err("),
+                "info.rs" => text.starts_with("This server runs ") && text.contains("version of Battlefront Eternal"),
+                "match2005.rs" => call.ends_with("Self::Malformed =>") || text.contains("{class}"),
+                "endpoint.rs" => call.ends_with("Error("),
+                "revisions.rs" => text.contains("Battlefront II"),
+                "main.rs" => call.rsplit_once(';').is_some_and(|(_, stmt)| stmt.contains(".announce_system(")),
+                "local_server.rs" => close,
+                "game_session.rs" => call.ends_with("reason:"),
+                "udp_server.rs" => close || call.ends_with("refused(") || line.contains("PASSWORD") && line.ends_with(": &str =")
+                    || text.contains("{versions}") || text.contains("{what}") || text.contains("{credit}") || line.contains("const LEGACY:"),
+                _ => unreachable!(),
+            };
+            if !visible { continue; }
+            let place = format!("{file}:{}", source[..at].matches('\n').count() + 1);
+            if text.contains("{versions}") {
+                shown.push((text.replace("{versions}", ""), place.clone()));
+                shown.push((text.replace("{versions}", " (your game: simulation {client}, this server: {server})"), place));
+            } else if text.contains("{what}") {
+                shown.push((text.replace("{what}", ""), place.clone()));
+                shown.push((text.replace("{what}", " in its {parts}"), place));
+            } else {
+                shown.push((text.replace("{err}", "{reason}"), place));
+            }
+        }
+        assert!(shown.len() > start, "no battle text found in {file}");
+    }
+    for (_, part) in bfe_content_native::fingerprint::play::PARTS {
+        shown.push((part.into(), "game data refusal".into()));
+    }
+    // These labels arrive at run time from the player's prepared 2004 files.
+    for label in [
+        "ANTI AIR TURRET", "BARGE TURRET", "DEFENSIVE TURRET", "DISH TURRET", "FLAK BLASTER",
+        "GEONOSIAN TURRET", "GUN TURRET", "HEAVY LASER", "HOTH TURRET", "TOWER TURRET",
+        "Ammo Dispenser", "Control Zone", "Geonosian Turret", "Hoth Turret", "Minigun Turret",
+        "Arc Trooper", "Assault Gunner", "Battle Droid Anti Vehicle", "Battle Droid Infantry",
+        "Battle Droid Pilot", "Battle Droid Sniper", "Geonosian Starfighter", "Imperial AT-AT Pilot",
+        "Imperial Scout", "Kaadu", "Rebel Scout", "Republic Pilot", "Republic Scout", "Republic Trooper",
+        "Speederbike", "Spider",
+    ] {
+        shown.push((label.into(), "2004 HUD or deployment label".into()));
+    }
+    for lang in language::ALL.iter().filter(|lang| lang.code() != "en" && lang.complete()) {
+        let missing: Vec<_> = shown.iter().filter(|(key, _)| lang.lookup(key).is_none())
+            .map(|(key, place)| format!("{place}: {key:?}")).collect();
+        assert!(missing.is_empty(), "{} is missing battle texts:\n{}", lang.name(), missing.join("\n"));
+    }
+}
+
+#[test]
+fn an_unknown_protocol_error_has_a_translated_explanation_and_the_exact_detail() {
+    // Preview affects the whole process. Other client tests expect English.
+    if std::env::var_os("BFE_TEST_DISCONNECT_LANGUAGE").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("an_unknown_protocol_error_has_a_translated_explanation_and_the_exact_detail")
+            .env("BFE_TEST_DISCONNECT_LANGUAGE", "1").status().unwrap();
+        assert!(status.success());
+        return;
+    }
+    let detail = "unrecognized stream record 987 {v3}";
+    for lang in language::available() {
+        language::preview(lang);
+        let actual = crate::app::battle_fault::disconnected(detail);
+        if lang.code() == "en" {
+            assert_eq!(actual, format!("DISCONNECTED: {detail}"));
+        } else {
+            let explanation = lang.lookup("The connection to the server closed.").unwrap();
+            assert_eq!(actual, format!("{explanation}\n{detail}"));
+        }
+    }
+}

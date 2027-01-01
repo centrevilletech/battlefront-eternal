@@ -96,11 +96,16 @@ pub fn sentences<S: AsRef<str>>(parts: impl IntoIterator<Item = S>) -> String {
 
 /// Names in a row: "A", "A and B", "A, B and C".
 pub fn listed<S: AsRef<str>>(names: impl IntoIterator<Item = S>) -> String {
+    listed_in(language::active(), names)
+}
+
+fn listed_in<S: AsRef<str>>(lang: Language, names: impl IntoIterator<Item = S>) -> String {
     let names: Vec<S> = names.into_iter().collect();
     let Some((last, rest)) = names.split_last() else { return String::new() };
     if rest.is_empty() { return last.as_ref().to_owned(); }
     let first = rest.iter().map(S::as_ref).collect::<Vec<_>>().join(", ");
-    message("{first} and {second}", &[("first", &first), ("second", &last.as_ref())])
+    let key = "{first} and {second}";
+    fill(lang.lookup(key).unwrap_or(key), &[("first", &first), ("second", &last.as_ref())])
 }
 
 /// `text` in capitals, as the chosen language writes them.
@@ -227,7 +232,13 @@ fn recognised(lang: Language, text: &str, depth: usize) -> Option<String> {
     }
     let (_, key, values) = best?;
     let spoken: Vec<(&str, String)> = values.into_iter().map(|(name, value)| {
-        let shown = if depth < 3 && SPOKEN.contains(&name) { spoken(lang, value, depth + 1) } else { value.to_owned() };
+        let shown = if name == "parts" && key.starts_with("Your game differs from this server's in its ") {
+            differing_parts(lang, value).unwrap_or_else(|| value.to_owned())
+        } else if depth < 3 && SPOKEN.contains(&name) {
+            spoken(lang, value, depth + 1)
+        } else {
+            value.to_owned()
+        };
         (name, shown)
     }).collect();
     let values: Vec<Value> = spoken.iter().map(|(name, value)| (*name, value as &dyn Display)).collect();
@@ -236,6 +247,19 @@ fn recognised(lang: Language, text: &str, depth: usize) -> Option<String> {
         Some(n) => counted_in(lang, key, key, n, &values),
         None => fill(lang.lookup(key)?, &values),
     })
+}
+
+/// The server lists the differing parts of a game. "units and weapons" is one part.
+fn differing_parts(lang: Language, mut text: &str) -> Option<String> {
+    let mut parts = Vec::new();
+    loop {
+        let part = ["maps", "units and weapons", "vehicles", "bots", "animations"]
+            .into_iter().find(|word| text.starts_with(word))?;
+        parts.push(lang.lookup(part).unwrap_or(part));
+        text = &text[part.len()..];
+        if text.is_empty() { return Some(listed_in(lang, parts)); }
+        text = text.strip_prefix(", ").or_else(|| text.strip_prefix(" and "))?;
+    }
 }
 
 /// A value that is the program's own words: a whole text, or a few with commas between.
@@ -390,6 +414,25 @@ mod tests {
             assert!(output.contains(&hears(lang, "STEREO SPEAKERS")) && output.contains(&hears(lang, "7.1 SURROUND")), "{output}");
             // What no catalogue holds stays as it was said.
             assert_eq!(told_in(lang, "Quux frobnicated 7 zorbs."), "Quux frobnicated 7 zorbs.");
+        }
+    }
+
+    #[test]
+    fn battle_refusals_and_replay_errors_keep_their_values_in_both_languages() {
+        for lang in [language::ALL[1], language::ALL[2]] {
+            let line = |key: &str| lang.lookup(key).unwrap();
+            let closed = "server closed connection ({code}): {reason}";
+            let version = "Your game is older than this server (your game: simulation {client}, this server: {server}). Update Battlefront Eternal to join.";
+            let reason = |text: &str| text.replace("{client}", "501").replace("{server}", "502");
+            let wrap = |text: &str, why: &str| text.replace("{code}", "12").replace("{reason}", why);
+            for (english, shown) in [("session silent", line("session silent").to_owned()), (&reason(version)[..], reason(line(version)))] {
+                assert_eq!(told_in(lang, &wrap(closed, english)), wrap(line(closed), &shown));
+            }
+            let files = "Your game differs from this server's in its {parts}. Update Battlefront Eternal, then join again. A disc copy needs the game's update 1.2.";
+            let names = line("{first} and {second}").replace("{first}", line("maps")).replace("{second}", line("units and weapons"));
+            assert_eq!(told_in(lang, &files.replace("{parts}", "maps and units and weapons")), line(files).replace("{parts}", &names));
+            let replay = "Replay differs from the recorded battle at tick {tick}.";
+            assert_eq!(told_in(lang, &replay.replace("{tick}", "42")), line(replay).replace("{tick}", "42"));
         }
     }
 
