@@ -148,7 +148,7 @@ fn told_in(lang: Language, text: &str) -> String {
     let known = ends.iter().rev().find_map(|&end| Some((end, recognised(lang, &text[..end], 0)?)));
     let head = known.or_else(|| ends.first().map(|&end| (end, text[..end].to_owned())));
     match head {
-        Some((end, head)) => sentences([head, told_in(lang, &text[end..])]),
+        Some((end, head)) => sentences([head, told_in(lang, text[end..].trim_start())]),
         None => text.to_owned(),
     }
 }
