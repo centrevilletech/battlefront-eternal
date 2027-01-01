@@ -95,6 +95,7 @@ fn a_long_word_costs_as_much_a_letter_as_a_short_one() {
         }).fold(f64::MAX, f64::min)
     };
     let (short, long) = (time(128), time(4096));
+    eprintln!("a word of 128 letters: {:.1} us, of 4096: {:.1} us", short * 1e6, long * 1e6);
     assert!(long < short * 32. * 4., "{short} {long}");
 }
 
