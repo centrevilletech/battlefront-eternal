@@ -6,6 +6,9 @@ import { LogoArt } from "logo-art.slint";
 export enum TextRole { heading, label, note, popup, prompt, corner }
 export component PageText inherits Text {
     in property <TextRole> role: TextRole.label;
+    // A translated line may take a second line where its caller has the room
+    // (the hero offer beside SPAWN).
+    in property <bool> wrap-text: false;
     // Corner texts come and go with the bottom buttons; a prompt line fades out with its screen (motion.slint).
     property <int> made: -1;
     init => { root.made = Motion.move; }
@@ -25,14 +28,72 @@ export component PageText inherits Text {
         : root.role == TextRole.popup ? 0.06 : root.role == TextRole.prompt ? 0.32 : root.role == TextRole.corner ? 0.08 : 0.2);
     color: root.shown >= 1 ? root.base-color : root.base-color.transparentize(1 - root.shown);
     vertical-alignment: center;
-    wrap: root.role == TextRole.popup ? word-wrap : no-wrap;
+    wrap: (Theme.fit-text && root.wrap-text) || root.role == TextRole.popup ? word-wrap : no-wrap;
     horizontal-alignment: root.role == TextRole.note || root.role == TextRole.popup || root.role == TextRole.prompt ? center : left;
+}
+
+// A translated text in a fixed place. It gives up its letter spacing, then wraps onto a second
+// line or shrinks, whichever keeps it larger, and is cut only below the smallest size. English
+// never uses it: every caller keeps its own plain Text for that.
+export component FitText inherits Rectangle {
+    in property <string> text;
+    in property <length> size;
+    in property <length> smallest: 8px;
+    in property <int> weight: 700;
+    in property <float> tracking;
+    in property <bool> two-lines: false;
+    in property <color> ink;
+    in property <float> fade: 1;
+    in property <TextHorizontalAlignment> align: TextHorizontalAlignment.left;
+    out property <length> natural: ruler.preferred-width;
+    min-width: 0px;
+    preferred-width: root.natural;
+    property <length> spacing: Theme.spaced * root.tracking * root.size;
+    property <length> unspaced: max(1px, root.natural - root.spacing * root.text.character-count);
+    property <length> one-line: max(min(root.size, root.smallest), root.size * min(1, (root.width + 0.1px) / root.unspaced));
+    property <length> half: max(min(root.size, root.smallest), min(root.size, root.height / 3.3));
+    property <bool> wraps: root.two-lines && root.one-line < root.half && wrapped.preferred-height <= root.height + 0.5px;
+    ruler := Text {
+        visible: false;
+        text: root.text;
+        font-family: Theme.font-family;
+        font-size: root.size;
+        font-weight: root.weight;
+        letter-spacing: root.spacing;
+    }
+    wrapped := Text {
+        visible: false;
+        width: root.width;
+        text: root.two-lines ? root.text : "";
+        font-family: Theme.font-family;
+        font-size: root.half;
+        font-weight: root.weight;
+        wrap: word-wrap;
+    }
+    Text {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        text: root.text;
+        font-family: Theme.font-family;
+        font-size: root.wraps ? root.half : root.one-line;
+        font-weight: root.weight;
+        letter-spacing: root.wraps ? 0px
+            : clamp((root.width - root.unspaced) / max(1, root.text.character-count), 0px, root.spacing);
+        color: root.ink;
+        opacity: root.fade;
+        wrap: root.wraps ? word-wrap : no-wrap;
+        overflow: elide;
+        horizontal-alignment: root.align;
+        vertical-alignment: center;
+    }
 }
 
 // Titles have one shape policy per look. Their actual strings stay with the
 // screen models; no component replaces or abbreviates a menu caption.
 export component PageTitle inherits Rectangle {
     in property <string> title;
+    // The width the title may take (a frame leaves the theme picker clear);
+    // a longer language's title steps down in size to stay inside it.
+    in property <length> fit-width: 100000px;
     property <length> size: Theme.title-font-size * (Theme.bf1 ? 0.78 : Theme.bf2 ? 0.74 : 1);
     // Moving (motion.slint): it drops in from 1.6vh higher as its letters close up from wide
     // tracking, and rises 1.2vh as it fades out. A new title text enters again.
@@ -45,11 +106,24 @@ export component PageTitle inherits Rectangle {
     property <bool> moves: root.entering || root.leaving;
     property <length> lift: !root.moves ? 0px : root.leaving ? -Motion.head-out * 1.2 * Theme.vh : -(1 - Motion.head-in) * 1.6 * Theme.vh;
     property <float> tracking: 0.06 + (root.entering ? (1 - Motion.title-in) * (0.32 - 0.06) : 0);
+    // Measured at rest, so the letters closing up on entry do not measure it again.
+    property <length> fit-size: !Theme.fit-text ? root.size : min(root.size, max(14px,
+        root.size * max(0px, root.fit-width * 0.98 - (Theme.bf1 ? 2.6 : Theme.bf2 ? 2.4 : 0) * root.size)
+        / max(1px, title-ruler.preferred-width + Theme.spaced * 0.06 * root.size * title-ruler.text.character-count)));
+    title-ruler := Text {
+        visible: false;
+        text: Theme.fit-text ? title-text.text : "";
+        font-family: Theme.font-family;
+        font-size: root.size;
+        font-weight: 850;
+    }
     // Faded shape by shape (an opacity on the whole title would draw it through a layer).
     property <float> shown: !root.moves ? 1 : root.leaving ? 1 - Motion.head-out : Motion.head-in;
-    preferred-width: title-text.preferred-width + (Theme.bf1 ? 2.6 : Theme.bf2 ? 2.4 : 0) * root.size;
+    preferred-width: title-text.preferred-width + (Theme.bf1 ? 2.6 : Theme.bf2 ? 2.4 : 0) * root.fit-size;
     width: self.preferred-width;
-    preferred-height: root.size * (Theme.bf1 ? 1.4 : Theme.bf2 ? 1.5 : 1.3);
+    // Thai lower vowels sit under the baseline: the plate grows to hold them.
+    preferred-height: root.size * (Theme.bf1 ? 1.4 : Theme.bf2 ? 1.5 : 1.3)
+        + (Theme.text-language == "th" ? 0.22 * root.size : 0px);
     height: self.preferred-height;
     Surface {
         x: 0px; y: root.lift; width: parent.width; height: parent.height;
@@ -69,7 +143,7 @@ export component PageTitle inherits Rectangle {
         height: parent.height;
         text: Theme.upper(Theme.localized(root.title));
         font-family: Theme.font-family;
-        font-size: root.size;
+        font-size: root.fit-size;
         font-weight: 850;
         letter-spacing: Theme.spaced * root.tracking * self.font-size;
         opacity: root.shown;

@@ -444,6 +444,7 @@ export component BattleSpawnScreen inherits Rectangle {
             spacing: 0.2 * Theme.vh;
             PageText {
                 role: TextRole.prompt;
+                wrap: Theme.fit-text ? word-wrap : no-wrap;
                 text: BattleModel.hero-offer-text;
                 color: Theme.bfe-team-own;
                 horizontal-alignment: left;

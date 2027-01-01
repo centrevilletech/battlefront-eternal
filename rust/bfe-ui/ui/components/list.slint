@@ -1,6 +1,7 @@
 import { Theme, ControlState, MenuSound } from "../theme.slint";
 import { Interaction } from "interaction.slint";
 import { ScrollThumb } from "scroll-thumb.slint";
+import { FitText } from "typography.slint";
 
 export struct ListEntry { cells: [string], badge: string, disabled: bool, label-color: color }
 // A row retains column weights, end alignment and badges. Selection and
@@ -19,6 +20,9 @@ export component PageListRow inherits Interaction {
     // The map list puts a map's mod (its badge) on its own line under the
     // map's name, so a mod's full name fits instead of squeezing the name.
     in property <bool> badge-line: false;
+    // Translated names are measured only in the rows a list shows, however many it holds.
+    in property <bool> in-view: true;
+    property <bool> fitted: Theme.fit-text && root.in-view;
     focus-on-hover: false;
     accept-sound: MenuSound.select;
     property <bool> dual-badge: root.badge == "REP|CIS" || root.badge == "CIS|REP"
@@ -66,7 +70,15 @@ export component PageListRow inherits Interaction {
                 vertical-alignment: center;
                 overflow: elide;
             }
-            Text {
+            if root.fitted: FitText {
+                x: 0px; y: parent.height * 0.54; width: parent.width; height: parent.height * 0.44;
+                text: Theme.upper(root.cells[0] + " · " + root.cells[2] + " · " + root.cells[3] + (root.badge != "" ? " · " + root.badge : ""));
+                size: max(8px, parent.height * 0.28);
+                tracking: 0.02;
+                ink: root.row-ink;
+                fade: 0.78;
+            }
+            if !root.fitted: Text {
                 x: 0px; y: parent.height * 0.54; width: parent.width; height: parent.height * 0.44;
                 text: Theme.upper(root.cells[0] + " · " + root.cells[2] + " · " + root.cells[3] + (root.badge != "" ? " · " + root.badge : ""));
                 font-family: Theme.font-family;
@@ -132,7 +144,7 @@ export component PageListRow inherits Interaction {
                 // Column weights decide the widths, not the text's own size.
                 preferred-width: 0px;
                 horizontal-stretch: index < root.columns.length ? root.columns[index] : 1;
-                text: root.uppercase ? Theme.upper(cell) : cell;
+                text: root.fitted ? "" : root.uppercase ? Theme.upper(cell) : cell;
                 font-family: Theme.font-family;
                 font-size: Theme.list-font-size;
                 font-weight: 700;
@@ -142,6 +154,16 @@ export component PageListRow inherits Interaction {
                 vertical-alignment: center;
                 horizontal-alignment: root.end-aligned && index == root.cells.length - 1 ? right : left;
                 overflow: elide;
+                if root.fitted: FitText {
+                    x: 0px; y: 1px; width: parent.width; height: parent.height - 2px;
+                    text: root.uppercase ? Theme.upper(cell) : cell;
+                    size: Theme.list-font-size;
+                    tracking: root.uppercase && !root.compact ? 0.08 : 0.04;
+                    two-lines: true;
+                    ink: index == 0 && root.label-color != transparent
+                        ? (root.selected-row ? #c80000 : root.label-color) : root.row-ink;
+                    align: root.end-aligned && index == root.cells.length - 1 ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
+                }
             }
             if root.badge != "": HorizontalLayout {
                 spacing: 0.4 * Theme.list-font-size;
@@ -310,6 +332,8 @@ export component PageList inherits FocusScope {
             spacing: root.row-spacing;
             for entry[index] in root.entries: row := PageListRow {
                 height: scroll.row-height;
+                property <length> top: index * (scroll.row-height + root.row-spacing);
+                in-view: !Theme.fit-text || (self.top + self.height > -scroll.content-y && self.top < scroll.height - scroll.content-y);
                 cells: entry.cells;
                 columns: root.columns;
                 badge: entry.badge;

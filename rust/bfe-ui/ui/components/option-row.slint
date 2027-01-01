@@ -1,6 +1,7 @@
 import { Theme, ControlState, MenuSound } from "../theme.slint";
 import { Interaction } from "interaction.slint";
 import { PageSlider } from "slider.slint";
+import { FitText } from "typography.slint";
 import { Motion, MotionClock } from "../motion.slint";
 
 export enum OptionKind { choice, slider, fixed, action, binding, toggle }
@@ -101,7 +102,21 @@ export component OptionRow inherits Interaction {
         background: Theme.bfe-accent;
         opacity: root.row-alpha;
     }
-    if !root.bare: Text {
+    // A translated label or value keeps the row's height: every row's place follows from it.
+    if !root.bare && Theme.fit-text: FitText {
+        x: Theme.option-padding + root.motion-x;
+        y: 1px;
+        width: max((root.width - 2 * Theme.option-padding - Theme.row-gap) / 2.1,
+            root.width - 2 * Theme.option-padding - Theme.row-gap - values.preferred-width);
+        height: root.height - 2px;
+        text: Theme.upper(root.label);
+        size: Theme.option-font-size;
+        tracking: 0.12;
+        two-lines: true;
+        ink: root.active ? Theme.bfe-text : Theme.bfe-text-dim;
+        fade: root.row-alpha;
+    }
+    if !root.bare && !Theme.fit-text: Text {
         x: Theme.option-padding + root.motion-x;
         y: 0px;
         // A long label runs on into the room its value leaves free.
@@ -145,7 +160,20 @@ export component OptionRow inherits Interaction {
             selected => { root.selected(); }
             activated => { root.stepped(-1); }
         }
-        if root.kind != OptionKind.action: Text {
+        if root.kind != OptionKind.action && Theme.fit-text: FitText {
+            min-width: (root.kind == OptionKind.slider || root.kind == OptionKind.fixed ? 4.5 : 9) * Theme.option-font-size;
+            text: Theme.upper(root.value-text);
+            size: Theme.option-font-size;
+            tracking: 0.08;
+            two-lines: true;
+            ink: root.value-pop > 0.15 ? Theme.bfe-accent : root.active ? Theme.bfe-value-focus : Theme.bfe-text;
+            fade: (root.dim-value ? 0.5 : 1) * root.row-alpha;
+            transform-scale-x: 1 + root.value-pop * (root.kind == OptionKind.choice || (root.kind == OptionKind.slider && root.step-slider)
+                ? min(0.22, 1.8 * values.spacing / max(self.width, 1px)) : 0.22);
+            transform-scale-y: self.transform-scale-x;
+            align: root.arrows ? TextHorizontalAlignment.center : TextHorizontalAlignment.right;
+        }
+        if root.kind != OptionKind.action && !Theme.fit-text: Text {
             min-width: (root.kind == OptionKind.slider || root.kind == OptionKind.fixed ? 4.5 : 9) * Theme.option-font-size;
             text: Theme.upper(root.value-text);
             font-family: Theme.font-family;

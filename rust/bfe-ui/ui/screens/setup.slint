@@ -1000,10 +1000,11 @@ export component SetupScreen inherits Rectangle {
                                 }
                             }
                             variant: ButtonVariant.small;
-                            // One button alone wider than the panel (a long label in a
-                            // narrow window) gives up its padding and letter spacing
-                            // and shrinks its letters instead of leaving the panel.
-                            max-btn-width: root.inner-width;
+                            // A button wider than its share of the row (a long label
+                            // in a narrow window) gives up its padding and letter
+                            // spacing and shrinks its letters instead of pushing
+                            // its row out of the panel.
+                            max-btn-width: !Theme.fit-text ? root.inner-width : (root.inner-width - (row.items.length - 1) * min(14px, max(8px, 0.8 * Theme.vw))) / max(1, row.items.length);
                             label: item.label;
                             highlighted: item.action-index == SetupModel.selected-action;
                             changed hovered => {

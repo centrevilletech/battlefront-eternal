@@ -17,6 +17,9 @@ export enum ControlState { idle, hover, pressed, focused, disabled }
 
 export global Theme {
     in-out property <string> text-language: "en";
+    // Labels may shrink, wrap or move to fit: English keeps its own fixed layout.
+    // Set directly only by tests that replace an English word under another language's code.
+    in-out property <bool> fit-text: self.text-language != "en";
     in-out property <string> menu-theme: "eternal";
     // 0 in a language that is not letterspaced: Thai, whose marks would count as letters.
     in-out property <float> spaced: 1;

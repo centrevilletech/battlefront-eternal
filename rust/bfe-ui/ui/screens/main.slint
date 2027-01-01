@@ -243,7 +243,10 @@ export component ProfileModal inherits Rectangle {
         accepted => { if (!root.closing) { root.saved(root.draft); } }
         cancelled => { if (!root.closing) { root.cancelled(); } }
         field := InputField {
-            width: 217px;
+            preferred-width: 217px;
+            max-width: 217px;
+            // Longer words around it may take some of its room in a narrow window.
+            min-width: Theme.fit-text ? 120px : 217px;
             height: 43px;
             text <=> root.draft;
             edited(val) => { if (!root.closing) { root.edited(val); } }
