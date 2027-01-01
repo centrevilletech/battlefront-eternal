@@ -119,15 +119,18 @@ jobs:
         with:
           key: ${{ steps.deps.outputs.key }}
 
-  # On a pull request: the published-bytes determinism gate, the release build and the app smoke,
-  # which are what caught the faults only this platform had (compile errors on its types, the app
-  # on llvmpipe). Its full test pass runs on main and on a manual run: in the 111 failed runs before
-  # this split it never failed where Linux x86_64 passed, other than by the runner being lost.
+  # Keep the existing PR check together. On main and full manual runs the
+  # release app can build while the workspace tests run. The CI marker needs
+  # the whole matrix to pass, including both jobs when they run in parallel.
   linux-arm64:
-    name: Linux Native (arm64)
+    name: ${{ matrix.mode == 'pr' && 'Linux Native (arm64)' || format('Linux Native (arm64, {0})', matrix.mode) }}
     if: ${{ inputs.package_run_id == '' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ${{ fromJSON(github.event_name == 'pull_request' && '["pr"]' || '["tests","app"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -152,11 +155,12 @@ jobs:
           name: linux-arm64
 
       - name: Run arm64 native determinism gate (and on main the workspace tests)
-        run: bash build/ci/linux-arm64.sh ${{ github.event_name == 'pull_request' && 'gate' || 'all' }}
+        if: ${{ matrix.mode != 'app' }}
+        run: bash build/ci/linux-arm64.sh ${{ matrix.mode == 'pr' && 'gate' || 'all' }}
 
-      # Before the release build, whose own dependencies no pull request could use.
+      # Only the test job saves dependencies that a pull request can reuse.
       - name: Save compiled dependencies
-        if: github.ref == 'refs/heads/main' && steps.deps.outputs.hit != 'true'
+        if: ${{ matrix.mode == 'tests' && github.ref == 'refs/heads/main' && steps.deps.outputs.hit != 'true' }}
         uses: ./.github/actions/save-cargo-deps
         with:
           key: ${{ steps.deps.outputs.key }}
@@ -164,16 +168,18 @@ jobs:
       # A pull request's build has the release profile's optimisation without its link-time
       # optimisation, which takes three times as long; main builds the app as it ships.
       - name: Build release client for the ARM64 app smoke
+        if: ${{ matrix.mode != 'tests' }}
         env:
           CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'true' }}
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '1' }}
         run: cargo build --manifest-path rust/Cargo.toml --locked --release -p bfe-client --bin bfe-client
 
       - name: Run release app on ARM64 llvmpipe
+        if: ${{ matrix.mode != 'tests' }}
         run: python3 tools/platform-smoke-native.py --client-bin rust/target/release/bfe-client --output-dir platform-smoke-linux-arm64
 
       - name: Upload ARM64 app smoke PNGs and logs
-        if: always()
+        if: ${{ !cancelled() && matrix.mode != 'tests' }}
         uses: actions/upload-artifact@v7
         with:
           name: platform-smoke-linux-arm64

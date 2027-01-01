@@ -1,15 +1,20 @@
 #![deny(unsafe_code)]
 //! Shared compiled page components. Screens bind their existing Rust models
 //! to this library rather than selecting independent native widget styles.
+// The unit harness only tests label casing. The client and integration tests
+// link the regular library, so compile the generated pages there just once.
 // Slint generates native item vtables for the compiled page components.
+#[cfg(not(test))]
 #[allow(unsafe_code)]
 mod compiled {
     slint::include_modules!();
 }
+#[cfg(not(test))]
 pub use compiled::*;
 
 /// Install the shared casing and audio hooks on a window importing Theme.
 /// The game passes its existing menu sound player; the gallery records calls.
+#[cfg(not(test))]
 pub fn configure<C>(component: &C, sound: impl Fn(MenuSound) + 'static)
 where
     C: slint::ComponentHandle,
@@ -24,6 +29,7 @@ where
 /// Give every text our own fonts for the scripts Saira lacks, before the computer's, with the
 /// Chinese, Japanese or Korean forms of the display language. Cheap to call on each frame: it
 /// acts on the first call and after a change of language.
+#[cfg(not(test))]
 pub fn follow_language<C>(component: &C)
 where
     C: slint::ComponentHandle,

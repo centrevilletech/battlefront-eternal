@@ -23,6 +23,13 @@ naga = { path = "wgpu-spirv" }
 # Keep a single set of naga types across the pinned wgpu source and crates.io.
 naga-types = { version = "=30.0.1" }
 
+# Layout tests redraw entire pages in software for each language and theme.
+# Optimize the renderer while keeping the generated UI on the test defaults.
+[profile.test.package.i-slint-renderer-software]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
 [profile.release]
 opt-level = 3
 lto = true

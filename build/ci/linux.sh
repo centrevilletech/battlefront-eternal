@@ -188,13 +188,21 @@ pcm.!default {
 }
 EOF
 
-  # The same packages as step 3, so that cargo runs what that step built: for bfe-client alone it
-  # picks other features and builds the client again. Only bfe-client has a test named audio.
+  # Keep the package set from step 3 so the client has the same features.
+  # If Cargo still rebuilds it, log which inputs invalidated the artifact.
+  CARGO_LOG="${CARGO_LOG:-cargo::core::compiler::fingerprint=info}" \
   ALSA_CONFIG_PATH="${alsa_conf}" \
   BFE_AUDIO_NULL=1 \
   BFE_AUDIO_DEVICE=default \
     cargo test --manifest-path "${manifest}" --locked "${test_pkg_args[@]}" \
-      --test audio -- --ignored --exact cpal_null_device_runs_master_pcm --nocapture
+      --test audio -- --ignored --exact cpal_null_device_runs_master_pcm --nocapture --color never \
+      | tee "${smoke_tmp}/audio.log"
+  # An exact filter that matches nothing still exits successfully.
+  if [[ "$(grep -c '^test result:' "${smoke_tmp}/audio.log")" != 1 ]] ||
+     ! grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "${smoke_tmp}/audio.log"; then
+    echo "error: expected exactly one passing ALSA null-device test" >&2
+    exit 1
+  fi
 fi
 
 if ! wants lint; then
