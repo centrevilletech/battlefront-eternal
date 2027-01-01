@@ -1,3 +1,5 @@
+import { LanguageScreen, LanguageModel } from "screens/language.slint";
+export { LanguageModel } from "screens/language.slint";
 import { ScreenFrame, ScreenLayout } from "components/screen-frame.slint";
 import { BackdropMovies } from "components/media.slint";
 import { ReplayBrowserPage, ReplayEntryItem } from "replays.slint";
@@ -270,6 +272,7 @@ export component GameUi inherits Window {
 
     out property <int> vote-columns: root.width >= root.height * 1.18 ? 3 : 2;
     public function controls-at(x: length, y: length) -> bool {
+        if (LanguageModel.visible) { return true; }
         if (VoteModel.active && (!VoteModel.scores || (x < root.width * 0.33 && y < root.height * 0.075))) { return true; }
         if (root.gameplay) {
             return battle-screen.controls-at(x, y);
@@ -307,7 +310,7 @@ export component GameUi inherits Window {
         // still draws into a layer of its own each frame.
         visible: root.render-pass != 2;
 
-        if SetupModel.visible && !root.gameplay: SetupScreen {
+        if SetupModel.visible && !root.gameplay && !LanguageModel.visible: SetupScreen {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
         }
 
@@ -618,6 +621,9 @@ export component GameUi inherits Window {
     if VoteModel.active && root.render-pass != 1: VotePanel {
         x: 0px; y: 0px; width: root.width; height: root.height;
         columns: root.vote-columns;
+    }
+    if LanguageModel.visible && root.render-pass != 1: LanguageScreen {
+        x: 0px; y: 0px; width: root.width; height: root.height;
     }
     if root.pad-cursor && root.render-pass != 1: Rectangle {
         x: root.pad-x - 5px; y: root.pad-y - 5px;

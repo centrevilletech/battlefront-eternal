@@ -2,6 +2,7 @@
 //! Keep the version-pinned cursor and composition hooks in this adapter so
 //! screen components never duplicate window-system or input-method plumbing.
 use glow::HasContext;
+use super::text_language::caption;
 use crate::graphics::Context;
 use i_slint_core::{
     cursor::MouseCursorInner,
@@ -1163,6 +1164,11 @@ impl SlintHost {
             && !self.root.get_proof_controls()
             && self.root.get_modal_open()
     }
+    /// Publish the new locale immediately, including before the first setup page.
+    pub(super) fn refresh_language(&self, shell: &mut ShellHost) {
+        super::slint_options::sync(&self.root, shell, &self.options_models);
+    }
+
     /// Projects the option page opened over a paused battle into the Options screens' model.
     pub fn sync_battle_options(&mut self, shell: &mut ShellHost, open: bool) {
         let model = self.root.global::<OptionsModel>();

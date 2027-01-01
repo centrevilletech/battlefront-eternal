@@ -23,6 +23,9 @@ impl Language {
     pub fn index(self) -> usize { self.index }
     pub fn complete(self) -> bool { self.complete }
 
+    /// Heading, confirmation and Back, without loading a dictionary on pointer motion.
+    pub fn picker_labels(self) -> [&'static str; 3] { PICKER[self.index] }
+
     /// Parse only a selected dictionary. Returned references survive language changes.
     pub fn lookup(self, key: &str) -> Option<&'static str> {
         if self.code == "en" { return None; }
@@ -108,6 +111,11 @@ pub fn init_language_preference(user_data: &Path) {
 }
 
 #[cfg(test)]
+mod catalogue_check {
+    include!("../../catalogue_check.rs");
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -132,12 +140,20 @@ mod tests {
     }
 
     #[test]
+    fn picker_previews_agree_with_the_selected_catalogue() {
+        for lang in available() {
+            let expected = ["TEXT LANGUAGE", "ACCEPT AND CONTINUE", "BACK"].map(|key| lang.lookup(key).unwrap_or(key));
+            assert_eq!(lang.picker_labels(), expected);
+        }
+    }
+
+    #[test]
     fn only_complete_catalogues_are_offered() {
-        let baseline: HashMap<String, String> = serde_json::from_str(ALL[1].raw).unwrap();
-        for lang in available().skip(1) {
-            for key in baseline.keys().filter(|key| !key.contains('|')) {
-                assert!(lang.lookup(key).is_some(), "{}: {key}", lang.code);
-            }
+        use super::catalogue_check::{complete, Dictionary};
+        let baseline: Dictionary = serde_json::from_str(ALL[1].raw).unwrap();
+        for &lang in ALL.iter().skip(1) {
+            let dict = serde_json::from_str(lang.raw).unwrap();
+            assert_eq!(available().any(|l| l == lang), complete(lang.code, &baseline, &dict), "{}", lang.code);
         }
         assert!(ALL[..3].iter().all(|lang| lang.complete));
         assert!(ALL.iter().skip(1).all(|lang| lang.raw != "{}" || !lang.complete));
