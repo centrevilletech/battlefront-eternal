@@ -726,6 +726,21 @@ class EnhancedStreamsTests(unittest.TestCase):
             (root / health.NOTES[0]).unlink()
             self.assertEqual(health.inputs(root / "audio", enhanced=True), with_note)
 
+    def test_only_the_prepared_path_selects_a_sound_record(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": directory}):
+            root, other = Path(directory) / "live", Path(directory) / "staged"
+            saved = {"version": health.VERSION, "streams": {"one": [1, 2]}}
+            self.assertTrue(health.save(other, saved))
+            for folder in ("audio/enhanced", ".locks"):
+                note = root / folder / ".sound-record.json"
+                note.parent.mkdir(parents=True)
+                data = json.dumps({"record": health.record_path(other).stem, "id": "ab" * 32})
+                note.write_text(data)
+                self.assertNotIn("streams", health.load(root))
+                self.assertTrue(health.save(root, {"version": health.VERSION}))
+                self.assertEqual(health.load(other), saved)
+                self.assertEqual(note.read_text(), data)
+
     def test_progress_is_said_by_length_when_asked(self):
         """Progress counts the sound made against the whole by length; sound
         made before leaves the whole; nothing is printed unless asked."""
