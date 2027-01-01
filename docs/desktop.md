@@ -791,7 +791,11 @@ thread (`rust/bfe-desktop/src/reprepare.rs`):
   sound names that record before the swap. The desktop keeps a matching
   receipt in the local cache for the destination folder. If the program stops
   before it moves the record, the tools use the note and receipt to finish
-  the move. A copy without the matching receipt is checked again. When preparing both
+  the move. A copy without the matching receipt is checked again. Ordinary
+  startup reads the record without waiting for a writer. If the record is
+  temporarily unreadable, startup defers Enhanced sound verification. A rebuild waits
+  up to three seconds for the record lock before leaving the library in place
+  for another try. When preparing both
   games, 2004 swaps and frees its backup before 2005 stages, so peak extra disk
   space is the larger single game rather than both at once.
 - While preparation runs, **CANCEL** (or Escape / B on a controller) stops the

@@ -1496,7 +1496,7 @@ def upkeep_sound(args, locked, told):
             lock = hold_lock(PUBLIC / ".prepare.lock")
             if lock is None or destination_origin(PUBLIC) != "dedicated":
                 return
-        can_save = health.can_record(PUBLIC)
+        can_save = health.can_record(PUBLIC) and saved.readable
         index_only = not can_save and not locked
         if index_only:
             say("Startup can restore the original battle index. Audio verification will run during preparation.")

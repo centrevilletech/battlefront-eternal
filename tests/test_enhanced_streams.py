@@ -45,6 +45,20 @@ def worker(root, gate):
         audio.segment_job(segment(root))
 
 
+def files_of(folder):
+    """Every file below `folder`: {its path from there: (its bytes, its time)}."""
+    return {path.relative_to(folder).as_posix(): (path.read_bytes(), path.stat().st_mtime_ns)
+            for path in folder.rglob("*") if path.is_file()}
+
+
+def link_folder(target, link):
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
 @unittest.skipUnless(AUDIO, "requires Enhanced Sound dependencies")
 class EnhancedStreamsTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("ffmpeg"), "requires ffmpeg")
@@ -558,6 +572,58 @@ class EnhancedStreamsTests(unittest.TestCase):
             with mock.patch.object(audio, "current_entry", return_value=None):
                 self.assertIsNone(audio.made_stream_settings("warp"))
 
+    def test_progress_is_said_by_length_when_asked(self):
+        """Progress counts the sound made against the whole by length; sound
+        made before leaves the whole; nothing is printed unless asked."""
+        with tempfile.TemporaryDirectory() as directory:
+            streams = Path(directory) / "streams"
+            streams.mkdir()
+            (streams / "mus.json").write_text(json.dumps({"segments": {"a": [0, 4, 48000, 24000], "b": [4, 4, 24000, 24000]}}))
+            with mock.patch.object(audio, "PUBLIC", Path(directory)):
+                self.assertEqual(audio.streams_seconds(["mus", "missing"]), 3.)
+            said = io.StringIO()
+            with mock.patch.dict(os.environ, {"BFE_STEP_PROGRESS": "1"}), contextlib.redirect_stdout(said):
+                progress = audio.Progress(3.)
+                progress.whole += 1.
+                progress.add(1.)
+                progress.said = 0.
+                progress.add(1., before=True)
+            self.assertEqual([json.loads(line[2:])["progress"] for line in said.getvalue().splitlines()], [0.25, 0.333])
+            quiet = io.StringIO()
+            with mock.patch.dict(os.environ, {}, clear=True), contextlib.redirect_stdout(quiet):
+                audio.Progress(3.).add(1.)
+            self.assertEqual(quiet.getvalue(), "")
+
+    def test_a_step_of_several_battles_only_goes_forward(self):
+        """A mod's sound is made one battle to a run: each run's part counts on from
+        the last, or a reader that takes only a higher part would stand still."""
+        import zero_mod_sound
+        runs = []
+
+        def run_tool(script, *args, env):
+            if "--plan-streams" not in args:
+                runs.append(env["BFE_STEP_PART"])
+            return True
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with mock.patch.object(zero_mod_sound, "banks_to_make", return_value=["silk", "tin", "wool"]), \
+                    mock.patch.object(zero_mod_sound, "seed", return_value=root):
+                self.assertTrue(zero_mod_sound.make(root / "mod", root, root / "out", 1, run_tool, {}))
+        said = io.StringIO()
+        for part in runs:
+            with mock.patch.dict(os.environ, {"BFE_STEP_PROGRESS": "1", "BFE_STEP_PART": part}), contextlib.redirect_stdout(said):
+                progress = audio.Progress(2.)
+                for _ in range(2):
+                    progress.said = 0.
+                    progress.add(1.)
+        self.assertEqual([json.loads(line[2:])["progress"] for line in said.getvalue().splitlines()],
+                         [0.167, 0.333, 0.5, 0.667, 0.833, 1.])
+
+
+class SoundRecordTests(unittest.TestCase):
+    """The record of verified sound (zero_sound_health), and how it follows a rebuilt library."""
+
     def test_processes_remember_their_encodes_side_by_side(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": directory}):
             root = Path(directory) / "content"
@@ -720,6 +786,136 @@ class EnhancedStreamsTests(unittest.TestCase):
             self.assertFalse(health.save(root, pending))
             self.assertEqual(health.load(root)["retryEnhanced"]["reason"], "the replaced library's")
 
+    def test_a_newer_move_supersedes_a_verification_even_with_the_same_audio_folder(self):
+        with self.moved(self.NEW) as (root, theirs):
+            stale = health.load(root)
+            path = health.record_path(root)
+            new = {"record": theirs.stem, "id": "ef" * 32}
+            (root / health.NOTES[0]).write_text(json.dumps(new))
+            health.write_record(path.with_name(f"{path.stem}.{new['id']}.move"), new)
+            self.assertFalse(health.save(root, stale))
+            self.assertTrue(health.save(root, health.load(root), health.remembered_encodes(root)[1]))
+            self.assertIsNone(health.handoff(root))
+            self.assertFalse(health.save(root, stale))
+
+    def test_a_move_is_not_finished_over_a_record_that_cannot_be_read(self):
+        """The note says which move it is, and still the record there is not written over: it can be this library's
+        already, with more in it than the one it was made from."""
+        reading = Path.read_bytes
+        for own, cannot in itertools.product((True, False), (PermissionError(13, "held"), OSError(5, "input/output error"))):
+            with self.subTest(own=own, cannot=cannot), self.moved(self.NEW) as (root, theirs):
+                loaded = {**health.load(root), "newer": True}
+                self.assertTrue(health.save(root, loaded) if own else True)  # What the encoders left waits, and so does the note.
+                self.assertIsNotNone(health.handoff(root))
+                unreadable, taken = health.record_path(root) if own else theirs, health.remembered_encodes(root)[1]
+                if own:
+                    health.write_record(theirs, self.NEW)  # Could not be removed.
+
+                def read(file):
+                    if file == unreadable:
+                        raise cannot
+                    return reading(file)
+
+                before, tree = files_of(theirs.parent), files_of(root)
+                with mock.patch.object(Path, "read_bytes", read):
+                    found = health.load(root)
+                    self.assertNotIn("streams", found)
+                    for record in (found, loaded):
+                        self.assertFalse(health.save(root, record, taken))
+                self.assertFalse(health.save(root, found, taken), "nor when it reads again")
+                self.assertEqual((files_of(theirs.parent), files_of(root)), (before, tree))
+                self.assertEqual(health.load(root), {**self.NEW, "newer": True} if own else self.NEW)
+                self.assertTrue(health.save(root, health.load(root), taken))
+                self.assertIsNone(health.handoff(root))
+
+    def test_temporaries_behind_a_link_are_not_this_folder_s(self):
+        part, bank_part = f".{'ab' * 16}.part", f".bfe-bank-{'a' * 8}.part"
+        with tempfile.TemporaryDirectory() as directory:
+            for number, linked in enumerate(("audio", "audio/enhanced", "audio/enhanced/streams", "audio/linen")):
+                root, outside = Path(directory) / f"library {number}", Path(directory) / f"other drive {number}"
+                for folder in ("audio/enhanced/streams/era", "audio/linen"):
+                    (root / folder).mkdir(parents=True)
+                for file in (f"audio/enhanced/{part}", f"audio/enhanced/streams/era/{part}", f"audio/linen/{bank_part}"):
+                    (root / file).write_text("x")
+                every = files_of(root)
+                (root / linked).rename(outside)
+                link_folder(outside, root / linked)
+                before = files_of(outside)
+                self.assertTrue(before)
+                self.assertEqual(files_of(root / linked), before, "the link does lead there")
+                health.clean_temporaries(root / "audio/enhanced")
+                health.clean_original_temporaries(root / "audio")
+                self.assertEqual(files_of(outside), before, linked)
+                left = [name for name in every if not name.startswith(linked + "/") and (root / name).exists()]
+                self.assertEqual(left, [], "the folder's own go")
+                # Without the link all of them are its own.
+                os.unlink(root / linked) if (root / linked).is_symlink() else os.rmdir(root / linked)
+                outside.rename(root / linked)
+                health.clean_temporaries(root / "audio/enhanced")
+                health.clean_original_temporaries(root / "audio")
+                self.assertEqual(files_of(root), {}, linked)
+
+    @unittest.skipUnless(AUDIO, "requires Enhanced Sound dependencies")
+    def test_a_copied_stream_of_the_same_size_and_time_is_read(self):
+        with self.moved(None) as (root, theirs):
+            out = root / "audio/enhanced"
+            stream, key, report = audio.segment_job(segment(out))
+            file = report["files"]["1ch"]
+            (out / "linen").mkdir()
+            (out / "linen/manifest.json").write_text(json.dumps({"streams": {stream: {key: report}}}))
+            health.write_record(theirs, {**self.BLANK, "streams": {file: [*health.stamp(out / file), "ok"]}})
+            copy = root.with_name("copy")
+            stamp, data = health.stamp(out / file), (out / file).read_bytes()
+            copied = copy / "audio/enhanced" / file
+
+            def verify(library):
+                read, complete = [], audio.complete_opus
+                with (mock.patch.object(audio, "OUT", library / "audio/enhanced"), mock.patch.object(audio, "PUBLIC", library / "audio"),
+                      mock.patch.object(audio, "complete_opus", side_effect=lambda path, *a, **k: read.append(path) or complete(path, *a, **k))):
+                    audio.repair_streams()
+                return read[:1], health.load(library)["streams"][file][2]
+
+            # Copied again and again with the same note, sound and then damaged, always of one size and time.
+            for end in (data[-200:], bytes(200), data[-200:], bytes(200)):
+                shutil.rmtree(copy, ignore_errors=True)
+                shutil.copytree(root, copy)
+                copied.write_bytes(data[:-200] + end)
+                os.utime(copied, ns=(stamp[1], stamp[1]))
+                self.assertEqual(health.stamp(copied), stamp)
+                read, verdict = verify(copy)
+                self.assertEqual((read, verdict == "ok"), ([copied], any(end)))
+                if verdict == "ok":
+                    self.assertEqual(verify(copy), ([], "ok"), "verified once, not at every start")
+            self.assertEqual(verify(root), ([], "ok"))
+
+    def test_a_busy_cache_does_not_block_startup_or_consume_pending_checks(self):
+        with self.moved(self.NEW) as (root, theirs):
+            with health.file_lock(theirs.parent.with_name("sound.lock")):
+                saved = health.load(root)
+                self.assertEqual(saved, self.NEW)
+                self.assertFalse(health.can_record(root))
+                self.assertFalse(health.save(root, saved, health.remembered_encodes(root)[1]))
+            self.assertEqual(health.remembered_encodes(root)[0], {"streams/s/new.opus": [[1, 2]]})
+            self.assertTrue(health.save(root, saved, health.remembered_encodes(root)[1]))
+
+    def test_a_note_that_cannot_be_read_now_is_kept(self):
+        reading = Path.read_bytes
+        with self.moved(self.NEW) as (root, theirs):
+            before = files_of(root), files_of(theirs.parent)
+
+            def read(file):
+                if file.name == health.NOTE:
+                    raise PermissionError(13, "held")
+                return reading(file)
+
+            with mock.patch.object(Path, "read_bytes", read):
+                found = health.load(root)
+                self.assertFalse(found.readable)
+                self.assertFalse(health.save(root, found))
+            self.assertFalse(health.save(root, found))
+            self.assertEqual((files_of(root), files_of(theirs.parent)), before)
+            self.assertEqual(health.load(root), self.NEW)
+
     def test_the_note_is_no_change_to_the_sound(self):
         with self.moved(self.NEW) as (root, _):
             with_note = health.inputs(root / "audio", enhanced=True)
@@ -740,55 +936,6 @@ class EnhancedStreamsTests(unittest.TestCase):
                 self.assertTrue(health.save(root, {"version": health.VERSION}))
                 self.assertEqual(health.load(other), saved)
                 self.assertEqual(note.read_text(), data)
-
-    def test_progress_is_said_by_length_when_asked(self):
-        """Progress counts the sound made against the whole by length; sound
-        made before leaves the whole; nothing is printed unless asked."""
-        with tempfile.TemporaryDirectory() as directory:
-            streams = Path(directory) / "streams"
-            streams.mkdir()
-            (streams / "mus.json").write_text(json.dumps({"segments": {"a": [0, 4, 48000, 24000], "b": [4, 4, 24000, 24000]}}))
-            with mock.patch.object(audio, "PUBLIC", Path(directory)):
-                self.assertEqual(audio.streams_seconds(["mus", "missing"]), 3.)
-            said = io.StringIO()
-            with mock.patch.dict(os.environ, {"BFE_STEP_PROGRESS": "1"}), contextlib.redirect_stdout(said):
-                progress = audio.Progress(3.)
-                progress.whole += 1.
-                progress.add(1.)
-                progress.said = 0.
-                progress.add(1., before=True)
-            self.assertEqual([json.loads(line[2:])["progress"] for line in said.getvalue().splitlines()], [0.25, 0.333])
-            quiet = io.StringIO()
-            with mock.patch.dict(os.environ, {}, clear=True), contextlib.redirect_stdout(quiet):
-                audio.Progress(3.).add(1.)
-            self.assertEqual(quiet.getvalue(), "")
-
-    def test_a_step_of_several_battles_only_goes_forward(self):
-        """A mod's sound is made one battle to a run: each run's part counts on from
-        the last, or a reader that takes only a higher part would stand still."""
-        import zero_mod_sound
-        runs = []
-
-        def run_tool(script, *args, env):
-            if "--plan-streams" not in args:
-                runs.append(env["BFE_STEP_PART"])
-            return True
-
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            with mock.patch.object(zero_mod_sound, "banks_to_make", return_value=["silk", "tin", "wool"]), \
-                    mock.patch.object(zero_mod_sound, "seed", return_value=root):
-                self.assertTrue(zero_mod_sound.make(root / "mod", root, root / "out", 1, run_tool, {}))
-        said = io.StringIO()
-        for part in runs:
-            with mock.patch.dict(os.environ, {"BFE_STEP_PROGRESS": "1", "BFE_STEP_PART": part}), contextlib.redirect_stdout(said):
-                progress = audio.Progress(2.)
-                for _ in range(2):
-                    progress.said = 0.
-                    progress.add(1.)
-        self.assertEqual([json.loads(line[2:])["progress"] for line in said.getvalue().splitlines()],
-                         [0.167, 0.333, 0.5, 0.667, 0.833, 1.])
-
 
 if __name__ == "__main__":
     unittest.main()
