@@ -43,17 +43,20 @@ memory_report() {
     { crate = ""
       for (i = 2; i <= NF; i++) if ($i == "--crate-name") crate = $(i + 1)
       for (i = 2; i <= NF; i++) if ($i == "--test" && crate != "") { crate = crate " (tests)"; break }
+      for (i = 2; i <= NF; i++) if ($i == "--crate-type" && $(i + 1) == "bin" && crate != "") crate = crate " (bin)"
       printf "memory:   %d MB %s %s\n", $1 / 1024, $2, crate }'
 }
 
 memory_watch_pid=""
 
+# An optional path also reports free space on the build volume.
 watch_memory() {
   [[ "${GITHUB_ACTIONS:-}" == true && -z "${memory_watch_pid}" ]] || return 0
   (
     # The shell's note that its sleep was ended would read as a failure in the log.
     while sleep "${BFE_CI_MEMORY_SECONDS:-60}"; do
       memory_report || true
+      if [[ -n "${1:-}" ]]; then df -h "$1" || true; fi
     done 2>/dev/null
   ) &
   memory_watch_pid=$!
