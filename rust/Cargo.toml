@@ -6,7 +6,9 @@ members = ["bfe-upscale", "bfe-fsr", "bfe-metalfx", "bfe-xess", "bfe-family", "b
 # Slint is used under its GPL-3.0-only option. Keep compiler and runtime in
 # lockstep; only the Winit/FemtoVG desktop backend is admitted here.
 slint = { version = "=1.18.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-femtovg", "unstable-fontique-011"] }
-slint-build = "=1.18.1"
+# Do not enable slint-build's default renderer-software feature: bfe-ui embeds
+# raw files rather than pre-rasterized bitmaps.
+slint-build = { version = "=1.18.1", default-features = false, features = ["compat-1-18"] }
 i-slint-core = { version = "=1.18.1", default-features = false }
 # The software renderer is only for the layout tests.
 i-slint-renderer-software = "=1.18.1"
