@@ -2734,16 +2734,27 @@ mod tree_stop_tests {
 
     /// Not a test by itself: with `BFE_TREE_SLEEPER` set it is the grandchild of
     /// [`stopping_on_windows_ends_the_grandchildren_too`], writing the time to that file until it is
-    /// ended (at most a minute).
+    /// ended, until the file beside it named by [`sleeper_stop`] exists, or at most a minute.
     #[test]
     fn tree_sleeper() {
         let Some(path) = std::env::var_os("BFE_TREE_SLEEPER") else {
             return;
         };
+        let stop = sleeper_stop(path.as_ref());
         for tick in 0..600 {
+            if stop.exists() {
+                return;
+            }
             let _ = fs::write(&path, tick.to_string());
             thread::sleep(std::time::Duration::from_millis(100));
         }
+    }
+
+    /// The file that ends a sleeper writing to `marker`.
+    fn sleeper_stop(marker: &std::path::Path) -> std::path::PathBuf {
+        let mut stop = marker.as_os_str().to_owned();
+        stop.push(".stop");
+        stop.into()
     }
 
     /// The client ends a preparation with its whole tree on Windows: `cmd` stands for the tools'
@@ -2804,10 +2815,18 @@ mod tree_stop_tests {
         }
         let _ = child.kill();
         let _ = child.wait();
-        thread::sleep(std::time::Duration::from_millis(1500));
+        // The orphaned sleeper writes a new time within a few ticks; then the stop file ends it.
         let a = read();
-        thread::sleep(std::time::Duration::from_millis(1500));
-        // The orphaned sleeper ends by itself within a minute.
-        assert!(read() != a, "ending the first process alone already ended the grandchild here");
+        let killed = std::time::Instant::now();
+        while read() == a && killed.elapsed().as_secs() < 3 {
+            thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let changed = read() != a;
+        let stop = sleeper_stop(&marker);
+        let _ = fs::write(&stop, "");
+        thread::sleep(std::time::Duration::from_millis(300));
+        let _ = fs::remove_file(&marker);
+        let _ = fs::remove_file(&stop);
+        assert!(changed, "ending the first process alone already ended the grandchild here");
     }
 }
