@@ -239,8 +239,15 @@ type Fields<'a> = Vec<(&'a str, &'a str)>;
 
 fn recognised(lang: Language, text: &str, depth: usize) -> Option<String> {
     if let Some(known) = lang.lookup(text) { return Some(known.to_owned()); }
-    if let Some((_, key)) = CAUSES.iter().find(|(start, _)| text.starts_with(start)) { return lang.lookup(key).map(str::to_owned); }
+    let multiline = text.contains('\n');
+    let fields = text.contains(" · ");
+    if !multiline {
+        if let Some((_, key)) = CAUSES.iter().find(|(start, _)| text.starts_with(start)) {
+            return lang.lookup(key).map(str::to_owned);
+        }
+    }
     let (key, values) = patterns(lang).iter().find_map(|&(pattern, key)| {
+        if multiline && !pattern.contains('\n') || fields && !pattern.contains(" · ") { return None; }
         Some((key, values_of(pattern, text)?))
     })?;
     let spoken: Vec<(&str, String)> = values.into_iter().map(|(name, value)| {
@@ -279,9 +286,11 @@ fn patterns(lang: Language) -> &'static [Pattern] {
     static TABLES: [OnceLock<Vec<Pattern>>; language::ALL.len()] = [const { OnceLock::new() }; language::ALL.len()];
     TABLES[lang.index()].get_or_init(|| {
         let mut keys: Vec<_> = lang.keys().filter(|key| key.contains('{') && !key.contains('|'))
-            .filter(|key| fixed(key) > 4 || NUMBERS.iter().any(|name| key.contains(&format!("{{{name}}}"))))
+            .filter(|key| fixed(key) > 4
+                || matches!(*key, "Army {name}" | "GPU: {name}" | "GPU: {name}, {warning}" | "{game} copy: {message}")
+                || NUMBERS.iter().any(|name| key.contains(&format!("{{{name}}}"))))
             .map(|key| (key, key)).chain(WRITTEN).collect();
-        keys.sort_by_cached_key(|&(pattern, key)| (std::cmp::Reverse(fixed(pattern)), pattern, key));
+        keys.sort_by_cached_key(|&(pattern, key)| (std::cmp::Reverse((fixed(pattern), pattern.len())), pattern, key));
         keys
     })
 }
@@ -303,7 +312,14 @@ fn values_of<'a>(pattern: &'a str, text: &'a str) -> Option<Fields<'a>> {
             None => text.len().checked_sub(literal.len()).filter(|_| text.ends_with(literal))?,
         };
         let value = &text[..end];
-        if value.is_empty() || (NUMBERS.contains(&name) && !value.bytes().all(|b| b.is_ascii_digit())) { return None; }
+        if value.is_empty() { return None; }
+        if NUMBERS.contains(&name) && !value.bytes().all(|b| b.is_ascii_digit()) {
+            // Download progress reports both amounts in MB, sometimes with tenths.
+            if name != "total" { return None; }
+            let size = value.strip_suffix(" MB")?;
+            let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+            if !digits(size) && !size.split_once('.').is_some_and(|(a, b)| digits(a) && digits(b)) { return None; }
+        }
         if values.iter().any(|&(previous, first)| previous == name && first != value) { return None; }
         values.push((name, value));
         text = &text[end + literal.len()..];
@@ -443,5 +459,26 @@ mod tests {
         let list = "Unknown. ".repeat(128);
         let last = "Keep it zipped.";
         assert_eq!(told_in(de, &format!("{list}{last}")), format!("{list}{}", de.lookup(last).unwrap()));
+    }
+
+    #[test]
+    fn a_heading_does_not_capture_the_next_paragraph() {
+        let de = language::ALL[2];
+        let next = "The game restarts into the update in a moment.";
+        let shown = told_in(de, &format!("STARTING 510\n\n{next}"));
+        assert_eq!(shown, format!("510 WIRD GESTARTET\n\n{}", de.lookup(next).unwrap()));
+    }
+
+    #[test]
+    fn progress_can_measure_megabytes_as_well_as_people() {
+        let de = language::ALL[2];
+        assert_eq!(told_in(de, "2.1 MB OF 16 MB"), "2.1 MB VON 16 MB");
+        assert_eq!(told_in(de, "1 OF 64"), "1 VON 64");
+        assert_eq!(told_in(de, "BATTLE OF HOTH"), "BATTLE OF HOTH");
+    }
+
+    #[test]
+    fn an_army_preparation_step_keeps_its_identifier() {
+        assert_eq!(told_in(language::ALL[2], "Army abc"), "Armee: abc");
     }
 }
