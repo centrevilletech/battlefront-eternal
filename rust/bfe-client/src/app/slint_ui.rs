@@ -1163,6 +1163,11 @@ impl SlintHost {
             && !self.root.get_proof_controls()
             && self.root.get_modal_open()
     }
+    /// Publish the new locale immediately, including before the first setup page.
+    pub(super) fn refresh_language(&self, shell: &mut ShellHost) {
+        super::slint_options::sync(&self.root, shell, &self.options_models);
+    }
+
     /// Projects the option page opened over a paused battle into the Options screens' model.
     pub fn sync_battle_options(&mut self, shell: &mut ShellHost, open: bool) {
         let model = self.root.global::<OptionsModel>();

@@ -54,7 +54,7 @@ fn german_notice(text: &str) -> Option<String> {
 }
 
 fn notice_paragraph(text: &str) -> SharedString {
-    let german = bfe_render::hud_model2::catalog::german_text().then(|| german_notice(text)).flatten();
+    let german = (bfe_render::hud_model2::language::active().code() == "de").then(|| german_notice(text)).flatten();
     german.unwrap_or_else(|| text.into()).into()
 }
 
@@ -113,7 +113,7 @@ fn forwarding_instructions_keep_the_configured_port_in_both_languages() {
 }
 
 pub(super) fn browser_label(text: &str) -> SharedString {
-    if bfe_render::hud_model2::catalog::german_text() {
+    if bfe_render::hud_model2::language::active().code() == "de" {
         if let Some(label) = forwarding_label(text, true) { return label.into(); }
         if let Some(port) = text.strip_prefix("Players on your local network join directly, on port ")
             .and_then(|v| v.strip_suffix(". The server is not listed on the internet.")) {
@@ -132,7 +132,7 @@ pub(super) fn browser_label(text: &str) -> SharedString {
         if let Some(label) = german_count(&upper) { return label.into(); }
         return german_battle_title(text).unwrap_or_else(|| caption(text).into()).into();
     }
-    if !bfe_render::hud_model2::catalog::french_text() { return text.into(); }
+    if bfe_render::hud_model2::language::active().code() != "fr" { return text.into(); }
     if let Some(label) = forwarding_label(text, false) { return label.into(); }
     if let Some(port) = text.strip_prefix("Players on your local network join directly, on port ")
         .and_then(|rest| rest.strip_suffix(". The server is not listed on the internet.")) {
@@ -454,7 +454,7 @@ pub(super) fn setting_row(control: &match_pages::Control, values: &match_pages::
         match_pages::Kind::Choice(_) => (false, 0.0),
     };
     SettingRow {
-        label: if control.id == "heroAtTime" && bfe_render::hud_model2::catalog::french_text() { "Délai de déblocage" } else { caption(control.label) }.into(),
+        label: if control.id == "heroAtTime" && bfe_render::hud_model2::language::active().code() == "fr" { "Délai de déblocage" } else { caption(control.label) }.into(),
         value: caption(&match_pages::shown(values, control.id)).into(),
         slider,
         fraction,
@@ -1355,7 +1355,7 @@ impl SlintHost {
             let join = join_for(selected, &ServerContract::current(), prepared);
             let mut lines = Vec::new();
             if join != JoinFor::Now {
-                let reason = if bfe_render::hud_model2::catalog::french_text() {
+                let reason = if bfe_render::hud_model2::language::active().code() == "fr" {
                     match join {
                         JoinFor::NeedsGame(game) => format!("Ce serveur nécessite {}. Choisissez « {} » pour préparer le jeu.", game.title(), caption(add_game_label(game))),
                         JoinFor::SitsOut(game) => format!("Vous pouvez rejoindre la partie. Les cartes de {} seront ignorées tant que ce jeu ne sera pas préparé.", game.title()),
@@ -1363,7 +1363,7 @@ impl SlintHost {
                         JoinFor::Unknown => "Cette version ne reconnaît pas le jeu du serveur.".into(),
                         JoinFor::Now => String::new(),
                     }
-                } else if bfe_render::hud_model2::catalog::german_text() {
+                } else if bfe_render::hud_model2::language::active().code() == "de" {
                     match join {
                         JoinFor::NeedsGame(game) => format!("Dieser Server benötigt {}. Wähle „{}“, um das Spiel vorzubereiten.", game.title(), caption(add_game_label(game))),
                         JoinFor::SitsOut(game) => format!("Du kannst beitreten. Karten für {} werden übersprungen, bis das Spiel vorbereitet ist.", game.title()),

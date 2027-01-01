@@ -5,6 +5,7 @@
 //! left screen edge, one in the right third the right edge, the rest stay centred; the same
 //! thirds pin it to the top, the middle or the bottom.
 pub mod catalog;
+pub mod language;
 use serde::Deserialize;
 use serde_json::Value;
 use std::{collections::HashMap, io::Read};

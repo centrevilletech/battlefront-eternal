@@ -1,39 +1,42 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use bfe_online::gameplay_rules::Rule;
-use bfe_render::hud_model2::catalog::{self, Catalog};
+use bfe_render::hud_model2::{catalog::Catalog, language};
 
 type Dictionary = HashMap<String, String>;
-static PREPARED: OnceLock<[Dictionary; 2]> = OnceLock::new();
+static PREPARED: OnceLock<PathBuf> = OnceLock::new();
 
 pub(super) fn load_prepared(root: &Path) {
-    if PREPARED.get().is_some() { return; }
-    let Ok(tables) = Catalog::menu_translations(root, ["fr", "de"]) else { return };
-    let _ = PREPARED.set(tables);
+    let _ = PREPARED.set(root.to_owned());
 }
 
 pub(crate) fn caption(text: &str) -> &str {
-    let index = if catalog::french_text() { 0 } else if catalog::german_text() { 1 } else { return text };
-    translated(index, text)
+    translated_for(language::active(), text)
 }
 
-/// `text` in French (`0`) or German (`1`), or as it came when neither dictionary has it.
+#[cfg(test)]
 fn translated(index: usize, text: &str) -> &str {
-    static MENUS: OnceLock<[Dictionary; 2]> = OnceLock::new();
-    let menus = MENUS.get_or_init(|| [
-        serde_json::from_str(include_str!("catalogue-fr.json")).expect("French menu dictionary"),
-        serde_json::from_str(include_str!("catalogue-de.json")).expect("German menu dictionary"),
-    ]);
+    translated_for(language::ALL[index + 1], text)
+}
+
+fn translated_for(lang: language::Language, text: &str) -> &str {
+    if lang.code() == "en" { return text; }
+    static TABLES: [OnceLock<Dictionary>; language::ALL.len()] = [const { OnceLock::new() }; language::ALL.len()];
+    let original = text;
     // "EXIT TO FEDORA" and its questions: one entry for every system's name.
     let text = match text.strip_prefix("REALLY ") {
         Some(rest) if rest.starts_with("EXIT TO ") => "REALLY EXIT TO?",
         _ if text.starts_with("EXIT TO ") => if text.ends_with('?') { "EXIT TO?" } else { "EXIT TO" },
         _ => text,
     };
-    menus[index].get(text)
-        .or_else(|| PREPARED.get().and_then(|tables| tables[index].get(text)))
-        .map_or(text, String::as_str)
+    lang.lookup(text).or_else(|| {
+        let root = PREPARED.get()?;
+        let table = TABLES[lang.index()].get_or_init(|| {
+            Catalog::menu_translations(root, [lang.code()]).map(|[map]| map).unwrap_or_default()
+        });
+        table.get(text).map(String::as_str)
+    }).unwrap_or(original)
 }
 
 /// Only the actual rule is translated. Names and labels supplied by hosts are literal.
@@ -79,8 +82,8 @@ fn german_key(key: &str) -> Option<&'static str> {
 }
 
 pub(super) fn binding_keys(keys: &str) -> String {
-    if bfe_render::hud_model2::catalog::german_text() { return keys.split(", ").map(|key| german_key(key).unwrap_or_else(|| if key.len() == 1 { key } else { caption(key) })).collect::<Vec<_>>().join(", "); }
-    if !bfe_render::hud_model2::catalog::french_text() { return keys.to_owned(); }
+    if bfe_render::hud_model2::language::active().code() == "de" { return keys.split(", ").map(|key| german_key(key).unwrap_or_else(|| if key.len() == 1 { key } else { caption(key) })).collect::<Vec<_>>().join(", "); }
+    if bfe_render::hud_model2::language::active().code() != "fr" { return keys.to_owned(); }
     keys.split(", ").map(|key| match key {
         "UP" => "FLÈCHE HAUT",
         "DOWN" => "FLÈCHE BAS",

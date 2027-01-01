@@ -24,6 +24,7 @@ use winit::{
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum SetupUiAction {
+    Language(super::language_picker::Action),
     Hovered(usize),
     Activated(usize),
     PointerLeft,
@@ -71,6 +72,14 @@ impl SlintHost {
             }
         });
 
+        use super::language_picker::Action;
+        let picker = self.root.global::<bfe_ui::LanguageModel>();
+        let queue = self.setup.actions.clone();
+        picker.on_hover(move |i| queue.borrow_mut().push(SetupUiAction::Language(Action::Hover(i as usize))));
+        let queue = self.setup.actions.clone();
+        picker.on_accept(move |i| queue.borrow_mut().push(SetupUiAction::Language(Action::Accept(i as usize))));
+        let queue = self.setup.actions.clone();
+        picker.on_cancel(move || queue.borrow_mut().push(SetupUiAction::Language(Action::Cancel)));
         let model = self.root.global::<SetupModel>();
         model.set_facts(self.setup.facts.clone().into());
         model.set_problems(self.setup.problems.clone().into());
@@ -138,6 +147,10 @@ impl SlintHost {
     }
 
     pub(super) fn sync_setup(&mut self, shell: &ShellHost, state: &StartupContentState) {
+        if shell.language_picker.is_some() {
+            self.set_setup_visible(true);
+            return;
+        }
         if !matches!(state, StartupContentState::Searching(_)) {
             self.setup.searching_since = None;
         }
@@ -232,6 +245,9 @@ impl StandaloneWindowApp {
         let Some(ui) = &mut self.slint_ui else {
             return;
         };
+        if let Some(shell) = &self.shell {
+            super::language_picker::sync(&ui.root, shell);
+        }
         match (&self.state, &self.shell) {
             (AppState::StartupLoader(loader_state), Some(shell)) => {
                 ui.sync_setup(shell, loader_state);
@@ -250,6 +266,10 @@ impl StandaloneWindowApp {
             .unwrap_or_default();
         for action in actions {
             match action {
+                // Discard a queued hover if a key or controller took focus since.
+                SetupUiAction::Language(super::language_picker::Action::Hover(_))
+                    if !self.cursor_seen || !self.pointer_takes_focus() => {}
+                SetupUiAction::Language(action) => self.language_action(action),
                 SetupUiAction::Hovered(index) => {
                     if let AppState::StartupLoader(StartupContentState::FirstRun(model)) =
                         &mut self.state

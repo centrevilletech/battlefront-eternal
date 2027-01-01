@@ -38,6 +38,7 @@ mod host_watch;
 mod instance;
 mod content_manage;
 mod first_run;
+mod language_picker;
 mod mac_steam;
 pub(crate) mod gamepad;
 mod touch;
@@ -410,6 +411,8 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
     //    and `PersistedPlayerSettings`.
     let paths = current_desktop_paths();
     bfe_render::hud_model2::catalog::init_language_preference(&paths.user_data_dir);
+    let ask_language = opts.script.is_none() && std::env::var_os("BFE_BENCH").is_none()
+        && language_picker::first_start(&paths, opts.content_dir.as_deref());
     let mut settings = AppSettingsStore::load(paths);
     if let Some(fullscreen) = opts.fullscreen_override(std::env::var_os("BFE_BENCH").is_some()) {
         settings.interface.override_value("fullscreen", fullscreen);
@@ -516,6 +519,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
     let unpaced = std::env::var_os("BFE_FRAME_UNPACED").is_some() || opts.script.is_some();
     let pad = gamepad::Pad::new(&settings.paths.user_data, &settings.player.profile_name);
     let mut app = StandaloneWindowApp {
+        ask_language,
         platform_smoke,
         folder_dialog: None,
         dialog_use: DialogUse::Folder,
@@ -684,6 +688,7 @@ fn content_is_current(dir: &Path) -> bool {
 }
 
 struct StandaloneWindowApp {
+    ask_language: bool,
     // Physical window coordinates are mapped once into the active interface plane.
     cursor_physical: [f64; 2],
     // Whether the pointer has been seen over the window, and the front-end screen it last lit a row on.
@@ -2513,6 +2518,9 @@ impl ApplicationHandler for StandaloneWindowApp {
                 self.opts.server_target.clone(),
                 make_gl,
             )?);
+            if std::mem::take(&mut self.ask_language) {
+                shell.language_picker = Some(language_picker::Picker::new(true));
+            }
             shell.use_native_menu(context.clone(), name);
             shell.options_ctrl.context.can_restart_renderer = renderer_restart::available(&self.opts);
 
@@ -2603,6 +2611,7 @@ impl ApplicationHandler for StandaloneWindowApp {
                 }
             }
         }
+        if self.language_touch(&event, event_loop) { return; }
         if self.touch.enabled && self.touch_event(&event, event_loop) {
             return;
         }
@@ -2636,6 +2645,16 @@ impl ApplicationHandler for StandaloneWindowApp {
             if key.physical_key == PhysicalKey::Code(KeyCode::F11) {
                 if key.state == ElementState::Pressed && !key.repeat && !*is_synthetic {
                     self.toggle_fullscreen();
+                }
+                return;
+            }
+        }
+        if self.choosing_language() {
+            if let WindowEvent::KeyboardInput { event: key, is_synthetic, .. } = &event {
+                if !*is_synthetic && !key.repeat && key.state == ElementState::Pressed {
+                    if let Some(code) = map_shell_key(&key.logical_key) {
+                        self.language_key(&code, self.modifiers.shift_key());
+                    }
                 }
                 return;
             }
@@ -2828,7 +2847,15 @@ impl ApplicationHandler for StandaloneWindowApp {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_physical = [position.x, position.y];
+                let first_position = !self.cursor_seen;
                 self.cursor_seen = true;
+                if self.choosing_language() {
+                    // A parked pointer can appear over a choice on the first frame.
+                    if first_position {
+                        if let Some(ui) = &mut self.slint_ui { ui.set_keyboard_nav(true); }
+                    }
+                    return;
+                }
                 // The highlight goes to the pointer only after real movement (pointer_gate.rs,
                 // checked as the screen hears of the move).
                 let [x, y] = self.interface_cursor();
@@ -3215,7 +3242,7 @@ impl StandaloneWindowApp {
         }
         let now = Instant::now();
         // The restart into an update: once the new version's window is up, this one leaves.
-        if self.updates.poll() == updates::Next::Exit {
+        if !self.choosing_language() && self.updates.poll() == updates::Next::Exit {
             self.settings.flush_player_saves();
             if let Some(gate) = &self.gate {
                 let _ = gate.write_summary_report();
@@ -3955,8 +3982,11 @@ impl StandaloneWindowApp {
                     let stepped = Instant::now();
                     // A published update takes the start first: its screen shows the download
                     // and the game restarts into it; meanwhile the loader starts no step.
-                    let update_view = self.updates.startup_view();
-                    if update_view.is_none() {
+                    // Discovery keeps running. Leave its result on the channel until the
+                    // language is accepted, even if it found a game before the first frame.
+                    let choosing = self.shell.as_ref().is_some_and(|s| s.language_picker.is_some());
+                    let update_view = if choosing { None } else { self.updates.startup_view() };
+                    if !choosing && update_view.is_none() {
                         // PLAY NOW can return to an earlier game without completing this one.
                         let preparing = match loader_state {
                             StartupContentState::Preparing { queue, .. } if !queue.play_now => Some(queue.running),
@@ -3983,7 +4013,7 @@ impl StandaloneWindowApp {
                     };
                     let step_ms = stepped.elapsed().as_secs_f32() * 1000.;
                     let ready_dir = match loader_state {
-                        StartupContentState::Ready(dir) if update_view.is_none() => Some(dir.clone()),
+                        StartupContentState::Ready(dir) if !choosing && update_view.is_none() => Some(dir.clone()),
                         _ => None,
                     };
                     // The mods are read off this thread, and the menus wait for them only briefly.

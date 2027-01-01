@@ -674,6 +674,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sys-locale",
  "three",
  "v8math",
 ]

@@ -111,13 +111,9 @@ component OptionsHubBody inherits Rectangle {
     property <string> hub-title: OptionsModel.title;
     changed hub-title => { if (!root.leaving) { root.kept-title = root.hub-title; } }
     // Wide enough for the longest label in a small window (the pause menu's rule).
-    pure function button-label(item: MenuRowItem) -> string {
-        return item.id == "text-language" ? (Theme.french-text ? "LANGUE : FRANÇAIS"
-            : Theme.german-text ? "SPRACHE: DEUTSCH" : "LANGUAGE: ENGLISH") : item.label;
-    }
     m-hub := VerticalLayout {
         visible: false; x: 0px; y: 0px;
-        for item in OptionsModel.hub-rows: PageButton { label: root.button-label(item); }
+        for item in OptionsModel.hub-rows: PageButton { label: item.label; }
     }
     property <length> button-width: min(max(min(400px, 30 * Theme.vw) - 16px, m-hub.preferred-width), 86 * Theme.vw - 16px);
     // The earlier build puts 5.55vh between the title and the first button and keeps 0.55vh more
@@ -154,7 +150,7 @@ component OptionsHubBody inherits Rectangle {
         for item[index] in OptionsModel.hub-rows: PageButton {
             width: root.button-width;
             height: root.row-height;
-            label: root.button-label(item);
+            label: item.label;
             disabled: item.disabled;
             focus-on-hover: false;
             motion-leaving: root.leaving;
