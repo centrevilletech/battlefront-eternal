@@ -836,29 +836,38 @@ fn resolve_weapon_texture(
     path.map(|p| library.load(&p)).transpose()
 }
 
+fn model_records<'a>(side: &'a SideFiles, name: &str) -> Option<&'a [Source]> {
+    let models = side.weapons.get("models")?.as_object()?;
+    models.get(name).or_else(|| {
+        models.entries().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|p| p.1)
+    })?.as_array()
+}
+
+/// The battle moves the played side to the front. Recover the authored
+/// order once for dedicated first-person models shared across packages.
+fn weapon_sides<'a>(sides: &'a [SideFiles], mission: Option<&Source>) -> Vec<&'a SideFiles> {
+    let mut ordered: Vec<_> = sides.iter().collect();
+    if let Some(names) = mission.and_then(|m| m.get("sides")).and_then(Source::as_array) {
+        ordered.sort_by_key(|side| names.iter().position(|n| {
+            n.as_str().is_some_and(|name| name.eq_ignore_ascii_case(&side.name))
+        }).unwrap_or(names.len()));
+    }
+    ordered
+}
+
+/// The first package to supply a dedicated model owns its geometry and
+/// muzzle. A model shared with third person stays with the soldier's side.
+fn weapon_owner<'a>(holder: &'a SideFiles, ordered: &[&'a SideFiles], hires: &str, geom: &str) -> &'a SideFiles {
+    if hires.is_empty() || hires.eq_ignore_ascii_case(geom) { return holder; }
+    ordered.iter().copied().find(|side| model_records(side, hires).is_some()).unwrap_or(holder)
+}
+
 fn find_model_records<'a>(
     side: &'a SideFiles,
     all_sides: &'a [SideFiles],
     model_name: &str,
 ) -> Option<(&'a SideFiles, &'a [Source])> {
-    let lookup = |s: &'a SideFiles| -> Option<&'a [Source]> {
-        let models = s.weapons.get("models")?.as_object()?;
-        models
-            .get(model_name)
-            .or_else(|| {
-                models
-                    .entries()
-                    .find(|(k, _)| k.eq_ignore_ascii_case(model_name))
-                    .map(|p| p.1)
-            })?
-            .as_array()
-    };
-    if let Some(records) = lookup(side) {
-        return Some((side, records));
-    }
-    all_sides
-        .iter()
-        .find_map(|other| lookup(other).map(|records| (other, records)))
+    std::iter::once(side).chain(all_sides).find_map(|s| model_records(s, model_name).map(|records| (s, records)))
 }
 
 fn load_weapon_parts(
@@ -1198,6 +1207,8 @@ impl Prepared {
         }
 
         // Load high-res weapon parts and metadata for every weapon in the battle.
+        let battle = &content.content.battle;
+        let ordered = weapon_sides(&battle.sides, battle.mission());
         let mut weapons = Vec::with_capacity(defs.weapons.len());
         let mut by_weapon_id = vec![Vec::new(); classes.len()];
         for (idx, weapon) in defs.weapons.iter().enumerate() {
@@ -1236,7 +1247,8 @@ impl Prepared {
             let chosen_model = if !hires.is_empty() { hires } else { geom };
             let all_sides = &content.content.battle.sides;
             let texture_paths = &content.texture_paths;
-            let mut parts = if let Some(s) = side {
+            let owner = side.map(|s| weapon_owner(s, &ordered, hires, geom));
+            let mut parts = if let Some(s) = owner {
                 load_weapon_parts(s, all_sides, texture_paths, chosen_model, &mut content.textures, &mut budget)?
             } else {
                 Vec::new()
@@ -1246,7 +1258,7 @@ impl Prepared {
                     parts = load_weapon_parts(s, all_sides, texture_paths, geom, &mut content.textures, &mut budget)?;
                 }
             }
-            let fire_point = side
+            let fire_point = owner
                 .and_then(|s| weapon_fire_point(s, all_sides, hires, geom))
                 .or_else(|| muzzle_point(weapon.muzzle.as_ref()));
             let flash_length = def["FlashLength"]
@@ -4706,6 +4718,23 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(weapon_fire_point(&all_sides[0], &all_sides, "proto_blaster", ""), Some([0.1, 0.2, 0.3]));
         assert_eq!(texture_in_side(&all_sides[1], "shared_tex").as_deref(), Some("sides/side_b/textures/shared_tex.png"));
+
+        let mut played = primary;
+        played.weapons = bfe_content::json::parse(r#"{"models":{"proto_blaster":[{}]},"firePoints":{"proto_blaster":[0.05,0.1,0.15]}}"#).unwrap();
+        let sides = [played, all_sides[1].clone()];
+        for (names, expected, muzzle) in [
+            (r#"{"sides":["SIDE_B","side_a"]}"#, "side_b", [0.1, 0.2, 0.3]),
+            (r#"{"sides":["side_a","side_b"]}"#, "side_a", [0.05, 0.1, 0.15]),
+        ] {
+            let mission = bfe_content::json::parse(names).unwrap();
+            let ordered = weapon_sides(&sides, Some(&mission));
+            let owner = weapon_owner(&sides[0], &ordered, "proto_blaster", "low");
+            assert_eq!(find_model_records(owner, &sides, "proto_blaster").unwrap().0.name, expected);
+            assert_eq!(weapon_fire_point(owner, &sides, "proto_blaster", "low"), Some(muzzle));
+            for high in ["", "PROTO_BLASTER", "missing"] {
+                assert_eq!(weapon_owner(&sides[0], &ordered, high, "proto_blaster").name, "side_a");
+            }
+        }
     }
 
     #[test]

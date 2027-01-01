@@ -174,11 +174,42 @@ impl BattleLoadTarget {
             Self::InstantAction { request, playlist_index } => {
                 let battle = request.battle_at(*playlist_index);
                 let era = battle.era.or(request.era.as_deref()).unwrap_or("cw");
-                format!("instant action {}/{}:{era}:{}", battle.family.as_str(), battle.map, battle.mode)
+                let name = format!("instant action {}/{}:{era}:{}", battle.family.as_str(), battle.map, battle.mode);
+                match request.playlist.as_ref() {
+                    Some(list) if list.entries.len() > 1 => {
+                        format!("{name} (round {} of {})", playlist_index + 1, list.entries.len())
+                    }
+                    _ => name,
+                }
             }
             Self::Replay(target) => format!("replay {}/{}", target.family.as_str(), target.map),
             Self::Online { .. } => "online join".into(),
         }
+    }
+
+    /// Only skip a missing mission in this run. Removing one entry on every
+    /// failure also bounds the work when the whole list is unavailable.
+    fn after_missing_mission(&self, error: &str) -> Option<BattleRequest> {
+        let Self::InstantAction { request, playlist_index } = self else { return None };
+        let list = request.playlist.as_ref()?;
+        let battle = request.battle_at(*playlist_index);
+        if list.entries.len() < 2 || *playlist_index >= list.entries.len()
+            || battle.family != bfe_family::GameFamily::Swbf2
+        {
+            return None;
+        }
+        let era = battle.era.unwrap_or("cw");
+        let path = format!("maps/{}/scripts/{era}-{}.json", battle.map, battle.mode);
+        if error.strip_prefix("Content: prepared mission scripts: missing mission manifest ")? != path {
+            return None;
+        }
+        let mut entries = list.entries.clone();
+        entries.remove(*playlist_index);
+        // The following battle now occupies this index. The last wraps to zero.
+        let mut next = BattleRequest::from_rotation(None, None, entries, *playlist_index as isize, list.random).ok()?;
+        next.ai = request.ai.clone();
+        next.seed = request.seed;
+        Some(next)
     }
 
     /// Returns the map identifier (`"nab2"`, `"tat1"`, `"bes1"`, etc.) for the battle being loaded.
@@ -498,7 +529,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         sound_session: None,
         additions: Default::default(),
         later: None,
-        later_resting: false,
+        later_session: optional_later::Session::default(),
         later_reload: None,
         sound_content: None,
         sound_left: Vec::new(),
@@ -681,9 +712,8 @@ struct StandaloneWindowApp {
     additions: content_additions::Additions,
     /// The optional work PLAY NOW left for later, running while the player is in the menus.
     later: Option<optional_later::Later>,
-    /// The optional work ended without finishing this session (or was far too slow before): the
-    /// menu does not start it again until the next start.
-    later_resting: bool,
+    /// Failed background jobs and notices awaiting a free menu.
+    later_session: optional_later::Session,
     /// A game prepared in the background is in: the menu reloads with it once, at the main menu.
     later_reload: Option<PathBuf>,
     sound_content: Option<PathBuf>,
@@ -1231,6 +1261,13 @@ impl StandaloneWindowApp {
         };
         let mut setup =
             first_run::Setup::manage_content(content.clone(), copies, copies2, &self.settings, notice);
+        let user_data = &self.settings.paths.user_data;
+        if setup.enhanced_sound && matches!(sound_stage::peek(user_data), sound_stage::Next::Width(_)) {
+            if let Some(manager) = &mut setup.manage {
+                manager.pending_sound = optional_later::pending(user_data, &content).into_iter()
+                    .filter(|family| self.later_session.can_run(&content, *family)).collect();
+            }
+        }
         let tools = games::tools_dir(&self.settings);
         let prepared = games::prepared_games(&content, tools.as_deref());
         let has_playable =
@@ -1264,10 +1301,7 @@ impl StandaloneWindowApp {
         }
     }
 
-    /// Cancels an active content preparation subprocess, deletes any staging
-    /// folder so the existing library remains playable, and returns to YOUR
-    /// GAME CONTENT or the Main Menu.
-    /// The optional work PLAY NOW left for later ([`optional_later`]): runs at a low priority while
+    /// Work left after a fresh preparation or PLAY NOW ([`optional_later`]) runs at a low priority while
     /// the player is in the menus, stops when they leave them (a battle, a replay, the start-up
     /// screens), and is told on the main menu's update line.
     fn step_optional_later(&mut self) {
@@ -1277,11 +1311,21 @@ impl StandaloneWindowApp {
             && self.sound_content.is_none()
             && self.sound_left.is_empty()
             && !self.in_battle
+            // An update that is starting opens the same library.
+            && !self.updates.restarting()
             // One preparation at a time: MODS has the content for the whole visit.
             && !self.shell.as_ref().is_some_and(|shell| shell.mods.is_some());
         if !in_menus {
             Self::pause_optional_work(&mut self.additions, &mut self.later);
             return;
+        }
+        // Players may be on a server this computer hosts while its owner is in the menus.
+        let user_data = self.settings.paths.user_data.clone();
+        let wanted = self.later.is_some()
+            || content.as_ref().is_some_and(|content| self.later_session.next(&user_data, content).is_some());
+        let hosting = wanted && self.host_watch.hosting(&self.host_controller) != Some(false);
+        if hosting && self.later.is_some() {
+            Self::pause_optional_work(&mut self.additions, &mut self.later);
         }
         if let Some(folder) = self.shell.as_ref().and_then(|shell| shell.late_look()) {
             eprintln!("mods: reloading the menu with their look");
@@ -1297,23 +1341,30 @@ impl StandaloneWindowApp {
             }
         }
         if let Some(later) = &mut self.later {
-            let Some(finished) = later.poll() else {
+            let mut media = optional_later::MenuMedia::default();
+            let result = later.poll(&mut media);
+            if let Some(shell) = self.shell.as_mut() {
+                if media.movies {
+                    shell.refresh_backdrop(&self.settings);
+                }
+                if media.music {
+                    shell.refresh_menu_music();
+                }
+            }
+            let Some(finished) = result else {
                 // Silent as long as a stalled preparation: stopped, and not started by itself
                 // again (the sound stage's record says it was far too slow).
                 let quiet = later.heard.elapsed().as_secs_f64();
                 if quiet >= first_run::STALL_SECONDS {
                     later.session.note(&format!("no progress reported for {quiet:.0} s: stopped; not started by itself again"));
                     eprintln!("optional work: {} reported nothing for {quiet:.0} s; stopped", later.family.as_str());
-                    if later.latest.steps.iter().any(|s| s.id.starts_with("audio:") && s.status == "running") {
-                        sound_stage::record_slow(&self.settings.paths.user_data);
-                    }
+                    later.sound.slow(&later.latest.steps);
+                    self.later_session.fail(&later.content, later.family, later.whole, None);
                     self.later = None;
-                    self.later_resting = true;
                 }
                 return;
             };
             let (family, folder, whole) = (later.family, later.content.clone(), later.whole);
-            self.later = None;
             if finished && whole {
                 // The queued game's core is in: it joins the menu (reloaded once, at the main
                 // menu), and its optional work follows in the background like the first game's.
@@ -1323,7 +1374,7 @@ impl StandaloneWindowApp {
                 self.later_reload = Some(folder);
             } else if finished {
                 eprintln!("optional work: {} finished in the background", family.as_str());
-                optional_later::forget(&self.settings.paths.user_data, &folder, family);
+                self.later_session.finish_extras(&self.settings.paths.user_data, &folder, family, &later.latest);
                 if family == bfe_family::GameFamily::Swbf2 {
                     // Sides and maps it could not build optional packs for are not asked for again at every start.
                     let generation = optional_later::tools_generation(&self.settings.paths.project_root);
@@ -1336,7 +1387,9 @@ impl StandaloneWindowApp {
                     let music_ready = optional_later::music_tried(&self.settings.paths.user_data, &folder, generation);
                     // The menu's movies follow what is prepared now, without a restart.
                     if let Some(shell) = self.shell.as_mut() {
-                        shell.refresh_backdrop(&self.settings);
+                        if !media.movies {
+                            shell.refresh_backdrop(&self.settings);
+                        }
                         // Its music too, where the 2005 game's is the only one: read with the menu.
                         if music_ready && shell.app.data.missing && shell.app.data.music.is_empty() {
                             self.later_reload = Some(folder.clone());
@@ -1344,10 +1397,13 @@ impl StandaloneWindowApp {
                     }
                 }
                 startup::record_sound_update(&folder, &self.settings);
+            } else if self.later_session.wait_for_folder(later.latest.error.as_deref()) {
+                eprintln!("optional work: the folder of {} is in use; tried again in a moment", family.as_str());
             } else {
                 eprintln!("optional work: {} ended without finishing; tried again next start", family.as_str());
-                self.later_resting = true;
+                self.later_session.fail(&folder, family, whole, Some(&later.latest));
             }
+            self.later = None;
             return;
         }
         let Some(content) = content else {
@@ -1367,42 +1423,40 @@ impl StandaloneWindowApp {
             }
             return;
         }
-        if self.later_resting {
+        if hosting {
             return;
         }
-        let user_data = self.settings.paths.user_data.clone();
-        // A queued game first (the player chose it), its core only; then the optional work of a game:
-        // every optional step not done yet: the Enhanced sound, the 2004 textures.
-        let (family, game, whole) = if let Some((family, game)) = optional_later::queued(&user_data, &content).first().cloned() {
-            (family, game, true)
-        } else {
-            let Some(family) = optional_later::pending(&user_data, &content).first().copied() else {
-                return;
-            };
-            let Some(game) = self.settings.desktop.game_dir_for(family).map(PathBuf::from) else {
-                self.later_resting = true;
-                return;
-            };
-            (family, game, false)
+        let Some((family, copy)) = self.later_session.next(&user_data, &content) else {
+            return;
+        };
+        let whole = copy.is_some();
+        let Some(game) = copy.or_else(|| self.settings.desktop.game_dir_for(family).map(PathBuf::from)) else {
+            // Content from another computer: there is no copy here to finish it from, and nothing to say.
+            self.later_session.rest(&content, family);
+            return;
         };
         let mut options = first_run::options_for(family, &game, &content, &self.settings, false);
-        // A sound stage that was far too slow here is not tried again by itself; the rest of the
-        // optional work (the 2004 textures) still is.
-        if !whole && sound_stage::was_slow(&user_data) {
-            options.enhanced_sound = false;
+        let (sound, left_out) = optional_later::configure(&mut options, &user_data, whole);
+        if let Some(reason) = left_out {
+            self.later_session.notices.push_back(reason.into());
+            self.settings.desktop.enhanced_sound = Some(false);
+            if self.settings.save_desktop().is_ok() {
+                let _ = std::fs::remove_file(user_data.join(sound_stage::FILE));
+            }
         }
-        options.env.insert("BFE_LOW_PRIORITY".into(), "1".into());
-        options.env.insert(if whole { "BFE_DEFER_EXTRAS" } else { "BFE_KEEP_COMPLETE" }.into(), "1".into());
         let log = self.settings.paths.prepare_log_file.with_file_name(optional_later::LOG);
         match bfe_desktop::prepare::PrepareSession::start_with_timings(options, None, Some(log)) {
             Ok(session) => {
                 eprintln!("optional work: {} continues in the background{}", family.as_str(), if whole { " (whole game)" } else { "" });
                 let latest = bfe_desktop::prepare::create_snapshot();
-                self.later = Some(optional_later::Later { session, latest, family, content, heard: Instant::now(), whole });
+                self.later = Some(optional_later::Later { session, sound, latest, family, content, heard: Instant::now(), whole });
+            }
+            Err(error) if self.later_session.wait_for_folder(Some(&error)) => {
+                eprintln!("optional work: {error}; tried again in a moment");
             }
             Err(error) => {
                 eprintln!("optional work: {} could not start: {error}", family.as_str());
-                self.later_resting = true;
+                self.later_session.fail(&content, family, whole, None);
             }
         }
     }
@@ -1630,6 +1684,7 @@ impl StandaloneWindowApp {
                     expected: seconds(games[0].0),
                     book: pace::load_book(&self.settings.paths.user_data),
                     back: back.clone(),
+                    finish_first: pace::finishes_first(),
                     ..Default::default()
                 };
                 if let Err(error) = games::can_write(&target) {
@@ -1891,6 +1946,29 @@ impl StandaloneWindowApp {
                 open_page(url);
             }
         }
+    }
+
+    fn load_playlist_round(&mut self, request: BattleRequest) {
+        let playlist_index = request.playlist.as_ref().map_or(0, |p| p.round);
+        let planned = request.battle_at(playlist_index);
+        if let Err(refused) = instant::check(planned) {
+            self.leave_failed_battle(false, refused.to_string());
+            return;
+        }
+        if let Some(shell) = &mut self.shell {
+            if let Err(message) = shell.prepare_instant_loading(planned, &self.audio_router) {
+                self.leave_failed_battle(false, message);
+                return;
+            }
+        }
+        self.state = AppState::BattleLoading {
+            target: BattleLoadTarget::InstantAction {
+                request,
+                playlist_index,
+            },
+            frames_drawn: 0,
+            work: Box::default(),
+        };
     }
 
     /// Disconnects the live battle audio stream and re-installs a [`ShellAudioMixer`]
@@ -3841,7 +3919,7 @@ impl StandaloneWindowApp {
                 // `BFE_GATE_PLAY_NOW=1`: PLAY NOW as soon as the core is done, as a player would.
                 let play_now = std::env::var("BFE_GATE_PLAY_NOW").is_ok_and(|v| v == "1")
                     && matches!(&self.state, AppState::StartupLoader(StartupContentState::Preparing { latest, queue, .. })
-                        if first_run::core_ready(latest) && !queue.play_now && !queue.deferring);
+                        if first_run::core_ready(latest) && !queue.starting(latest));
                 if play_now {
                     gate.save_shell_shot(shell, "00-first-run-play-now.png")?;
                     eprintln!("[gate] PLAY NOW at core done");
@@ -3879,7 +3957,14 @@ impl StandaloneWindowApp {
                     // and the game restarts into it; meanwhile the loader starts no step.
                     let update_view = self.updates.startup_view();
                     if update_view.is_none() {
-                        loader_state.poll(&mut self.settings);
+                        // PLAY NOW can return to an earlier game without completing this one.
+                        let preparing = match loader_state {
+                            StartupContentState::Preparing { queue, .. } if !queue.play_now => Some(queue.running),
+                            _ => None,
+                        };
+                        if let (Some(family), Some(folder)) = (preparing, loader_state.poll(&mut self.settings)) {
+                            self.later_session.prepared(&folder, family);
+                        }
                     } else {
                         startup::window_up();
                     }
@@ -3988,6 +4073,10 @@ impl StandaloneWindowApp {
                                 );
                             if let Some(popup) = self.updates.dialog_due(free) {
                                 shell.app.popup = Some(popup);
+                            } else if free {
+                                if let Some(message) = self.later_session.notices.pop_front() {
+                                    shell.app.popup = Some(PopupState::Notice { message });
+                                }
                             }
                             shell.show_mod_refresh_notice();
                             if let Some(request) = shell.update_request.take() {
@@ -4253,7 +4342,10 @@ impl StandaloneWindowApp {
                             pace,
                             move || context.gl(),
                         )
-                    }).map_err(|error| (error, target.log_label()));
+                    }).map_err(|error| {
+                        let next = target.after_missing_mission(&error);
+                        (error, target.log_label(), next)
+                    });
                     let mut handover = None;
                     let drawing = Instant::now();
                     let frame = if let Some(shell) = self.shell.as_mut().filter(|_| result.is_ok()) {
@@ -4311,7 +4403,7 @@ impl StandaloneWindowApp {
                             }
                         }
                     }
-                    if let Err((error, what)) = result {
+                    if let Err((error, what, next)) = result {
                         // A battle whose sound files are damaged says so in plain words, by whether the start-up
                         // sound step is still repairing them or what would let it; the error itself goes to the log.
                         let plain = sound_repair::for_failure(
@@ -4327,9 +4419,13 @@ impl StandaloneWindowApp {
                             });
                         }
                         eprintln!("battle admission failed: {error}");
-                        self.restore_shell_audio(&root);
+                        if next.is_none() {
+                            self.restore_shell_audio(&root);
+                        }
                         if let Some(shell) = &mut self.shell {
-                            shell.app.return_to_battle_menu(error_screen);
+                            if next.is_none() {
+                                shell.app.return_to_battle_menu(error_screen);
+                            }
                             // A server that refused the password: its prompt again, saying why.
                             let asked = joined.as_ref().is_some_and(|launch| shell.app.password_refused(launch, &error));
                             if !asked {
@@ -4346,6 +4442,11 @@ impl StandaloneWindowApp {
                                     &self.gpu_driver,
                                     &logged,
                                 );
+                                if let Some(request) = next {
+                                    eprintln!("skipping {what}: {error}");
+                                    self.load_playlist_round(request);
+                                    return Ok(());
+                                }
                                 // Damaged sound files say so in plain words. A battle that stopped while
                                 // loading is named with what happened, never as one this version does not
                                 // play (it does) and never in the loader's or the driver's own text.
@@ -4633,28 +4734,7 @@ impl StandaloneWindowApp {
                         match t {
                             // nextUrl wraps and optionally reshuffles
                             // an Instant Action playlist; quitting is a separate menu action.
-                            BattleTransition::NextPlaylistBattle { request } => {
-                                let playlist_index = request.playlist.as_ref().map_or(0, |p| p.round);
-                                let planned = request.battle_at(playlist_index);
-                                if let Err(refused) = instant::check(planned) {
-                                    self.leave_failed_battle(false, refused.to_string());
-                                    return Ok(());
-                                }
-                                if let Some(shell) = &mut self.shell {
-                                    if let Err(message) = shell.prepare_instant_loading(planned, &self.audio_router) {
-                                        self.leave_failed_battle(false, message);
-                                        return Ok(());
-                                    }
-                                }
-                                self.state = AppState::BattleLoading {
-                                    target: BattleLoadTarget::InstantAction {
-                                        request,
-                                        playlist_index,
-                                    },
-                                    frames_drawn: 0,
-                                    work: Box::default(),
-                                };
-                            }
+                            BattleTransition::NextPlaylistBattle { request } => self.load_playlist_round(request),
                             // When the player confirms `RESTART MISSION` in the Escape pause menu,
                             // re-enter `AppState::BattleLoading` for the same `playlist_index` so
                             // `BattleController::prepare_instant_action` re-admits the mission from tick 0.
@@ -4950,8 +5030,31 @@ mod preparing_help_tests {
         let report = Report { log_places: vec![dir.path().to_owned()], ..Default::default() };
         let prepared = prepare(&report, &Scrubber::default(), "");
         let (_, log) = prepared.fields.iter().find(|(name, _)| name == "log battle-errors.log").unwrap();
-        assert!(log.contains("instant action swbf2/cor1:gcw:ctf"), "{log}");
+        assert!(log.contains("instant action swbf2/cor1:gcw:ctf (round 2 of 2)"), "{log}");
         assert!(log.contains("error: Content: prepared mission scripts: missing mission manifest maps/cor1/scripts/gcw-ctf.json"), "{log}");
+    }
+
+    #[test]
+    fn a_missing_mission_skips_only_that_entry_and_cannot_loop() {
+        use bfe_shell::launch::parse_rotation;
+        let entries = parse_rotation(Some("swbf2/geo1:cw:con,swbf2/cor1:gcw:ctf,swbf2/geo1:gcw:con"));
+        let mut request = BattleRequest::from_rotation(None, None, entries, 1, false).unwrap();
+        request.seed = Some(37);
+        let target = BattleLoadTarget::InstantAction { request, playlist_index: 1 };
+        let missing = "Content: prepared mission scripts: missing mission manifest maps/cor1/scripts/gcw-ctf.json";
+        assert!(target.after_missing_mission("battle admission worker stopped").is_none());
+        assert!(target.after_missing_mission(&missing.replace("missing", "invalid")).is_none());
+        assert!(target.after_missing_mission(&missing.replace("gcw", "cw")).is_none());
+        let next = target.after_missing_mission(missing).unwrap();
+        assert_eq!(next.format_prefixed(), "swbf2/geo1:gcw:con");
+        assert_eq!(next.seed, Some(37));
+        let target = BattleLoadTarget::InstantAction { request: next, playlist_index: 1 };
+        let missing = "Content: prepared mission scripts: missing mission manifest maps/geo1/scripts/gcw-con.json";
+        let last = target.after_missing_mission(missing).unwrap();
+        assert_eq!(last.format_prefixed(), "swbf2/geo1:cw:con");
+        assert_eq!(last.playlist.as_ref().unwrap().round, 0);
+        let target = BattleLoadTarget::InstantAction { request: last, playlist_index: 0 };
+        assert!(target.after_missing_mission(&missing.replace("gcw", "cw")).is_none());
     }
 
     /// OPEN LOG FOLDER starts the system's own file browser on the logs folder.

@@ -39,10 +39,13 @@ Each sample or segment goes through:
    discrete channel mapping above two channels so the order holds.
 
 A sample or a stream's segment is made once, in public/audio/enhanced/
-samples/ or streams/<stream>/ (each with a .json of its settings and report),
-and hard-linked (or copied) into every sub-level's folder that uses it: the
-samples come from one bank and an era's voice-over is every one of its
-battles', so the second battle of an era finds most of its sound done.
+samples/ or streams/<stream>/ (each with a .json of its settings and report).
+The samples are hard-linked (or copied) into every sub-level's folder that
+uses them. The streams stay where they are: a manifest names them
+streams/<stream>/<file>, and a reader looks in the sub-level's own folder
+first (an older preparation linked each one there) and then in the shared
+one. The samples come from one bank and an era's voice-over is every one of
+its battles', so the second battle of an era finds most of its sound done.
 
 Parity checks compare each result with the original (both at 48 kHz): the
 10 ms loudness envelopes must correlate at 0.98 or more (or, for a steady
@@ -83,7 +86,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 from zero_family import is_swbf2  # noqa: E402
 from zero_paths import PUBLIC as _PUBLIC, for_program, read_archive, write_text_lf  # noqa: E402
-from zero_retry import replace  # noqa: E402
+from zero_retry import replace, unlink  # noqa: E402
+import zero_sound_health as health  # noqa: E402
 PUBLIC = _PUBLIC / "audio"
 OUT = PUBLIC / "enhanced"
 RATE = 48000
@@ -153,8 +157,9 @@ CHANNEL_SECOND_MB = 1.25
 MUSIC_CHANNEL_SECOND_MB = 2.0
 UPMIX_SECOND_MB = 2.5
 # In a worker, what the item it is making waited for (seconds, another job's lock) and the encoder
-# processes it started: reported with its result (made()) for the battle's line in the log.
-ITEM = {"lock": 0., "processes": 0}
+# processes it started: reported with its result (made()) for the battle's line in the log. And the
+# streams it published, each with the size and time it had when it was read back whole.
+ITEM = {"lock": 0., "processes": 0, "verified": {}}
 
 # A mod's own sound (BFE_ENHANCE_MOD_SOUND=1, set by tools/zero_mod2.py for a replacement mod's
 # Enhanced sound): each item's band is measured first. One already at or above what this chain
@@ -1002,12 +1007,15 @@ def write_opus(path, y):
     none is treated as an LFE, which Chromium decodes as written."""
 
     y = np.asarray(y)
-    write_opus_from(path, y.shape[0], y.shape[-1], lambda start, end: y[:, start:end])
+    return write_opus_from(path, y.shape[0], y.shape[-1], lambda start, end: y[:, start:end])
 
 
 def write_opus_from(path, channels, frames, chunk):
     """write_opus of `channels` rows of `frames` samples that chunk(start, end) hands over a few
-    seconds at a time (the surround layouts are made that way instead of whole)."""
+    seconds at a time (the surround layouts are made that way instead of whole).
+
+    The encode is read back whole before it takes the published name, so a damaged one never does.
+    Returns the size and time it was read back at, which the rename keeps."""
     path.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
@@ -1033,7 +1041,13 @@ def write_opus_from(path, channels, frames, chunk):
             raise subprocess.CalledProcessError(code, cmd)
         with part.open("rb+") as output:
             os.fsync(output.fileno())
+        # Taken before the bytes are read: a file changed after that no longer has this size and time.
+        stamp = health.stamp(part)
+        # As long as what was encoded: only a library's older files are taken with another length (repair_streams).
+        if not complete_opus(part, frames):
+            raise OSError(errno.EIO, "the encoded stream did not read back whole", str(path))
         replace(part, path)
+        return stamp
     finally:
         part.unlink(missing_ok=True)
 
@@ -1261,6 +1275,21 @@ def shared_stream_settings(session, stream, settings):
         return settings
 
 
+def made_stream_settings(stream):
+    """The treatment a shared stream was made with, None when it is not made. A battle made by itself (one whose
+    manifest was lost) keeps it: its own would make the stream again under the other battles, whose manifests
+    have the gain of the one there is."""
+    for path in sorted((OUT / "streams" / stream).glob("*.json")):
+        try:
+            entry = json.loads(path.read_bytes())
+            settings = entry["kind"], entry["loop"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if current_entry(path, *settings) is not None:
+            return settings
+    return None
+
+
 def plan_stream_settings(session, battles):
     """Each shared stream's treatment for this preparation, decided before any battle's sound starts:
     the first battle in `battles` (the plan's order) that opens it, as shared_stream_settings does for
@@ -1309,14 +1338,15 @@ def segment_job(args, wait=True):
 
 def made(make, job):
     """make(args, wait) for the pool, from job (args, wait): (its result, (seconds it took, seconds
-    it waited for another job's lock, encoder processes it started))."""
-    ITEM.update(lock=0., processes=0)
+    it waited for another job's lock, encoder processes it started, streams it published, each with
+    the size and time it was verified at))."""
+    ITEM.update(lock=0., processes=0, verified={})
     started = time.monotonic()
     try:
         result = make(job[0], wait=job[1])
     finally:
         zero_memory.trim()
-    return result, (time.monotonic() - started, ITEM["lock"], ITEM["processes"])
+    return result, (time.monotonic() - started, ITEM["lock"], ITEM["processes"], ITEM["verified"])
 
 
 def segment_try(job):
@@ -1379,9 +1409,9 @@ def encode_segment(args, layouts=None):
     # surround layouts side by side (each its own ffmpeg, fed the same bytes as one after another).
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(3) as encoders:
-        encodes = []
+        encodes = {}
         if layouts is None or native in layouts:
-            encodes.append(encoders.submit(write_opus, base / f"{key}.opus", y))
+            encodes[native] = encoders.submit(write_opus, base / f"{key}.opus", y)
         if kind == "music" and y.shape[0] == 2:
             # A repair (layouts given) makes what the record already names.
             made = SURROUND if layouts is None else LAYOUTS
@@ -1389,15 +1419,15 @@ def encode_segment(args, layouts=None):
             parts = upmix_parts(y) if wanted else None
             for layout in made:
                 if layout in wanted:
-                    encodes.append(encoders.submit(write_opus_from, base / f"{key}.{layout}.opus",
-                                                   *upmix_chunks(parts, layout)))
+                    encodes[layout] = encoders.submit(write_opus_from, base / f"{key}.{layout}.opus",
+                                                      *upmix_chunks(parts, layout))
                 files[layout] = f"streams/{stream}/{key}.{layout}.opus"
             # Copies an earlier preparation made of this segment are not left behind unnamed.
             for layout in LAYOUTS:
                 if layout not in made:
                     (base / f"{key}.{layout}.opus").unlink(missing_ok=True)
-        for encode in encodes:
-            encode.result()
+        for layout, encode in encodes.items():
+            ITEM["verified"][files[layout]] = encode.result()
     report = {"files": files, "rate": RATE, "frames": int(y.shape[-1]), "channels": int(y.shape[0]), "source_rate": rate, **report}
     if span:
         record_span(report, frames)
@@ -1564,7 +1594,6 @@ def repair_samples(choices=None, changed=None):
 
 
 def repair_samples_with(choices, changed, opened):
-    import zero_sound_health as health
     manifests = sorted(OUT.glob("*/manifest.json"))
     if not manifests:
         return True
@@ -1628,17 +1657,21 @@ def repair_samples_with(choices, changed, opened):
 def repair_streams(progress=None, *, record=None):
     """Verify changed files. A failed repair is retried only after its inputs change.
 
+    Every battle plays the shared stream, so that is the file verified. A battle's own copy or link of one, from
+    a library made when each battle had them, is played before the shared one: it is verified too, and put back
+    from the shared one when it is damaged. A battle without one is not given one.
+
     Every file's size and time come from one reading of the folders (health.listing), and a file that is as it
-    was when it was verified is not asked about again. A 2005 library holds a hundred thousand stream files,
-    most of them a battle's link to a shared one: a call a file for each of the three looks this takes at one,
-    and a path worked out for each, were most of the five minutes a player's update spent here on a check that
-    found nothing to repair. Files are named as the record names them: from the Enhanced sound's folder, "/"
-    between the parts."""
-    import zero_sound_health as health
+    was when it was verified is not asked about again: neither one the record has, nor one this preparation read
+    back before publishing it (health.remember_encodes). A 2005 library with its battles' links holds a hundred
+    thousand stream files: a call a file for each of the three looks this takes at one, and a path worked out for
+    each, were most of the five minutes a player's update spent here on a check that found nothing to repair.
+    Files are named as the record names them: from the Enhanced sound's folder, "/" between the parts."""
     root = OUT.parent.parent
     if record is None:
         record = health.load(root)
     previous = record.get("streams", {})
+    fresh, remembered = health.remembered_encodes(root)
     stamps = health.listing(OUT)
     files_checked = {}
     inodes = {}
@@ -1662,7 +1695,9 @@ def repair_streams(progress=None, *, record=None):
                 files_checked[key] = old
                 return old[2]
         verdict = "damaged"
-        if stamp[0] is not None:
+        if stamp[0] is not None and stamp in fresh.get(key, ()):
+            verdict = "ok"
+        elif stamp[0] is not None:
             path = OUT / key
             info = path.stat()
             inode = (info.st_dev, info.st_ino or key, *stamp)
@@ -1719,6 +1754,7 @@ def repair_streams(progress=None, *, record=None):
                                                 report["kind"], report["loop"], OUT)
                             encode_segment(args, bad)
                             for layout in bad:
+                                fresh.setdefault(files[layout], []).append(ITEM["verified"].pop(files[layout], None))
                                 restamp(files[layout])
                                 if status(files[layout], frames, source) != "ok":
                                     failed(files[layout], source, "incomplete encode")
@@ -1730,6 +1766,8 @@ def repair_streams(progress=None, *, record=None):
             if battle is not None:
                 for file in files.values():
                     alias = f"{battle.name}/{file}"
+                    if alias not in stamps:
+                        continue  # The battle plays the shared stream.
                     master_state = status(file, frames, source)
                     alias_source = [*source, stamps.get(file, absent)]
                     if status(alias, frames, alias_source) == "damaged":
@@ -1751,7 +1789,7 @@ def repair_streams(progress=None, *, record=None):
         record["retryEnhanced"] = health.retry_later(OUT, "stream encoder or filesystem error")
     else:
         record.pop("retryEnhanced", None)
-    health.save(root, record)
+    health.save(root, record, remembered)
     return encoded, linked
 
 
@@ -1878,6 +1916,8 @@ class Battle:
         # For its line in the log (finish): items run, their own seconds, seconds waiting for another
         # battle's job, items handed back for it, encoder processes; run_groups adds its memory waits.
         self.spent_on = {"runs": 0, "seconds": 0., "lock": 0., "again": 0, "processes": 0}
+        # The streams its items published, with the size and time each was verified at (finish).
+        self.verified = {}
         # The service's plan, named in that line (serve sets it).
         self.plan = ""
         self.length, self.segment_length, self.indexes, self.choices = {}, {}, {}, {}
@@ -1921,6 +1961,8 @@ class Battle:
             index = json.loads((PUBLIC / "streams" / f"{name}.json").read_text(encoding="utf-8"))
             self.indexes[name] = index
             settings = kinds.get(name, ("voice" if "vo" in name else "ambience", False))
+            if session is None:
+                settings = made_stream_settings(name) or settings
             kind, loop = shared_stream_settings(session, name, settings)
             items = list(index["segments"].items())
             if count:
@@ -1968,11 +2010,12 @@ class Battle:
 
     def spent(self, item, outcome):
         """What running an item cost (made()): counted for this battle's line in the log."""
-        seconds, lock, processes = outcome[1]
+        seconds, lock, processes, verified = outcome[1]
         self.spent_on["runs"] += 1
         self.spent_on["seconds"] += seconds
         self.spent_on["lock"] += lock
         self.spent_on["processes"] += processes
+        self.verified.update(verified)
 
     def done(self, item, outcome):
         """An item ended with outcome (made(): its result and what it cost): True when another job
@@ -2001,7 +2044,7 @@ class Battle:
         print(self.tag + line, flush=True)
 
     def finish(self):
-        """Every item made: the battle's records in their order, its files linked, its manifest written."""
+        """Every item made: the battle's records in their order and its manifest written."""
         result = self.result
         if self.only != "streams":
             for index in sorted(self.rows["sample"]):
@@ -2013,18 +2056,12 @@ class Battle:
             for index in sorted(self.rows["segment"]):
                 stream, key, report = self.rows["segment"][index]
                 result["streams"].setdefault(stream, {})[key] = report
-            for stream, segments in result["streams"].items():
-                for report in segments.values():
-                    for layout, source in segment_files(report, OUT).items():
-                        place_stream(source, self.out / report["files"][layout])
-            # A music segment made again in stereo only leaves no surround copy of the old one here.
-            for stream, key, report in self.rows["segment"].values():
-                if report.get("kind") == "music":
-                    for layout in LAYOUTS:
-                        if layout not in report.get("files", {}):
-                            (self.out / "streams" / stream / f"{key}.{layout}.opus").unlink(missing_ok=True)
+            self.retire_streams()
             self.say(f"stream segments {self.made['segment']} made, {self.reused['segment']} made before")
         write_json(self.result_path, result)
+        # A mod's working folder is gone before anything verifies it.
+        if not MOD_SOUND:
+            health.remember_encodes(OUT.parent.parent, self.verified)
         self.bank = b""
         self.say(f"wrote {self.out} in {time.time() - self.started:.0f} s")
         spent = self.spent_on
@@ -2032,6 +2069,35 @@ class Battle:
                  f"{spent['processes']} encoder processes; waited {spent['lock']:.0f} s for other battles' items "
                  f"({spent['again']} handed back) and {getattr(self, 'held', 0.):.0f} s for memory with a worker free "
                  f"({getattr(self, 'held_free', 0.):.0f} s of it for the memory free now){self.plan}")
+
+
+    def retire_streams(self):
+        """The battle plays the shared streams. A library made before that has a link (or a copy) of each in
+        the battle's folder, which a reader takes first: one that is no longer the shared file (made again
+        since) goes, and so does a surround copy its segment no longer has. The others are left as they are."""
+        root = OUT.parent.parent
+        try:
+            folder = health.ordinary_path(root, (self.out / "streams").relative_to(root))
+        except (OSError, ValueError):
+            return
+        own = health.listing(folder)
+        if not own:
+            return
+        for stream, segments in self.result["streams"].items():
+            for key, report in segments.items():
+                named = {file.removeprefix("streams/"): source
+                         for file, source in zip(report["files"].values(), segment_files(report, OUT).values())}
+                old = [name for name, source in named.items()
+                       if name in own and health.stamp(source) not in (own[name], [None, None])]
+                if report.get("kind") == "music":
+                    old += [name for name in (f"{stream}/{key}.{layout}.opus" for layout in LAYOUTS)
+                            if name in own and name not in named]
+                for name in old:
+                    try:
+                        path = health.ordinary_path(root, (folder / name).relative_to(root))
+                    except (FileNotFoundError, ValueError):
+                        continue
+                    unlink(path, missing_ok=True)
 
 
 def private_input(fd=0):
@@ -2287,7 +2353,6 @@ def main():
         plan_stream_settings(args.stream_session, args.plan_streams)
         return 0
     if args.repair_streams:
-        import zero_sound_health as health
         if not os.access(OUT, os.W_OK):
             return 0
         manifests_ok = restore_battle_manifests()

@@ -58,10 +58,15 @@ the headphone filters it uses the Rust IRCAM HRTF decoder on headphones.
 
 Each sample and stream segment is made once, in `public/audio/enhanced/samples/`
 and `streams/<stream>/` (with a `.json` beside it recording its settings
-and report), and hard-linked (copied where links are not possible) into
-every sub-level's folder that uses it: the samples all come from one bank,
-and an era's voice-over streams (`cw_vo`, `cw_tac_vo`, `gcw_vo`,
-`gcw_tac_vo`) are every one of its battles'. The second battle of an era
+and report). The samples all come from one bank, and an era's voice-over
+streams (`cw_vo`, `cw_tac_vo`, `gcw_vo`, `gcw_tac_vo`) are every one of its
+battles'. Samples are hard-linked (copied where links are not possible)
+into every sub-level's folder that uses them. Streams stay in the shared
+folder: a manifest names one `streams/<stream>/<key>.opus`, which the game
+looks for in the sub-level's own folder and then in `public/audio/enhanced/`.
+Libraries and packs made before this have a link in each sub-level's folder.
+They play as before, and maintenance still checks and repairs those links.
+The second battle of an era
 enhances only its own music and ambience. The Xbox ADPCM decode runs
 over every block at once with numpy (each 36-byte block starts from its
 own header), falling back to plain loops without it.
@@ -79,11 +84,14 @@ publishing the new battle files.
 Concurrent battles reserve each shared stream segment before encoding. The
 battle that reserves a segment chooses its stream treatment for that run.
 The encoder finishes a temporary
-file in the destination directory and syncs it before replacing the published
-Opus file. Preparation verifies each stream it writes, including encodes whose
-battle manifest was interrupted. It checks the Ogg page checksums, serial,
-sequence and final frame. A stream that decodes completely is accepted when
-its final frame differs from the manifest.
+file in the destination directory, syncs it and verifies it before replacing
+the published Opus file, so a damaged encode is never published. The check
+covers the Ogg page checksums, serial, sequence and final frame, which must be
+that of the sound encoded. In an existing library, a stream that decodes
+completely is accepted when its final frame differs from the manifest.
+The file's size and modification time are recorded with the result, and the
+check at the end of preparation reads only streams without a current record,
+including encodes whose battle manifest was interrupted.
 
 The installation check reports the game copy's archives and available battles.
 At each launch, once the menu is visible, the client starts sound maintenance.

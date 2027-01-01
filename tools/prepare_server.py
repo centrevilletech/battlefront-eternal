@@ -84,14 +84,18 @@ def check_standalone(data, games):
             for rows in groups.values():
                 recorded.update(rows_by_path(rows))
     for rows in products.inventory(data, standalone=True).values():
+        # A textures step that was stopped leaves KTX2 copies beside their PNGs that no row lists yet. A list
+        # that is no good is no stranger either: the preparation keeps it in a backup and goes on.
+        copies = products.texture_copies(rows)
         for path, *_ in rows:
-            if path not in recorded:
+            if path not in recorded and path not in copies:
                 raise ValueError(f"Unrecognized file in the standalone library: {data / path}. Nothing was changed.")
 
 
 def second_game_finished(folder, receipt, versions, *, standalone):
     """Only accept a finished plan with its core products still on disk."""
     import zero_outputs2 as products
+    from zero_mission2 import rows_by_path
 
     if not products.maps_compatible(receipt.get("mapImportVersion"), versions["maps"]):
         return False
@@ -116,7 +120,9 @@ def second_game_finished(folder, receipt, versions, *, standalone):
         return False
     for step in plan:
         rows = actual.get(step, [])
-        if not products.matches(outputs.get(step), rows):
+        listed = rows_by_path(outputs.get(step))
+        copies = products.texture_copies(rows) - products.unproven_lists(folder, rows, listed)
+        if not products.matches(outputs.get(step), [row for row in rows if row[0] in listed or row[0] not in copies]):
             return False
         if step == "common" or step.startswith(("map:", "side:")):
             if not products.core_present(step, rows):

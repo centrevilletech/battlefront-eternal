@@ -1272,6 +1272,11 @@ Each row is `[path, size]`. The path is relative to the content directory
 with `/` separators. The size counts bytes and may be zero. A script body
 has the row `["scripts/<sha256>.luac", size, sha256]`. Its name and
 lowercase hexadecimal SHA-256 both identify the bytes stored there.
+The KTX2 copies of a core step's textures (each `.ktx2` beside its PNG and the
+folder's `ktx2.json`) belong to that step's rows. The optional `textures` step
+adds them after the core, outside the recorded plan. Until it has, both the
+tools and the client accept such copies without a row, and a `ktx2.json` that is
+right about its folder (`docs/textures-ktx2.md`).
 A first-person file has the row `["firstperson/<path>", size, sha256]`.
 Lock files, receipts, client markers, temporary files used to publish
 these records and the contents of `.locks/` belong to the preparation
@@ -1617,7 +1622,8 @@ Sample hashes index `samples`. Each entry names its 48 kHz, 24-bit FLAC in
 `file`. Stream names and segment hashes index `streams[stream][segment]`.
 Its `files` maps native layouts (`1ch`, `stereo`, `4ch`) and stereo music
 upmixes (`5.1`, `7.1`) to 48 kHz Opus files. All paths are relative to
-the manifest's directory. A 2004 battle can request a distinct treatment of
+the manifest's directory. A stream's file (`streams/<stream>/<key>.opus`) that
+is not there is the shared one at the same path under `audio/enhanced/`. A 2004 battle can request a distinct treatment of
 a shared sample. Its sample entry uses the usual battle-relative `file` for
 a playable treatment and `file: null`, `fallback: true` to select the
 original bank sample when the treatment fails its checks. Read `fallback` before choosing a file and apply

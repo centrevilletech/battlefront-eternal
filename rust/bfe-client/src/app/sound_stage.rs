@@ -4,12 +4,10 @@
 //! free (`tools/zero_memory.py`), but a computer can still run short (the player starts a game
 //! beside it, a memory daemon judges by pressure), and a system that ends the app for memory ends
 //! this client with it: nothing here sees the stage fail. So while the stage runs, a record in the
-//! user data folder says so ([`Mark`]); this client removes it whenever a preparation ends or the
-//! app closes, so only a run the system ended leaves it. The next preparation then runs the stage
-//! at half the width the record names ([`next`], passed to the tools as `BFE_SOUND_WIDTH`), and
-//! below [`FLOOR`] it leaves the Enhanced sound out for now: the setting is turned off, the game
-//! plays the Classic sound, and YOUR GAME CONTENT offers to add it later, as when the player
-//! turns it off. Enhanced sound is optional by design; a game nobody can start is not.
+//! user data folder says so ([`Mark`]). A pause restores the previous record. A stage that ends
+//! by itself clears it. After a system kill the next preparation runs at half the recorded width
+//! ([`peek`], passed to the tools as `BFE_SOUND_WIDTH`). Below [`FLOOR`] the game uses Classic
+//! sound and YOUR GAME CONTENT offers to add Enhanced Sound later.
 
 use std::path::{Path, PathBuf};
 
@@ -21,11 +19,11 @@ pub const WIDTH_ENV: &str = "BFE_SOUND_WIDTH";
 /// and the next one leaves the Enhanced sound out.
 pub const FLOOR: f64 = 0.25;
 /// What the preparing screen says when the Enhanced sound was left out for this reason.
-pub const LEFT_OUT: &str = "This computer ran out of free memory while it made the Enhanced sound, so the game uses the Classic sound for now. Everything else is prepared as usual. You can add the Enhanced sound later from YOUR GAME CONTENT.";
+pub const LEFT_OUT: &str = "This computer ran out of free memory while it made the Enhanced Sound, so the game uses the Classic Sound for now. Everything else is prepared as usual. You can add Enhanced Sound later in YOUR GAME CONTENT.";
 
 /// What the preparing screen says when the Enhanced sound was left out because the last sound
 /// stage ran far past its time or stopped reporting, and was closed or cancelled meanwhile.
-pub const LEFT_OUT_SLOW: &str = "The Enhanced sound took far too long on this computer last time, so the game uses the Classic sound for now. Everything else is prepared as usual. You can add the Enhanced sound later from YOUR GAME CONTENT.";
+pub const LEFT_OUT_SLOW: &str = "The Enhanced Sound took far too long on this computer last time, so the game uses the Classic Sound for now. Everything else is prepared as usual. You can add Enhanced Sound later in YOUR GAME CONTENT.";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Record {
@@ -47,31 +45,19 @@ pub enum Next {
     TooSlow,
 }
 
-/// Records that a sound stage outside a preparation's screen (the menu's background run) was
-/// far too slow: it is not started by itself again, and the next preparation leaves it out.
-pub fn record_slow(user_data: &Path) {
-    if let Ok(body) = serde_json::to_vec(&Record { width: 1., slow: true }) {
-        let _ = std::fs::write(user_data.join(FILE), body);
-    }
-}
-
-/// Whether the record a stage left says it was too slow (read only, nothing removed): the menu
-/// does not start the optional work by itself then.
-pub fn was_slow(user_data: &Path) -> bool {
-    std::fs::read_to_string(user_data.join(FILE))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Record>(&text).ok())
-        .is_some_and(|record| record.slow)
-}
-
 /// Reads and removes the record a stage left: none (or one this client cannot read) is the full
 /// width; one is half its width, or [`Next::LeaveOut`] below [`FLOOR`].
 pub fn next(user_data: &Path) -> Next {
-    let path = user_data.join(FILE);
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let result = peek(user_data);
+    let _ = std::fs::remove_file(user_data.join(FILE));
+    result
+}
+
+/// The menu may pause before reaching sound. Keep the backoff until a stage actually starts.
+pub fn peek(user_data: &Path) -> Next {
+    let Ok(text) = std::fs::read_to_string(user_data.join(FILE)) else {
         return Next::Width(1.);
     };
-    let _ = std::fs::remove_file(&path);
     match serde_json::from_str::<Record>(&text) {
         Ok(record) if record.slow => Next::TooSlow,
         Ok(record) if record.width.is_finite() && record.width > 0. => {
@@ -86,13 +72,13 @@ pub fn next(user_data: &Path) -> Next {
     }
 }
 
-/// The record of one preparation's sound stage: written when the stage starts, removed when the
-/// preparation ends ([`Mark::finish`]) or this mark is dropped (the app closing).
+/// A running stage temporarily replaces the last interrupted stage's record.
 #[derive(Debug, Default)]
 pub struct Mark {
     path: Option<PathBuf>,
     width: f64,
     written: bool,
+    previous: Option<Vec<u8>>,
     /// The stage was judged far too slow ([`Mark::slow`]): its record outlives a cancel or the
     /// app closing.
     slow: bool,
@@ -101,17 +87,24 @@ pub struct Mark {
 impl Mark {
     /// The mark of a preparation whose sound stage runs at `width`; nothing is written yet.
     pub fn new(user_data: &Path, width: f64) -> Self {
-        Self { path: Some(user_data.join(FILE)), width, written: false, slow: false }
+        Self { path: Some(user_data.join(FILE)), width, written: false, previous: None, slow: false }
     }
 
     fn write(&mut self) -> bool {
         let Some(path) = &self.path else { return false };
+        if !self.written {
+            self.previous = std::fs::read(path).ok();
+        }
         serde_json::to_vec(&Record { width: self.width, slow: self.slow })
             .is_ok_and(|body| std::fs::write(path, body).is_ok())
     }
 
-    /// Writes the record once a sound step has started (the stage is running).
+    /// Writes the record once a sound step has started (the stage is running). A battle made at this
+    /// width shows that it works: a pause then leaves no record of an earlier stage's end.
     pub fn started(&mut self, steps: &[bfe_desktop::prepare::PrepareStep]) {
+        if self.written && steps.iter().any(|s| s.id.starts_with("audio:") && s.status == "done" && !s.cached) {
+            self.previous = None;
+        }
         if self.written || !steps.iter().any(is_running_sound) {
             return;
         }
@@ -132,18 +125,22 @@ impl Mark {
     /// The preparation ended by itself (done or failed) with this client watching: no record.
     pub fn finish(&mut self) {
         self.slow = false;
+        self.previous = None;
         self.stop();
     }
 
-    /// The player stopped the preparation, or the app closes: no record, unless the stage was
-    /// far too slow ([`Mark::slow`]).
+    /// A pause preserves the prior backoff unless the new stage was far too slow.
     pub fn stop(&mut self) {
         if self.slow {
             return;
         }
         if std::mem::take(&mut self.written) {
             if let Some(path) = &self.path {
-                let _ = std::fs::remove_file(path);
+                if let Some(previous) = self.previous.take() {
+                    let _ = std::fs::write(path, previous);
+                } else {
+                    let _ = std::fs::remove_file(path);
+                }
             }
         }
     }
@@ -213,6 +210,35 @@ mod tests {
     }
 
     #[test]
+    fn pausing_a_narrower_stage_keeps_its_backoff_until_it_finishes() {
+        let dir = Scratch::new("pause");
+        let running = [step("audio:kam1cw", "running")];
+        std::fs::write(dir.path().join(FILE), br#"{"width":1.0}"#).unwrap();
+        assert_eq!(peek(dir.path()), Next::Width(0.5));
+        {
+            let mut mark = Mark::new(dir.path(), 0.5);
+            mark.started(&running);
+            assert_eq!(peek(dir.path()), Next::Width(0.25));
+        }
+        assert_eq!(peek(dir.path()), Next::Width(0.5));
+        // A battle from an earlier run says nothing about this width; one made now does.
+        let mut kept = step("audio:geo1cw", "done");
+        kept.cached = true;
+        for (made, after) in [(kept.clone(), 0.5), (step("audio:geo1cw", "done"), 1.)] {
+            let mut mark = Mark::new(dir.path(), 0.5);
+            mark.started(&running);
+            mark.started(&[made, running[0].clone()]);
+            drop(mark);
+            assert_eq!(peek(dir.path()), Next::Width(after));
+        }
+        std::fs::write(dir.path().join(FILE), br#"{"width":1.0}"#).unwrap();
+        let mut resumed = Mark::new(dir.path(), 0.5);
+        resumed.started(&running);
+        resumed.finish();
+        assert_eq!(peek(dir.path()), Next::Width(1.));
+    }
+
+    #[test]
     fn a_stage_that_ends_or_closes_normally_leaves_no_record() {
         let dir = Scratch::new("normal");
         let mut mark = Mark::new(dir.path(), 1.);
@@ -237,7 +263,7 @@ mod tests {
         mark.slow(&running);
         mark.stop();
         drop(mark);
-        assert!(was_slow(dir.path()));
+        assert_eq!(peek(dir.path()), Next::TooSlow);
         assert_eq!(next(dir.path()), Next::TooSlow);
         assert!(!dir.path().join(FILE).exists());
         // Slow but the stage then ended by itself: no record.
@@ -245,7 +271,7 @@ mod tests {
         mark.started(&running);
         mark.slow(&running);
         mark.finish();
-        assert!(!was_slow(dir.path()));
+        assert_eq!(peek(dir.path()), Next::Width(1.));
         assert_eq!(next(dir.path()), Next::Width(1.));
         // Slow outside the sound stage (a map overran): nothing about the sound.
         let mut mark = Mark::new(dir.path(), 1.);

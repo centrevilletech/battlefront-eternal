@@ -429,6 +429,7 @@ class InventoryTests(unittest.TestCase):
         if PREPARED_VERSION == MOD_MISSIONS_VERSION:
             self.assertEqual(still_done(done, CYLINDERS_VERSION), done)
 
+    @mock.patch("zero_mission2.PREPARED_VERSION", 26)
     def test_path_collisions_refresh_only_ground_maps_once(self):
         from zero_mission2 import DEBUFF_EFFECTS_VERSION, MOD_SOLDIERS_VERSION, still_done
         keep = ["map:spa6", "side:north", "effects:alpha", "common", "audio:alphabank", "movies:shell"]
@@ -436,6 +437,14 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(MOD_SOLDIERS_VERSION, DEBUFF_EFFECTS_VERSION + 1)
         self.assertEqual(still_done(done, DEBUFF_EFFECTS_VERSION), keep)
         self.assertEqual(still_done(done, MOD_SOLDIERS_VERSION), done)
+
+    def test_lightning_placements_and_scope_refresh_every_map_and_the_shared_hud_once(self):
+        from zero_mission2 import still_done
+        keep = ["side:rep", "effects:kam1", "audio:kam1cw", "water:kam1", "pieces:rep", "movies:shell", "textures"]
+        done = keep + ["common", "map:kam1", "map:geo1", "map:spa1", "map:spa6", "map:spa7", "map:spa9", "map:custom"]
+        self.assertEqual(still_done(done, 26), keep)
+        self.assertEqual(still_done(done, 27), done)
+        self.assertEqual(still_done(done, 25), keep)
 
     def test_every_generation_the_tools_step_to_names_its_rule(self):
         import zero_mission2

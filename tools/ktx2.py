@@ -20,6 +20,7 @@ off. Without an encoder this only warns and exits 0: the game loads the PNGs.
 """
 
 import argparse
+import functools
 import hashlib
 import json
 import math
@@ -140,9 +141,22 @@ def shown(path):
 
 def png_size(data):
     """A PNG's (width, height) from its header, or None if it isn't a PNG."""
-    if data[:8] != PNG_SIGNATURE or data[12:16] != b"IHDR":
+    if len(data) < 24 or data[:8] != PNG_SIGNATURE or data[12:16] != b"IHDR":
         return None
     return struct.unpack(">II", data[16:24])
+
+
+def left_out(png, why):
+    """Whether why, a manifest's reason for a PNG without a KTX2, is still true of the PNG (left_out in
+    rust/bfe-desktop/src/swbf2_tree/texture_copies.rs). A failed encode is tried again whatever the PNG."""
+    if why.startswith("encode failed"):
+        return True
+    with open(png, "rb") as file:
+        size = png_size(file.read(24))
+    if size is None:
+        return why == "not a PNG"
+    width, height = size
+    return bool(width % 4 or height % 4) and why.startswith(f"{width}x{height}: ")
 
 
 def mip_chain(width, height):
@@ -161,6 +175,31 @@ def rgba8_bytes(width, height):
 def bc7_bytes(width, height):
     """BC7 (and ASTC 4x4): 16 bytes per 4x4 block, a block at least per level."""
     return sum(((w + 3) // 4) * ((h + 3) // 4) * 16 for w, h in mip_chain(width, height))
+
+
+def whole(path, size, width, height):
+    """Whether the KTX2 at path has that size and holds every level of a width x height texture. Read from its
+    header and level index alone (texture_whole in rust/bfe-desktop/src/swbf2_tree/texture_copies.rs)."""
+    info = os.stat(path)
+    return info.st_size == size and _whole(str(path), size, info.st_mtime_ns, width, height)
+
+
+@functools.lru_cache(maxsize=None)
+def _whole(path, size, _changed, width, height):
+    with open(path, "rb") as file:
+        return complete(file.read(80 + 24 * 32), size, width, height)
+
+
+def complete(head, size, width, height):
+    """whole, for a KTX2 of size bytes that starts with head."""
+    if len(head) < 80 or not head.startswith(KTX2_IDENTIFIER):
+        return False
+    vk_format, _, *shape, levels, _ = struct.unpack_from("<9I", head, 12)
+    data = 80 + 24 * levels
+    if vk_format or shape not in ([width, height, 0, 0, 1], [width, height, 0, 1, 1]) or not 1 <= levels <= 32 or len(head) < data:
+        return False
+    return all(length and data <= offset <= size - length
+               for offset, length, _ in struct.iter_unpack("<3Q", head[80:data]))
 
 
 def entry(ktx2, width, height, sha1, size):
@@ -193,7 +232,7 @@ class Folder:
 class Job:
     def __init__(self, folder, png, sha1, width, height):
         self.folder, self.png, self.sha1, self.width, self.height = folder, png, sha1, width, height
-        self.target = png.with_suffix(".ktx2")
+        self.target = folder.path / png.with_suffix(".ktx2").name
         self.copied = False  # a copy of the same texture this run encoded before (shared_copies)
 
 
@@ -228,11 +267,11 @@ def settled(path, old, encoder):
     return sizes
 
 
-def survey(path, encoder, force):
+def survey(path, encoder, force, sources=None):
     """Sort a directory's PNGs into unchanged, skipped and to encode."""
     folder = Folder(path)
     old = read_manifest(path)
-    sizes = None if force else settled(path, old, encoder)
+    sizes = None if force or sources is not None else settled(path, old, encoder)
     if sizes is not None:
         try:
             folder.files = {name: entry(r["ktx2"], r["width"], r["height"], r["sha1"], r["bytes"])
@@ -247,7 +286,9 @@ def survey(path, encoder, force):
     previous = old.get("files") if old.get("encoder") == encoder.description and not force else None
     previous = previous if isinstance(previous, dict) else {}
     claimed = {}
-    for png in sorted(p for p in path.iterdir() if p.suffix.lower() == ".png" and p.is_file()):
+    if sources is None:
+        sources = (p for p in path.iterdir() if p.suffix.lower() == ".png" and p.is_file())
+    for png in sorted(sources):
         data = png.read_bytes()
         size = png_size(data)
         if size is None:
@@ -291,13 +332,13 @@ def shared_name(encoder, sha1):
     return f"{sha1}-{settings}.ktx2"
 
 
-def copy_shared(source, temporary):
+def copy_shared(source, temporary, width, height):
     """Copy a shared KTX2 to temporary; False (nothing left behind) when there is none or it is not whole."""
     try:
         data = source.read_bytes()
     except OSError:
         return False
-    if len(data) <= len(KTX2_IDENTIFIER) or not data.startswith(KTX2_IDENTIFIER):
+    if not complete(data, len(data), width, height):
         return False
     try:
         temporary.write_bytes(data)
@@ -346,7 +387,7 @@ def shared_lock(shared):
 
 def encode_or_copy(encoder, job, temporary, shared):
     """encode_one's work once it may use the shared copy `shared` (None: there is no shared folder)."""
-    if shared is not None and copy_shared(shared, temporary):
+    if shared is not None and copy_shared(shared, temporary, job.width, job.height):
         replace(temporary, job.target)
         job.copied = True
         return job, job.target.stat().st_size, None
@@ -360,6 +401,9 @@ def encode_or_copy(encoder, job, temporary, shared):
         temporary.unlink(missing_ok=True)
         lines = (run.stderr or run.stdout).strip().splitlines()
         return job, None, lines[-1] if lines else f"ktx exited with {run.returncode}"
+    if not whole(temporary, temporary.stat().st_size, job.width, job.height):
+        temporary.unlink()
+        return job, None, "ktx wrote no whole KTX2 of it"
     if shared is not None:
         keep_shared(temporary, shared)
     replace(temporary, job.target)
@@ -437,10 +481,13 @@ def count(n, one, many=None):
     return f"{n} {one if n == 1 else many or one + 's'}"
 
 
-def encode(paths=None, force=False, jobs=None, log=print):
+def encode(paths=None, force=False, jobs=None, log=print, finished=None, sources=None):
     """Encode the PNGs in the textures directories at or under `paths`
     (default: every pack under public/). Returns a summary, or None when
-    there is no encoder."""
+    there is no encoder. finished(directory) is called as each directory's
+    copies and manifest are written, one at a time; the directories are then
+    encoded in order, so a stopped run has whole ones behind it. On a volume
+    without links, sources maps each output folder to the PNGs to read in place."""
     encoder, problem = find_encoder()
     if encoder is None:
         log(f"ktx2: warning: {problem}. Skipping KTX2 compression; the game loads the PNGs. "
@@ -451,15 +498,22 @@ def encode(paths=None, force=False, jobs=None, log=print):
     for path in missing:
         log(f"ktx2: warning: {path}: no such directory")
     jobs = max(1, jobs or os.cpu_count() or 1)
-    folders = [survey(directory, encoder, force) for directory in directories]
+    # Opening a file costs more than hashing it, most of all on Windows, so folders are surveyed side by side.
+    with ThreadPoolExecutor(jobs) as pool:
+        folders = list(pool.map(lambda directory: survey(directory, encoder, force,
+                                                       sources[directory] if sources is not None else None), directories))
     # Largest first, so no big texture is left running alone at the end.
-    work = sorted((job for folder in folders for job in folder.jobs), key=lambda j: j.width * j.height, reverse=True)
+    order = {folder: at for at, folder in enumerate(folders)} if finished else {}
+    work = sorted((job for folder in folders for job in folder.jobs),
+                  key=lambda j: (order.get(j.folder, 0), -j.width * j.height))
     log(f"ktx2: {len(work)} to encode in {count(len(folders), 'directory', 'directories')} "
         f"with {encoder.description} ({jobs} jobs)")
     for folder in folders:
         folder.pending = len(folder.jobs)
         if not folder.pending:
             finish(folder, encoder, log)
+            if finished:
+                finished(folder.path)
     pool = ThreadPoolExecutor(jobs)
     try:
         for future in as_completed([pool.submit(encode_one, encoder, job) for job in work]):
@@ -475,6 +529,8 @@ def encode(paths=None, force=False, jobs=None, log=print):
             folder.pending -= 1
             if not folder.pending:
                 finish(folder, encoder, log)
+                if finished:
+                    finished(folder.path)
     finally:
         # On Ctrl-C, don't start the queued encodes; finished directories
         # already have their manifests.

@@ -111,6 +111,12 @@ class PreparationStepTests(unittest.TestCase):
 
 
 class ScriptChainTests(unittest.TestCase):
+    def test_the_menus_music_and_movies_come_before_the_other_optional_steps(self):
+        from zero_mission2 import menu_first
+        steps = [(key,) for key in ("water:loom", "pieces:rep", "movies:shell", "reticles:hud", "music:shell", "audio:loom")]
+        self.assertEqual([key for key, in menu_first(steps)],
+                         ["movies:shell", "music:shell", "water:loom", "pieces:rep", "reticles:hud", "audio:loom"])
+
     def test_order_case_shared_bytes_and_missing_request(self):
         chain = script_chain("loom", recording(), script_index(archive()))
         records = chain.record()["scripts"]
@@ -354,8 +360,10 @@ class ScriptChainTests(unittest.TestCase):
                                          BFE_STANDALONE_SERVER_DIR=str(root)),
                           mock.patch.object(sys, "argv", ["prepare.py", "--jobs", "1"]),
                           mock.patch("prepare.GAME", game), mock.patch("prepare.PUBLIC", root),
+                          mock.patch("prepare.prewarm_sound") as prewarm,
                           mock.patch("prepare.describe_computer"), mock.patch("prepare.say")):
                         self.assertEqual(prepare.main(), 0)
+                        prewarm.assert_not_called()
                     self.assertEqual(ran, [])
                     self.assertTrue(prepare_server.current(root))
                     self.assertFalse(json.loads(receipt.read_bytes())["extras"]["enhancedSound"])
@@ -492,7 +500,9 @@ class ScriptChainTests(unittest.TestCase):
                              lambda stage, sublevel, session: (extract("enhance_audio.py", sublevel), None)),
                   mock.patch("zero_mission2.write_interface", side_effect=interface_files), mock.patch("prepare.maintain_sound"),
                   mock.patch("prepare.emit"), mock.patch("prepare.has_modules", return_value=True),
-                  mock.patch("prepare.ffmpeg_ok", return_value=True)):
+                  mock.patch("prepare.ffmpeg_ok", return_value=True),
+                  # The computer's own KTX2 encoder would add the textures step (tests/test_textures2.py).
+                  mock.patch.dict(os.environ, KTX2_ENCODER="off")):
                 recorder.return_value["calls"].append({"name": "ReadDataFile", "args": ["sound/loom.lvl;fabric"]})
 
                 def run(expect=0, **options):
@@ -917,6 +927,86 @@ class StopAndResumeTests(TwoMapPreparation):
         def before(root, receipt):
             (root / "audio/loomcw/sound.json").write_bytes(b'{"streams": [], "samples": {}}')
         self.assertEqual(self.resumed(("extract", "spool"), before=before), ["loom", "spool", "common"])
+
+
+class RecordingTests(TwoMapPreparation):
+    """The missions are recorded several at once; nothing but the time may show it."""
+
+    def test_recorders_respect_cores_and_leave_room_for_the_game(self):
+        import zero_memory
+        import zero_mission2
+        with mock.patch.object(zero_memory, "reserve", return_value=zero_memory.GB):
+            for jobs, cores, free_mb, expected in [
+                (16, 2, 3000, 2), (16, 4, 6000, 4), (16, 16, 8000, 8),
+                (1, 8, 8000, 1), (8, 8, 1100, 1), (8, 8, 512, 1), (8, 8, None, 1),
+            ]:
+                with self.subTest(jobs=jobs, cores=cores, free=free_mb), mock.patch.object(
+                        zero_memory, "available", return_value=free_mb and free_mb * zero_memory.MB):
+                    self.assertEqual(zero_mission2.recorder_workers(jobs, cores), expected)
+
+    def test_recordings_keep_the_lists_order_and_its_first_failure(self):
+        import threading
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp)
+            put_file(game, "mission.lvl", ucfb(script("loomc_spin", body("loom")),
+                                                script("spoolc_spin", body("loom")), archive()))
+            jobs, later, fail = [1], threading.Event(), []
+
+            def manifest(map_id, script=None):
+                if map_id == "spool":
+                    later.set()
+                elif jobs[0] > 1:
+                    self.assertTrue(later.wait(10), "the second recording starts beside the first")
+                if fail:
+                    raise ValueError(f"{map_id} cannot be recorded")
+                return TwoMapPreparation.manifest(self, map_id, script)
+            namespace = SimpleNamespace
+            with (mock.patch.object(self, "manifest", side_effect=manifest),
+                  mock.patch("zero_mission2.recorder_workers", side_effect=lambda jobs: jobs),
+                  mock.patch(f"{__name__}.SimpleNamespace", lambda **args: namespace(**{**args, "jobs": jobs[0]}))):
+                self.prepare(game, game / "one")
+                jobs[0] = 2
+                later.clear()
+                self.prepare(game, game / "several")
+                receipts = [json.loads((game / name / ".prepare-swbf2.json").read_bytes()) for name in ("one", "several")]
+                self.assertEqual(list(receipts[0]["missionInputs"].items()), list(receipts[1]["missionInputs"].items()))
+                self.assertEqual(receipts[0]["outputs"], receipts[1]["outputs"])
+                fail.append(True)
+                later.clear()
+                self.prepare(game, game / "several", expect=1)
+            receipt = json.loads((game / "several/.prepare-swbf2.json").read_bytes())
+            self.assertEqual(receipt["failed"], ["map:loom"])
+            self.assertIn("loom cannot be recorded", receipt["failures"][0]["error"])
+
+
+    def test_a_recording_that_cannot_start_ends_those_that_did(self):
+        import zero_mission2
+        pools = []
+
+        class Pool(zero_mission2.ThreadPoolExecutor):
+            def __init__(self, *args):
+                super().__init__(*args)
+                self.started, self.ended = 0, None
+                pools.append(self)
+
+            def submit(self, *args, **options):
+                self.started += 1
+                if self.started == 2:
+                    raise RuntimeError("can't start new thread")
+                return super().submit(*args, **options)
+
+            def shutdown(self, *args, **options):
+                self.ended = options
+                super().shutdown(*args, **options)
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp)
+            put_file(game, "mission.lvl", ucfb(script("loomc_spin", body("loom")),
+                                                script("spoolc_spin", body("loom")), archive()))
+            with mock.patch.object(zero_mission2, "ThreadPoolExecutor", Pool):
+                self.prepare(game, game / "content", expect=1)
+            receipt = json.loads((game / "content/.prepare-swbf2.json").read_bytes())
+        self.assertEqual(pools[0].ended, {"cancel_futures": True})
+        self.assertEqual(receipt["failed"], ["map:spool"])
 
 
 class MapWriterOrderTests(TwoMapPreparation):

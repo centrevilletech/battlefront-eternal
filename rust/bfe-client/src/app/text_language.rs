@@ -144,6 +144,23 @@ mod tests {
     }
 
     #[test]
+    fn both_catalogues_cover_sound_completion_and_the_playable_handoff() {
+        for index in [0, 1] {
+            for text in [
+                "ADD ENHANCED SOUND",
+                "FINISH ENHANCED SOUND",
+                "Enhanced Sound on",
+                "Enhanced Sound pending",
+                "Classic Sound only",
+                "COMPRESSING TEXTURES",
+                super::super::first_run::READY_DETAIL,
+            ] {
+                assert_ne!(translated(index, text), text, "missing translation for {text}");
+            }
+        }
+    }
+
+    #[test]
     fn german_keys_carry_their_german_names() {
         assert_eq!(german_key("CONTROL"), Some("STRG"));
         assert_eq!(german_key("PAGE UP"), Some("BILD AUF"));

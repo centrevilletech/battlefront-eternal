@@ -203,6 +203,50 @@ fn both_games_go_in_one_pack_and_come_back_with_their_links() {
     assert_eq!(before, after);
 }
 
+/// Enhanced sound whose battles share each stream, and a library made before with a link of it for
+/// each battle: a pack brings back either as it was, links and all, and each battle its stream.
+#[test]
+fn enhanced_streams_come_back_whether_the_battles_share_them_or_have_links() {
+    use bfe_content::enhanced::EnhancedSound;
+    let key = |path: &Path| crate::archive::hardlink_key(path, &fs::metadata(path).unwrap());
+    let file = "streams/era_vo/0xa1.opus";
+    for linked in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let tools = tools_dir(&tmp.path().join("tools"), 8);
+        let root = tmp.path().join("content");
+        both_games(&root);
+        for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
+            let enhanced = family_dir(&root, family).join("audio/enhanced");
+            fs::create_dir_all(enhanced.join("streams/era_vo")).unwrap();
+            fs::write(enhanced.join(file), family.as_str().repeat(9000)).unwrap();
+            for battle in ["zz1", "zz2"] {
+                fs::create_dir_all(enhanced.join(battle).join("streams/era_vo")).unwrap();
+                fs::write(enhanced.join(battle).join("manifest.json"), json!({"streams": {"era_vo": {"0xa1": {"files": {"1ch": file}}}}}).to_string()).unwrap();
+                if linked {
+                    fs::hard_link(enhanced.join(file), enhanced.join(battle).join(file)).unwrap();
+                }
+            }
+        }
+        let pack = tmp.path().join("both.bfepack");
+        let notes = [GameFamily::Swbf1, GameFamily::Swbf2].map(|family| family_dir(&root, family).join(crate::sound_health::SOUND_NOTE));
+        notes.iter().for_each(|note| fs::write(note, "{}").unwrap());
+        export_pack_with_progress(&root, &GameFamily::ALL, &pack, Some(&tools), nothing).unwrap();
+        notes.iter().for_each(|note| fs::remove_file(note).unwrap()); // The copy is without it.
+        let dest = import_pack_with_progress(&pack, &tmp.path().join("imports"), None, Some(&tools), nothing).unwrap().content_dir;
+        for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
+            let (before, after) = (family_dir(&root, family).join("audio/enhanced"), family_dir(&dest, family).join("audio/enhanced"));
+            assert_eq!(snapshot(&after), snapshot(&before), "{family:?}, linked {linked}");
+            for battle in ["zz1", "zz2"] {
+                let played = EnhancedSound::at(&family_dir(&dest, family)).stream(battle, file).unwrap();
+                assert_eq!(played, if linked { after.join(battle).join(file) } else { after.join(file) });
+                assert_eq!(fs::read_to_string(&played).unwrap(), family.as_str().repeat(9000));
+                assert_eq!(key(&played).is_some(), linked);
+                assert_eq!(key(&played), key(&after.join(file)), "one file on the disk");
+            }
+        }
+    }
+}
+
 #[test]
 fn released_importers_decline_a_pack_of_both_games_and_write_nothing() {
     let tmp = tempfile::tempdir().unwrap();
@@ -573,6 +617,54 @@ fn hostile_packs_are_refused_before_anything_is_written() {
         index[0]["bytes"] = json!(COMMON.len() + MAP.len() + links.len());
         let error = refused(t, name, pack_of(index, &looped));
         assert!(error.contains("Invalid content alias"), "{name}: {error}");
+    }
+}
+
+/// The note that says whose the record of verified sound is (`sound_health`) names one of the computer
+/// it was written on: an archive that brings one is refused, as a stored file, as an alias or as what
+/// an alias is of, in any spelling a file system takes for it.
+#[test]
+fn an_archive_cannot_bring_a_note_of_its_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tools = tools_dir(&tmp.path().join("tools"), 8);
+    let places = ["audio/enhanced/.sound-record.json", "Audio/ENHANCED/.Sound-Record.JSON", "audio/enhanced/.sound-record.json/x"];
+    for (family, format) in [(GameFamily::Swbf1, ARCHIVE_FORMAT), (GameFamily::Swbf2, crate::archive::ARCHIVE_FORMAT_SWBF2)] {
+        for (number, note) in places.into_iter().enumerate() {
+            let alias = |path: &str, to: &str| json!({"path": path, "size": MAP.len(), "linkTo": to, "hardlink": true, "sha256": sha(MAP)});
+            let plain = "maps/qq7/map.json";
+            for (kind, stored, extra) in [
+                ("stored", vec![plain, note], vec![]),
+                ("alias", vec![plain], vec![alias(note, plain)]),
+                ("target", vec![plain, note], vec![alias("maps/qq7/other.json", note)]),
+                ("unlisted", vec![plain], vec![]),
+            ] {
+                let name = format!("{}-{number}-{kind}", family.as_str());
+                let mut files: Vec<(&str, &[u8])> = vec![("common/common.json", COMMON)];
+                files.extend(stored.iter().map(|path| (*path, MAP)));
+                let mut manifest: Value = serde_json::from_slice(&classic_manifest(&files, extra.clone())).unwrap();
+                manifest["format"] = json!(format);
+                if kind == "unlisted" {
+                    files.push((note, MAP));
+                }
+                let manifest = serde_json::to_vec(&manifest).unwrap();
+                let bytes: usize = files.iter().map(|(_, bytes)| bytes.len()).sum();
+                let games = json!([{"family": family.as_str(), "files": files.len() + extra.len(),
+                                    "bytes": bytes + extra.len() * MAP.len(), "stored": bytes}]);
+                // Alone, as one game's archive, and in a pack.
+                let mut alone = vec![(MANIFEST_NAME.to_string(), manifest)];
+                alone.extend(files.iter().map(|(path, bytes)| (path.to_string(), bytes.to_vec())));
+                let inner: Vec<(String, Vec<u8>)> = alone.iter().map(|(path, bytes)| (format!("{}/{path}", family.as_str()), bytes.clone())).collect();
+                let inner: Vec<(&str, Vec<u8>)> = inner.iter().map(|(path, bytes)| (path.as_str(), bytes.clone())).collect();
+                let error = refused(tmp.path(), &name, pack_of(games, &inner));
+                assert!(error.contains("Not prepared game content"), "{name} in a pack: {error}");
+                let path = tmp.path().join(format!("{name}.alone"));
+                write_zip(&path, &alone.iter().map(|(path, bytes)| (path.as_str(), bytes.clone())).collect::<Vec<_>>());
+                let dest = tmp.path().join(format!("{name}-dest"));
+                let error = import_content_for(&path, family, &dest, Some(&tools)).unwrap_err();
+                assert!(error.contains("Not prepared game content"), "{name}: {error}");
+                assert!(names(&dest).is_empty(), "{name}: nothing is written");
+            }
+        }
     }
 }
 

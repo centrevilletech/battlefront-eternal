@@ -315,6 +315,26 @@ class RunGroupsTests(unittest.TestCase):
 
 
 class MemoryFactsTests(unittest.TestCase):
+    def test_windows_limits_free_ram_by_remaining_commit(self):
+        import ctypes
+
+        for available, commit in [(40, 6), (12, 36), (40, 0)]:
+            def report(status):
+                status._obj.ullTotalPhys = 64 * GB
+                status._obj.ullAvailPhys = available * GB
+                status._obj.ullAvailPageFile = commit * GB
+                return 1
+
+            with mock.patch.object(ctypes, "windll", create=True) as windll:
+                windll.kernel32.GlobalMemoryStatusEx.side_effect = report
+                self.assertEqual(zero_memory._windows(), (64 * GB, min(available, commit) * GB))
+
+    def test_the_memory_installed_is_never_more_than_the_limit_the_app_runs_in(self):
+        for total, limit, expected in [(16 * GB, 4 * GB, 4 * GB), (4 * GB, 16 * GB, 4 * GB), (8 * GB, None, 8 * GB), (None, None, None)]:
+            with (mock.patch.object(sys, "platform", "linux"), mock.patch.object(zero_memory, "memory", return_value=(total, None)),
+                  mock.patch.object(zero_memory, "_cgroup_room", return_value=limit)):
+                self.assertEqual(zero_memory.installed(), expected)
+
     def test_the_tightest_cgroup_limit_counts(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "cgroup"
@@ -365,7 +385,7 @@ class SoundPlanTests(unittest.TestCase):
         import prepare
         self.prepare = prepare
 
-    def test_an_8_core_computer_plans_within_2_gb_however_much_is_free(self):
+    def test_an_8_core_16_gb_computer_plans_within_2_gb(self):
         self.assertEqual(self.prepare.ceiling(8), 2 * GB)
         self.assertEqual(self.prepare.ceiling(2), int(1.5 * GB))
         # One service, all eight cores' workers, its items admitted within 2 GB.
@@ -420,6 +440,32 @@ class SoundPlanTests(unittest.TestCase):
 
     def test_many_cores_plan_within_their_ceiling(self):
         self.assertEqual(self.prepare.sound_plan(24, free=13 * GB, total=16 * GB, width=1, held=0), (24, 6 * GB))
+
+    def test_only_sound_borrows_spare_memory_after_the_reserve(self):
+        for total, free, limits_mb in [
+            (8, 8, (1536, 2048, 6144)),
+            (16, 16, (1536, 2048, 6144)),
+            (32, 18, (1536, 2048, 6144)),
+            (32, 19, (2048, 2560, 6656)),
+            (32, 24, (2048, 4096, 9216)),
+            (64, 20, (1536, 2048, 6144)),
+            (64, 40, (2048, 4096, 12288)),
+        ]:
+            for jobs, limit in zip((4, 8, 24), limits_mb):
+                with self.subTest(total=total, free=free, jobs=jobs):
+                    plan = self.prepare.sound_plan(jobs, free * GB, total * GB, width=1, held=0)
+                    self.assertEqual(plan, (3 if jobs == 4 else jobs, limit * MB))
+                    self.assertEqual(self.prepare.tool_budget(jobs, free * GB, total * GB), self.prepare.ceiling(jobs))
+
+    def test_sound_growth_is_bounded_and_still_counts_held_memory_and_backoff(self):
+        for width in (1, 0.5, 0.25):
+            self.assertEqual(self.prepare.sound_plan(24, 40 * GB, 64 * GB, width=width, held=GB),
+                             (int(24 * width), int(11 * GB * width)))
+        self.assertEqual(self.prepare.sound_plan(32, 90 * GB, 128 * GB, width=1, held=0), (32, 12 * GB))
+        with mock.patch.object(zero_memory, "available", return_value=None):
+            self.assertEqual(self.prepare.sound_plan(8, total=64 * GB, width=1, held=0), (8, 2 * GB))
+        with mock.patch.object(zero_memory, "available", return_value=9 * GB):
+            self.assertEqual(self.prepare.sound_plan(24, total=64 * GB, width=1, held=0), (24, GB))
 
     def test_a_narrower_width_halves_the_memory_and_the_workers(self):
         self.assertEqual(self.prepare.sound_plan(8, free=11 * GB, total=16 * GB, width=0.5, held=0), (4, GB))
@@ -484,9 +530,63 @@ for line in sys.stdin:
                                  "tail": ["concurrent.futures.process.BrokenProcessPool: terminated abruptly"]}), flush=True)
         sys.exit(1)
     ok = not battle.startswith("bad")
+    if battle == "bad2cw":
+        print("[out#0/opus] Error closing file: No space left on device", flush=True)
     print(f"[{battle}] wrote it", flush=True)
     print("@@" + json.dumps({"event": "battle", "battle": battle, "ok": ok, "tail": [] if ok else ["bad bank"]}), flush=True)
 '''
+
+
+class SoundImportTests(unittest.TestCase):
+    def test_preparation_children_default_to_one_library_thread_and_keep_overrides(self):
+        import prepare
+        names = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS")
+
+        def check(_jobs):
+            # A fresh interpreter inherits the same environment as prewarm and the sound service.
+            probe = "import json, os, sys; print(json.dumps([os.environ.get(k) for k in sys.argv[1:]]))"
+            return {"ok": True, "threads": json.loads(subprocess.check_output([sys.executable, "-c", probe, *names]))}
+
+        for overrides in ({}, dict(zip(names, ("2", "3", "4", "5")))):
+            with (mock.patch.dict(os.environ), mock.patch.object(sys, "argv", ["prepare.py", "--check"]),
+                  mock.patch.object(prepare, "check_install", check), mock.patch.object(prepare, "emit") as emit,
+                  mock.patch.object(prepare, "describe_computer"), mock.patch.object(prepare, "say")):
+                for name in names:
+                    os.environ.pop(name, None)
+                os.environ.update(overrides)
+                self.assertEqual(prepare.main(), 0)
+                emit.assert_called_once_with("check", ok=True, threads=[overrides.get(name, "1") for name in names])
+
+    @mock.patch("multiprocessing.get_all_start_methods", return_value=["spawn"])
+    def test_workers_reuse_the_run_cache_without_writing_beside_the_tools(self, _methods):
+        import prepare
+        with tempfile.TemporaryDirectory() as directory:
+            tools = Path(directory) / "tools"
+            tools.mkdir()
+            cache = Path(directory) / ".locks" / "pycache"
+            (tools / "enhance_audio.py").write_text("def load_libraries():\n    import worker_library\n")
+            (tools / "worker_library.py").write_text("ready = True\n")
+            with mock.patch.object(prepare, "TOOLS", tools), mock.patch.dict(os.environ, PYTHONPYCACHEPREFIX=str(cache)):
+                os.environ.pop("PYTHONDONTWRITEBYTECODE", None)
+                prepare.prewarm_sound()
+                self.assertTrue(list(cache.rglob("worker_library.*.pyc")))
+                # A second interpreter must load both modules without compiling either source.
+                worker = ("from importlib.machinery import SourceFileLoader\n"
+                          "SourceFileLoader.source_to_code = None\n"
+                          "import enhance_audio; enhance_audio.load_libraries()\n")
+                subprocess.run([sys.executable, "-c", worker], cwd=tools, check=True)
+                self.assertFalse(list(tools.rglob("*.pyc")))
+
+    def test_prewarm_is_optional_and_skips_forked_pools(self):
+        import prepare
+        with mock.patch.dict(os.environ, PYTHONPYCACHEPREFIX="cache"), mock.patch.object(subprocess, "run") as run:
+            with mock.patch("multiprocessing.get_all_start_methods", return_value=["fork"]):
+                prepare.prewarm_sound()
+                run.assert_not_called()
+            with mock.patch("multiprocessing.get_all_start_methods", return_value=["spawn"]), mock.patch.object(prepare, "say"):
+                run.side_effect = subprocess.CalledProcessError(2, "missing optional library")
+                prepare.prewarm_sound()
+                run.assert_called_once()
 
 
 class SoundStageTests(unittest.TestCase):
@@ -530,13 +630,16 @@ class SoundStageTests(unittest.TestCase):
                        "status": "running", "progress": 0.5}, self.events)
 
     def test_battles_handed_over_at_once_all_end(self):
-        with ThreadPoolExecutor(3) as pool:
+        with mock.patch.object(self.prepare, "prewarm_sound") as warm, ThreadPoolExecutor(3) as pool:
             results = list(pool.map(self.stage.run, ["loom1cw", "loom2cw", "bad1cw"]))
+        warm.assert_called_once_with()
         self.assertEqual([bool(result) for result in results], [True, True, False])
         self.assertEqual(len(self.started), 1)
 
     def test_a_battle_lost_to_memory_runs_again_narrower(self):
-        self.assertTrue(self.stage.run("lost1cw"))
+        with mock.patch.object(self.prepare, "prewarm_sound") as warm:
+            self.assertTrue(self.stage.run("lost1cw"))
+        warm.assert_called_once_with()
         self.assertEqual(self.started, [(8, 4 * GB), (4, 2 * GB)])
 
     def test_a_battle_failing_otherwise_is_not_run_again(self):
@@ -544,6 +647,12 @@ class SoundStageTests(unittest.TestCase):
         self.assertFalse(result)
         self.assertEqual(result.tail, ["bad bank"])
         self.assertEqual(len(self.started), 1)
+
+    def test_a_battle_whose_encoder_found_the_drive_full_says_so(self):
+        """The encoder says why in the log. The battle's own end only says that the encoder failed."""
+        with mock.patch.object(self.prepare.shutil, "disk_usage", return_value=mock.Mock(free=GB)):
+            self.assertFalse(self.prepare.drive_full(self.stage.run("bad1cw")))
+            self.assertTrue(self.prepare.drive_full(self.stage.run("bad2cw")))
 
     def test_an_idle_service_ends_and_the_next_plans_again(self):
         self.stage.IDLE = 0.05
@@ -636,7 +745,8 @@ class SameSoundTests(unittest.TestCase):
 
             def wait(self):
                 return 0
-        with tempfile.TemporaryDirectory() as directory, mock.patch("subprocess.Popen", Encoder):
+        with tempfile.TemporaryDirectory() as directory, mock.patch("subprocess.Popen", Encoder), \
+                mock.patch.object(self.audio, "complete_opus", return_value=True):
             self.audio.write_opus(Path(directory) / "pulse.opus", y)
             self.assertEqual((Path(directory) / "pulse.opus").read_bytes(), b"opus")
         whole = self.np.clip(self.np.asarray(y, dtype=self.np.float32), -1, 1).T.tobytes()
