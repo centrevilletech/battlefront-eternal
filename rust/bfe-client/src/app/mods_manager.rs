@@ -601,6 +601,7 @@ pub(super) struct ModsManager {
     /// How the newest cleanup went. It tries again what an earlier one could not clear, so
     /// nothing waits for the earlier one's answer.
     cleanup: Option<Receiver<Result<(), String>>>,
+    cleaning: bool,
     pub(super) changed: bool,
     pub(super) ctx: ModContext,
     pub(super) tab: Tab,
@@ -806,6 +807,7 @@ impl ModsManager {
             opening: None,
             reader: std::sync::Weak::new(),
             cleanup: None,
+            cleaning: false,
             changed: false,
             ctx,
             tab: Tab::Installed,
@@ -899,6 +901,7 @@ impl ModsManager {
             eprintln!("Cannot check installed mods: {error}");
         }
         self.cleanup = Some(cleanup);
+        self.cleaning = false;
         self.opening = Some(Opening { list, dropped: None, removing, listed: false, work });
     }
 
@@ -918,6 +921,7 @@ impl ModsManager {
     }
 
     pub(super) fn check_note(&self) -> Option<String> {
+        if self.cleaning { return Some(caption(CLEANING).to_owned()); }
         self.opening.as_ref().filter(|o| o.listed).map(|o| say!("Checking the files of your mods... {size} so far", size = o.work.files()))
     }
 
@@ -1619,9 +1623,8 @@ impl ModsManager {
             if self.error_text.is_some() {
                 return true;
             }
-            if cleaning {
-                self.status = Some((caption(CLEANING).to_string(), false));
-            } else if removing {
+            self.cleaning = cleaning;
+            if cleaning || removing {
                 self.status = None;
             }
             if removing {
@@ -1643,11 +1646,12 @@ impl ModsManager {
         let cleaned = self.cleanup.as_ref().map(Receiver::try_recv);
         if let Some(result) = cleaned.filter(|result| *result != Err(TryRecvError::Empty)) {
             self.cleanup = None;
+            let cleaning = std::mem::take(&mut self.cleaning);
             changed = true;
             match result {
                 Err(_) => self.status = Some((caption("Cleanup stopped. Reopen Mods to retry.").to_string(), true)),
                 Ok(Err(error)) => self.status = Some((told(&error), true)),
-                Ok(Ok(())) if self.status.as_ref().is_some_and(|(text, _)| text == caption(CLEANING)) => {
+                Ok(Ok(())) if cleaning && self.status.is_none() => {
                     self.status = Some((caption("Cleanup complete. Your games were not touched.").to_string(), false));
                 }
                 Ok(Ok(())) => {}
@@ -3598,6 +3602,30 @@ mod tests {
         assert_eq!(manager.installed.iter().map(|m| m.record.id.as_str()).collect::<Vec<_>>(), ["cove"]);
         assert_eq!(ctx.load_state().unwrap().default.enabled, ["cove"]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cleanup_completion_survives_a_language_change() {
+        crate::app::text_language::in_german(|| {
+            let dir = temp_profile("cleanup-language");
+            let ctx = ModContext::new(&dir, &dir.join("content"));
+            let mut manager = ModsManager::empty(ctx, [true, true]);
+            let (done, rx) = mpsc::channel();
+            manager.cleanup = Some(rx);
+            let (tx, list) = mpsc::channel();
+            manager.opening = Some(Opening {
+                list, dropped: None, removing: true, listed: false, work: Default::default(),
+            });
+            tx.send(CheckedMods { installed: Ok(vec![]), cleaning: true, checked: true }).unwrap();
+            manager.poll();
+            use bfe_render::hud_model2::language;
+            language::preview(language::ALL[0]);
+            assert_eq!(manager.check_note().as_deref(), Some(CLEANING));
+            done.send(Ok(())).unwrap();
+            manager.poll();
+            assert_eq!(manager.status, Some(("Cleanup complete. Your games were not touched.".into(), false)));
+            let _ = std::fs::remove_dir_all(dir);
+        });
     }
 
     #[test]
