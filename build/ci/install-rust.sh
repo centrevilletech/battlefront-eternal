@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install the exact Rust toolchain pinned in rust/rust-toolchain.toml using
-# rustup directly (no third-party GitHub Actions).
+# rustup directly (no third-party GitHub Actions), with rustfmt and Clippy unless --minimal.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -23,11 +23,15 @@ for comp in ${components[@]+"${components[@]}"}; do
   cmd+=(--component "${comp}")
 done
 "${cmd[@]}"
-rustup default "${channel}"
+# A runner takes the pin as its default. On your own machine the default stays what you chose:
+# rust-toolchain.toml at the root and in rust/ select the pin for every command in this checkout.
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+  rustup default "${channel}"
+fi
 
 if [[ -n "${CARGO_BUILD_TARGET:-}" ]]; then
   rustup target add --toolchain "${channel}" "${CARGO_BUILD_TARGET}"
 fi
 
-rustc --version
-cargo --version
+rustc "+${channel}" --version
+cargo "+${channel}" --version

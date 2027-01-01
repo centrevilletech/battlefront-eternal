@@ -513,8 +513,9 @@ describes the design.
 
 ## Build from source
 
-You need [rustup](https://rustup.rs) (it installs the pinned toolchain,
-`1.99.0`, from `rust/rust-toolchain.toml` when `cargo` runs in `rust/`),
+You need [rustup](https://rustup.rs) (the checkout pins `1.99.0` in
+`rust-toolchain.toml`; `bash build/ci/install-rust.sh` installs it with Clippy
+and rustfmt and leaves your default toolchain alone),
 Python 3 for the preparation tools, and your own copy of a game. On Debian
 and Ubuntu the build also needs:
 

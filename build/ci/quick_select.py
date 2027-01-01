@@ -28,8 +28,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import determinism  # noqa: E402
 
-WHOLE_WORKSPACE = ("rust/Cargo.toml", "rust/Cargo.lock", "rust/rust-toolchain.toml", "rust/.cargo/", ".cargo/",
-                   "rust/libudev-none/", "rust/wgpu-spirv/", "rust/wgpu-stencil/")
+WHOLE_WORKSPACE = ("rust/Cargo.toml", "rust/Cargo.lock", "rust/rust-toolchain.toml", "rust-toolchain.toml",
+                   "rust/.cargo/", ".cargo/", "rust/libudev-none/", "rust/wgpu-spirv/", "rust/wgpu-stencil/")
 BUDGET_INPUTS = ("build/ci/budgets.py", "build/ci/lints.py", "build/ci/clippy_budget.py",
                  "build/ci/determinism.py", "build/ci/emit-mir.py", "build/ci/clippy-budget.json",
                  "build/ci/determinism-budget.json", "build/ci/determinism/", "build/ci/linux.sh",
