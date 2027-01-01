@@ -180,6 +180,14 @@ mod tests {
     }
 
     #[test]
+    fn all_fourteen_shipped_catalogues_are_complete_and_selectable() {
+        // Checking only languages the picker offers would silently skip a broken catalogue.
+        let shipped = ["fr", "de", "pt", "es", "it", "pl", "ru", "uk", "tr", "th", "ko", "ja", "zh-Hans", "zh-Hant"];
+        let missing: Vec<_> = shipped.into_iter().filter(|code| !available().any(|lang| lang.code() == *code)).collect();
+        assert!(missing.is_empty(), "missing or incomplete catalogues: {missing:?}");
+    }
+
+    #[test]
     fn only_complete_catalogues_are_offered() {
         use super::catalogue_check::{complete, Dictionary};
         let baseline: Dictionary = serde_json::from_str(ALL[1].raw).unwrap();
