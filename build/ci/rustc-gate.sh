@@ -14,6 +14,7 @@ shift
 
 heavy=0
 links=0
+harness=0
 previous=""
 for argument in "$@"; do
   case "${previous}" in
@@ -25,12 +26,26 @@ for argument in "$@"; do
       case "${argument}" in bfe_client=*) heavy=1 ;; esac
       ;;
   esac
-  case "${argument}" in --emit=*link*) links=1 ;; esac
+  case "${argument}" in
+    --emit=*link*) links=1 ;;
+    --test) harness=1 ;;
+  esac
   previous="${argument}"
 done
 # A check (clippy, the budgets) writes no machine code and needs little.
 if [[ "${heavy}" != 1 || "${links}" != 1 ]]; then
   exec "${rustc}" "$@"
+fi
+
+# The ARM64 Linux runner spends many minutes in GNU ld on these test binaries.
+# Ask the system compiler driver to use the pinned Rust toolchain's LLD. Keep
+# the normal linker for shipped programs and the memory gate for both linkers.
+if [[ "${harness}" == 1 && "${RUNNER_OS:-}" == Linux && "${RUNNER_ARCH:-}" == ARM64 ]]; then
+  sysroot="$("${rustc}" --print sysroot)" || exit 1
+  lld="${sysroot}/lib/rustlib/aarch64-unknown-linux-gnu/bin/gcc-ld"
+  if [[ -x "${lld}/ld.lld" ]]; then
+    set -- "$@" -C "link-arg=-B${lld}/" -C link-arg=-fuse-ld=lld
+  fi
 fi
 
 # One gate for the compiles of one cargo run: they are all its children.
