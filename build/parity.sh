@@ -14,7 +14,7 @@ trap 'rm -rf -- "$work"' EXIT
 # jumps on Geonosis: our soldier is measured on both.
 for case in "tat2:cw:con|1|rep_inf_ep3_rifleman" "geo1:cw:con|1|rep_inf_ep2_rifleman"; do
   BFE_SWBF2_PREPARED="$BFE_SWBF2_CONTENT" BFE_BEHAVIOUR_CASE="$case" \
-    cargo test --release --locked -p bfe-client --test swbf2_parity_behaviour -- --nocapture >> "$work/behaviour.txt"
+    cargo test --release --locked -p bfe-client --test client_suite -- swbf2_parity_behaviour:: --nocapture >> "$work/behaviour.txt"
 done
 cargo run --release --locked -p bfe-parity -- --behaviour "$work/behaviour.txt" --json "$work/parity.json" --page ../docs/parity.md
 echo "docs/parity.md regenerated"

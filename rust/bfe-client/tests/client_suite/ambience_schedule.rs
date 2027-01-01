@@ -2,7 +2,7 @@
 //! for Battlefront (2004) and Battlefront II (2005) using prepared game data.
 //!
 //! Run on prepared data (no retail assets committed):
-//! `BFE_CONTENT_DIR=... BFE_SWBF2_CONTENT_DIR=... cargo test -p bfe-client --test ambience_schedule -- --ignored --nocapture`
+//! `BFE_CONTENT_DIR=... BFE_SWBF2_CONTENT_DIR=... cargo test -p bfe-client --test client_suite -- ambience_schedule:: --ignored --nocapture`
 
 use audio_control::engine::{AMBIENCE, MUSIC, NONE};
 use audio_control::layout::*;

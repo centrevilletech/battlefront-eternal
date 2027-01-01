@@ -26,7 +26,7 @@
 //! `ended at tick N: why` (the battle stopped), `panic: why`, `faults N: earliest reason`,
 //! `world_faults N`, or `nan at tick N` (the player's soldier).
 //!
-//! `cargo test --release -p bfe-client --test weapon_sweep -- --ignored --nocapture`
+//! `cargo test --release -p bfe-client --test client_suite -- weapon_sweep:: --ignored --nocapture`
 use bfe_client::generated_input::{ClientAction, ClientCommand, ClientFlightCommand, ClientHeld, ClientLook};
 use bfe_client::local::context::Native;
 use bfe_client::local::launch::Prepared;

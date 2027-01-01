@@ -219,7 +219,7 @@ instead of refusing at the door.
 - Released-format tests keep the 2004 wire as it was:
   `rust/sim/tests/wire_legacy_bytes.rs`,
   `rust/sim/tests/wire_released_receiver.rs`,
-  `rust/bfe-client/tests/released_discovery.rs` and
+  `rust/bfe-client/tests/client_suite/released_discovery.rs` and
   `rust/bfe-server/tests/input_corpus.rs`, all compared with output captured
   from the released build.
 - `prepare_checks_whether_prepared_content_matches_current_importer_versions`
@@ -263,7 +263,7 @@ support must not cost them their game.
 - Golden tests compare 2004 behaviour with outputs captured from the released
   build: `every_2004_entry_keeps_the_released_host_browser_and_playlist_answers`
   and `a_released_player_settings_file_reads_and_saves_byte_for_byte`
-  (`rust/bfe-client/tests/family_golden.rs`),
+  (`rust/bfe-client/tests/client_suite/family_golden.rs`),
   `every_2004_entry_keeps_the_released_query_menu_answer_and_admission`
   (`rust/bfe-server/tests/family_golden.rs`),
   `released_command_functions_keep_their_outputs`
@@ -400,13 +400,13 @@ settings.
 **Enforced today.**
 
 - `a_released_player_settings_file_reads_and_saves_byte_for_byte`
-  (`rust/bfe-client/tests/family_golden.rs`), against a settings file the
+  (`rust/bfe-client/tests/client_suite/family_golden.rs`), against a settings file the
   released build wrote.
 - `settings_golden_bytes_and_games_extra_match_released_behavior`
   (`rust/bfe-desktop/tests/released_parity.rs`), the desktop settings against
   the released build's bytes, with unusual `games` values.
 - `saving_after_a_failed_read_keeps_the_original_profile_bytes` and the other
-  tests in `rust/bfe-client/tests/settings_saves.rs`.
+  tests in `rust/bfe-client/tests/client_suite/settings_saves.rs`.
 
 **How to check a change.** If you add a setting, add it to the golden round
 trip and check that a file without it loads, saves and comes back unchanged.
@@ -437,7 +437,7 @@ as choices that leave the original intact.
   with the world digest test (`BFE_DIGEST_BOTS=classic,medium`, the default,
   or `enhanced,hard` and so on).
 - Classic sound: the fixed-seed audio regression harness
-  `rust/bfe-client/tests/audio_regression.rs` (needs prepared data).
+  `rust/bfe-client/tests/client_suite/audio_regression.rs` (needs prepared data).
 
 **How to check a change.** If your change is visible in Classic, show what
 the original game does (its own data or a capture of it) and that the change

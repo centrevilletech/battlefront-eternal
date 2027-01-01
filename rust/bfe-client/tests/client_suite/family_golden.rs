@@ -24,8 +24,8 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 
-const RELEASED: &str = include_str!("../../bfe-family/tests/fixtures/corpus_2004_client_golden.json");
-const RELEASED_SETTINGS: &str = include_str!("../../bfe-family/tests/fixtures/player_settings_2004_golden.json");
+const RELEASED: &str = include_str!("../../../bfe-family/tests/fixtures/corpus_2004_client_golden.json");
+const RELEASED_SETTINGS: &str = include_str!("../../../bfe-family/tests/fixtures/player_settings_2004_golden.json");
 /// A join of a 2005 battle whose game data the player has not prepared: the
 /// map-free connection.
 const SITS_OUT: &str = "sits out";

@@ -5,7 +5,7 @@
 //! theater, Normal, Night).
 //!
 //! Needs prepared 2004 content:
-//! `BFE_CONTENT_DIR=... cargo test --release --locked -p bfe-client --test audio_loudness -- --ignored --nocapture`
+//! `BFE_CONTENT_DIR=... cargo test --release --locked -p bfe-client --test client_suite -- audio_loudness:: --ignored --nocapture`
 //!
 //! Optional environment variables:
 //! - `BFE_LOUDNESS_MAPS`: comma-separated `map:side` list (default `nab2:rep,geo1:rep,hot1:all`)

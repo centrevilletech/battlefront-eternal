@@ -3,7 +3,7 @@
 //! BFE_USER_DATA_DIR to the user directory whose mods/ contains enabled, prepared mods,
 //! BFE_MODS_IDS to the comma-separated mod IDs required in this battle, and BFE_MODS_ENTRY
 //! to one rotation entry, e.g. swbf1/nab2:rep:conquest or swbf2/tat2:gcw:con.
-//! Run `cargo test -p bfe-client --test mods_singleplayer -- --ignored --nocapture`.
+//! Run `cargo test -p bfe-client --test client_suite -- mods_singleplayer:: --ignored --nocapture`.
 use bfe_client::{
     generated_input::{ClientCommand, ClientFlightCommand, ClientHeld, ClientLook},
     local::{launch::Prepared, options::Options, runtime::Runtime},

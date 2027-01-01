@@ -573,13 +573,13 @@ at −1 dBTP, then the master volume.
 
 The targets are ASWG-R001's (-24 +/-2 LKFS for the home, -18 for portable
 devices; true peak at most -1 dBTP). Measurements come from the reproducible
-60 s active-player loudness harness (`rust/bfe-client/tests/audio_loudness.rs`:
+60 s active-player loudness harness (`rust/bfe-client/tests/client_suite/audio_loudness.rs`:
 walking, turning, and firing periodic bursts among the AI; integrated loudness
 gated per BS.1770-4, loudness range per EBU Tech 3342):
 
 ```sh
 BFE_CONTENT_DIR=/path/to/content \
-  cargo test --release --locked -p bfe-client --test audio_loudness -- --ignored --nocapture
+  cargo test --release --locked -p bfe-client --test client_suite -- audio_loudness:: --ignored --nocapture
 ```
 
 Add `BFE_LOUDNESS_UPSCALED=1` to also measure Enhanced with upscaled FLAC and

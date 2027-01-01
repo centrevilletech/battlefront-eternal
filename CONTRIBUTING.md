@@ -291,7 +291,7 @@ Every one of these is enforced by CI or review (see [docs/invariants.md](docs/in
 We verify fidelity against the player's own running copies of Battlefront (2004) and Battlefront II (2005), using repeatable measurements that anyone with their own copy can reproduce:
 
 - **Captures and timing against the original game.** For visuals, HUD layout, movement feel, animations, weapon spread or sound, record screenshots or 60 fps clips in both the original game and Battlefront Eternal under the same map, class and camera, then compare positions, frame counts (for example roll duration, jump airtime, reload timing, grenade throw delay) or pixel alignment.
-- **The parity harness and [docs/parity.md](docs/parity.md).** `rust/bfe-parity` loads battles headless from prepared data and compares every live simulation parameter (weapons, rounds, blasts, melee, movement, vehicles, turrets, command posts, mode rules) against the values in the player's game data, alongside scripted soldier behaviour tests (`rust/bfe-client/tests/swbf2_parity_behaviour.rs`). See [docs/parity-harness.md](docs/parity-harness.md) for the verdict rules and `Source:` comment conventions.
+- **The parity harness and [docs/parity.md](docs/parity.md).** `rust/bfe-parity` loads battles headless from prepared data and compares every live simulation parameter (weapons, rounds, blasts, melee, movement, vehicles, turrets, command posts, mode rules) against the values in the player's game data, alongside scripted soldier behaviour tests (`rust/bfe-client/tests/client_suite/swbf2_parity_behaviour.rs`). See [docs/parity-harness.md](docs/parity-harness.md) for the verdict rules and `Source:` comment conventions.
   - Regenerate `docs/parity.md` with your own prepared copies:
     ```bash
     BFE_CONTENT_DIR=/path/to/prepared \
@@ -316,11 +316,11 @@ We verify fidelity against the player's own running copies of Battlefront (2004)
     ```bash
     BFE_CONTENT_DIR=/path/to/prepared bash build/ci/released-battles.sh origin/main
     ```
-  - **2005 headless mission runner (`rust/bfe-client/tests/swbf2_missions.rs`):** runs any prepared 2005 mission through the Instant Action pipeline and reports admission, ticks, spawns, kills, deaths, posts, tickets, vehicles, flags and stuck bots:
+  - **2005 headless mission runner (`rust/bfe-client/tests/client_suite/swbf2_missions.rs`):** runs any prepared 2005 mission through the Instant Action pipeline and reports admission, ticks, spawns, kills, deaths, posts, tickets, vehicles, flags and stuck bots:
     ```bash
     BFE_SWBF2_PREPARED=/path/to/prepared/swbf2/.content \
     BFE_MISSION=tat2:gcw:eli \
-      cargo test --manifest-path rust/Cargo.toml --release --locked -p bfe-client --test swbf2_missions -- --ignored --nocapture
+      cargo test --manifest-path rust/Cargo.toml --release --locked -p bfe-client --test client_suite -- swbf2_missions:: --ignored --nocapture
     ```
     Optional environment variables: `BFE_MISSION_SEED`, `BFE_MISSION_TICKS` (default 3600), `BFE_MISSION_BOTS`, `BFE_MISSION_HEROES=1`, `BFE_MISSION_HERO_SECONDS`, `BFE_AI_TRACE=1`, `BFE_BOT_STATES=1`.
 

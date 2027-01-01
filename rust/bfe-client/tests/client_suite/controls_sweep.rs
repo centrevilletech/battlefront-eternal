@@ -86,5 +86,5 @@ fn released_physical_codes_survive_a_mid_hold_seat_change() {
         }
     }
     assert_eq!(tick, 1664);
-    assert_eq!(format!("{:x}", digest.finalize()), include_str!("fixtures/controls/physical-sweep.sha256").trim());
+    assert_eq!(format!("{:x}", digest.finalize()), include_str!("../fixtures/controls/physical-sweep.sha256").trim());
 }

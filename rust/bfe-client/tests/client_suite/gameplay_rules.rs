@@ -2,7 +2,7 @@
 //! `config.json` through a real server to every player's join: the host, a player who joins him
 //! and one who joins late read the same rules, the next battle has its own, and a server without
 //! the rules gives none.
-#[path = "../../bfe-server/tests/common/mod.rs"]
+#[path = "../../../bfe-server/tests/common/mod.rs"]
 mod common;
 
 use bfe_client::{app::shell::host_options_from_shell, online::info};

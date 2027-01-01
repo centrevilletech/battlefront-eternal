@@ -2,7 +2,7 @@
 //! Drives real 60 Hz battles through `sound_data::Prepared`, `audio_control::Runtime`,
 //! deterministic synchronous stream loading, and `audio::output::Output` at 48 kHz stereo.
 //! Needs prepared game files:
-//! `BFE_CONTENT_DIR=... cargo test --release -p bfe-client --test audio_regression -- --ignored --nocapture`
+//! `BFE_CONTENT_DIR=... cargo test --release -p bfe-client --test client_suite -- audio_regression:: --ignored --nocapture`
 use bfe_wide::Wide;
 use audio::{output::Output, voices::Sample, FRAMES};
 use audio_control::{layout::*, Collision as SoundCollision, Hit, Point};
