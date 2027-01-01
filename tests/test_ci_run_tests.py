@@ -172,6 +172,8 @@ class RunnerTests(unittest.TestCase):
             (folder / "b").chmod(0o644)
         (folder / "test-times.json").write_text(json.dumps(times or {}), encoding="utf-8")
         environment = dict(os.environ, PATH=str(folder) + os.pathsep + os.environ["PATH"], **(env or {}))
+        if "RUST_TEST_THREADS" not in (env or {}):
+            environment.pop("RUST_TEST_THREADS", None)  # A builder's own setting would win.
         result = subprocess.run(
             [sys.executable, str(RUNNER), "--jobs", "2", "--times", str(folder / "test-times.json"),
              "--write-list", str(folder / "list"), *extra, "--", "--locked", *(["--", *harness] if harness else [])],
