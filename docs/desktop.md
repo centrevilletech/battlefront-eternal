@@ -752,8 +752,13 @@ Content** if it is offered. The check compares the names and sizes of the
 damaged without changing size. If it finds nothing and the battle still
 fails, prepare that game again from your original copy. If that does not help,
 include the latest entry from `battle-errors.log` in your report. It names
-the map, era and mode for Instant Action and gives the loader's reason. The
-in-game bug report includes the newest entries automatically.
+the map, era and mode for Instant Action, the round in a multi-battle
+playlist and the loader's reason. The in-game bug report includes the newest
+entries automatically.
+
+If a Battlefront II mission file is missing from an Instant Action playlist,
+the game skips that entry for this run and logs the reason. The saved list
+stays as it was. If no other entry remains, the game shows the error.
 
 Opening **YOUR GAME CONTENT** inspects both prepared families on a background
 thread (`rust/bfe-desktop/src/reprepare.rs`):
