@@ -550,67 +550,74 @@ fn next_runs_after_vote(player: &mut Player, service: &Service, from: Instant) -
     next_runs(&mut [player], service, from)
 }
 
-#[test]
-fn a_voted_battle_that_is_gone_or_refused_gives_way_and_the_rotation_goes_on() {
+fn check_voted_battle_gives_way(refused: bool) {
     // The schedule's next battle has its own rule, which it must be started with as the replacement.
     let rotation = [YARD, "swbf2/yard:cw:con", FIRST, "swbf2/field:cw:duel"];
     let config = ServerConfig::from_json_value(&json!({"rotation": rotation, "mapVote": "both",
         "rotationScenarios": {"swbf2/yard:cw:con": [{"id": 7, "label": "Patrol", "heroes": false}]}})).unwrap();
-    for refused in [false, true] {
-        let dir = std::env::temp_dir().join(format!("bfe-next-battle-voted-{refused}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let root = common::minimal_content_dir(&dir);
-        let later = bfe_family::GameFamily::Swbf2.content_dir(&root);
-        // A map which is all there as the preparation wrote it. Only the loading world finds its class unreadable.
-        common::invented_battle_rolling(&later, 25, false);
-        std::fs::rename(later.join("maps/yard"), later.join("maps/field")).unwrap();
-        std::fs::rename(later.join("sides/rep"), later.join("sides/odd")).unwrap();
-        let field = later.join("maps/field/map.json");
-        let mut broken: Value = serde_json::from_slice(&std::fs::read(&field).unwrap()).unwrap();
-        broken["name"] = json!("field");
-        broken["missions"] = json!({"field_duel": {"legacyFixture": true, "mode": "duel", "era": "cw", "layers": [], "sides": {"odd": []}}});
-        std::fs::write(field, broken.to_string()).unwrap();
-        common::invented_mission(&later, &["cw", "gcw"]);
-        let (map, scripts) = (later.join("maps/yard/map.json"), later.join("maps/yard/scripts"));
-        let mut yard: Value = serde_json::from_slice(&std::fs::read(&map).unwrap()).unwrap();
-        // The same script once more, as a Conquest mission.
-        let conquest = |text: String| serde_json::from_str::<Value>(&text.replace("belfry_cw", "belfry_con").replace("cw-eli", "cw-con")).unwrap();
-        let mut script = conquest(std::fs::read_to_string(scripts.join("cw-eli.json")).unwrap());
-        script["mode"] = json!("con");
-        std::fs::write(scripts.join("cw-con.json"), script.to_string()).unwrap();
-        let mut mission = conquest(yard["missions"]["belfry_cw"].to_string());
-        mission["mode"] = json!("con");
-        yard["missions"]["belfry_con"] = mission;
-        std::fs::write(&map, yard.to_string()).unwrap();
-        let service = Service::run(dir, &root, &rotation, ServerConfig {
-            ai: "off".into(),
-            mode_rules: short_battle(),
-            map_vote: config.map_vote, scenarios: config.scenarios.clone(), ..Default::default()
-        }, env!("CARGO_BIN_EXE_bfeserver").as_ref());
-        let saved = std::fs::read(bfe_server::config::config_path_in(&service.dir)).unwrap();
-        let mut one = service.join(&mut []);
-        let opened = ballot(&mut [&mut one], &service, 1);
-        let choice = json!({"entry": one.card(if refused { "map=swbf2/field" } else { "map=nab2" })});
-        one.vote(1, 1, choice);
-        until(5, &mut [&mut one], &service, "the vote", |p| (p[0].last("map-ballot")?["vote"]["left"].as_f64()? <= 2_000.).then_some(()));
-        if !refused { std::fs::remove_file(service.dir.join("content/maps/nab2/map.json")).unwrap(); }
-        until(12, &mut [&mut one], &service, "the scheduled battle in its place", |p| p[0].announced("mode=con").then_some(()));
-        assert_eq!(service.log().contains("did not load during the results"), refused, "{}", service.log());
-        let replaced = one.last("match").unwrap();
-        assert!(replaced["query"].as_str().unwrap().contains("heroes=0"), "{replaced}");
-        assert_eq!(replaced["scenario"]["label"], "Patrol");
-        let took = next_runs(&mut [&mut one], &service, opened);
-        println!("voted battle {}: the scheduled one runs {took:.1} s after the ballot opened", if refused { "refused" } else { "gone" });
-        assert!(took < 14., "{took}");
-        // Players get in, and the rotation stands on that battle's slot.
-        let mut again = service.join(&mut []);
-        until(10, &mut [&mut again], &service, "the welcome", |p| p[0].last("welcome").map(|_| ()));
-        let status = operator_request(&service.dir, &json!({"action": "status"}), service.admin).unwrap();
-        assert_eq!(status["battle"]["entry"], "swbf2/yard:cw:con", "{status}");
-        assert_eq!(status["battle"]["next"], FIRST, "{status}");
-        assert_eq!(std::fs::read(bfe_server::config::config_path_in(&service.dir)).unwrap(), saved, "the saved playlist is untouched");
-    }
+    let dir = std::env::temp_dir().join(format!("bfe-next-battle-voted-{refused}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = common::minimal_content_dir(&dir);
+    let later = bfe_family::GameFamily::Swbf2.content_dir(&root);
+    // A map which is all there as the preparation wrote it. Only the loading world finds its class unreadable.
+    common::invented_battle_rolling(&later, 25, false);
+    std::fs::rename(later.join("maps/yard"), later.join("maps/field")).unwrap();
+    std::fs::rename(later.join("sides/rep"), later.join("sides/odd")).unwrap();
+    let field = later.join("maps/field/map.json");
+    let mut broken: Value = serde_json::from_slice(&std::fs::read(&field).unwrap()).unwrap();
+    broken["name"] = json!("field");
+    broken["missions"] = json!({"field_duel": {"legacyFixture": true, "mode": "duel", "era": "cw", "layers": [], "sides": {"odd": []}}});
+    std::fs::write(field, broken.to_string()).unwrap();
+    common::invented_mission(&later, &["cw", "gcw"]);
+    let (map, scripts) = (later.join("maps/yard/map.json"), later.join("maps/yard/scripts"));
+    let mut yard: Value = serde_json::from_slice(&std::fs::read(&map).unwrap()).unwrap();
+    // The same script once more, as a Conquest mission.
+    let conquest = |text: String| serde_json::from_str::<Value>(&text.replace("belfry_cw", "belfry_con").replace("cw-eli", "cw-con")).unwrap();
+    let mut script = conquest(std::fs::read_to_string(scripts.join("cw-eli.json")).unwrap());
+    script["mode"] = json!("con");
+    std::fs::write(scripts.join("cw-con.json"), script.to_string()).unwrap();
+    let mut mission = conquest(yard["missions"]["belfry_cw"].to_string());
+    mission["mode"] = json!("con");
+    yard["missions"]["belfry_con"] = mission;
+    std::fs::write(&map, yard.to_string()).unwrap();
+    let service = Service::run(dir, &root, &rotation, ServerConfig {
+        ai: "off".into(),
+        mode_rules: short_battle(),
+        map_vote: config.map_vote, scenarios: config.scenarios.clone(), ..Default::default()
+    }, env!("CARGO_BIN_EXE_bfeserver").as_ref());
+    let saved = std::fs::read(bfe_server::config::config_path_in(&service.dir)).unwrap();
+    let mut one = service.join(&mut []);
+    let opened = ballot(&mut [&mut one], &service, 1);
+    let choice = json!({"entry": one.card(if refused { "map=swbf2/field" } else { "map=nab2" })});
+    one.vote(1, 1, choice);
+    until(5, &mut [&mut one], &service, "the vote", |p| (p[0].last("map-ballot")?["vote"]["left"].as_f64()? <= 2_000.).then_some(()));
+    if !refused { std::fs::remove_file(service.dir.join("content/maps/nab2/map.json")).unwrap(); }
+    until(12, &mut [&mut one], &service, "the scheduled battle in its place", |p| p[0].announced("mode=con").then_some(()));
+    assert_eq!(service.log().contains("did not load during the results"), refused, "{}", service.log());
+    let replaced = one.last("match").unwrap();
+    assert!(replaced["query"].as_str().unwrap().contains("heroes=0"), "{replaced}");
+    assert_eq!(replaced["scenario"]["label"], "Patrol");
+    let took = next_runs(&mut [&mut one], &service, opened);
+    println!("voted battle {}: the scheduled one runs {took:.1} s after the ballot opened", if refused { "refused" } else { "gone" });
+    assert!(took < 14., "{took}");
+    // Players get in, and the rotation stands on that battle's slot.
+    let mut again = service.join(&mut []);
+    until(10, &mut [&mut again], &service, "the welcome", |p| p[0].last("welcome").map(|_| ()));
+    let status = operator_request(&service.dir, &json!({"action": "status"}), service.admin).unwrap();
+    assert_eq!(status["battle"]["entry"], "swbf2/yard:cw:con", "{status}");
+    assert_eq!(status["battle"]["next"], FIRST, "{status}");
+    assert_eq!(std::fs::read(bfe_server::config::config_path_in(&service.dir)).unwrap(), saved, "the saved playlist is untouched");
+}
+
+#[test]
+fn a_voted_battle_that_is_gone_gives_way_and_the_rotation_goes_on() {
+    check_voted_battle_gives_way(false);
+}
+
+#[test]
+fn a_voted_battle_that_is_refused_gives_way_and_the_rotation_goes_on() {
+    check_voted_battle_gives_way(true);
 }
 
 #[test]
