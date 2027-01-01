@@ -51,6 +51,11 @@ impl GroundDoors {
         true
     }
 
+    /// Would a soldier at this step open the shutter on this collision body?
+    pub(crate) fn opens_at(&self, body: u32, feet: [f64; 3]) -> bool {
+        self.doors.iter().any(|door| door.body == Some(body) && door.wants_open(&[feet]))
+    }
+
     /// Each door's state this tick, as the space doors publish theirs.
     pub(crate) fn snapshots(&self) -> impl Iterator<Item = crate::space::SpaceDoorSnapshot> + '_ {
         self.doors.iter().map(SpaceDoor::snapshot)
@@ -143,6 +148,14 @@ pub(crate) mod tests {
             collidable: true,
             visible: true,
         }
+    }
+
+    pub(crate) fn shutter(body: u32, at: [f64; 3], locked: bool) -> Box<GroundDoors> {
+        let mut doors = panels(1);
+        doors.doors[0].body = Some(body);
+        doors.doors[0].trigger_position = at;
+        doors.doors[0].locked = locked;
+        doors
     }
 
     #[test]

@@ -58,6 +58,8 @@ pub(crate) struct WalkLeg {
     pub check_body: bool,
     pub local: bool,
     pub final_leg: bool,
+    /// A checked walk on the authored arc itself, across a planning barrier.
+    pub checked_crossing: bool,
     pub barrier_blocked: bool,
 }
 

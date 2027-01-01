@@ -607,7 +607,13 @@ in line.
 Cancelling a walk frees its place and its search. A retry starting inside
 the hub keeps these checks when its first arc needs extra work.
 
-Before taking this detour, the soldier checks the path after rounding,
+After Preview 508, if the extended search for a way around a barrier
+finishes without a path, the soldier can try the map's walking arc
+between the two hubs. The same floor and wall checks apply to that arc
+as to a detour. This covers corridors where the planning barriers span
+an open passage. It excludes jumps and the final approach to the post.
+
+Before taking either route, the soldier checks the path after rounding,
 including the join with the first leg. Floor samples at most 0.8 m apart
 include the ends of turns. A climb higher than a 0.45 m step is sampled
 every 0.2 m or closer to distinguish a slope from a ledge.
@@ -616,6 +622,9 @@ down the centre and 0.4 m to either side. Jump arcs keep their own rules
 up to the landing, where the checks start on the actual floor. The
 planner leaves 48 rays for movement and other queries. When it runs out
 of rays, the soldier waits and resumes at the next unchecked sample.
+When checking ahead, the soldier allows for a proximity door to open
+only where the planned foot position would trigger it. A locked door
+still blocks the path. The check leaves the door and its collision alone.
 While walking, the soldier checks the next step of actual steering again.
 A missing floor or a wall across the step stops the walk, including when
 a platform has moved away. A renewed post order still requires these
