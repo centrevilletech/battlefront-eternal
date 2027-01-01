@@ -98,7 +98,7 @@ jobs:
     name: Build & Package (Linux x86_64)
     needs: tested
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
@@ -279,7 +279,7 @@ jobs:
     name: Build & Package (Linux ARM64)
     needs: tested
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
         with:
@@ -434,7 +434,7 @@ jobs:
     name: Build & Package (Windows x64 MSVC)
     needs: tested
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v7
         with:
