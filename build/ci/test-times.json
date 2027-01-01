@@ -1,10 +1,20 @@
 {
- "about": "Seconds each test program took on 4 cores beside the others (build/ci/run-tests.py --write-times), for the order they start in and which count as long, and their peak memory in MB where measured; refresh now and then. Timed programs measure real time: they run one at a time, never beside the doc tests.",
+ "about": "Seconds each test program took on 4 cores beside the others (build/ci/run-tests.py --write-times), for the order they start in and which count as long, and their peak memory in MB where measured; refresh now and then. Timed programs measure real time: they run one at a time, never beside the doc tests. Parts split a program by test name (filters, in order, each part without the earlier parts' tests, then the rest); a part's name is the program's with [part], and it can be timed on its own.",
  "timed": {
   "bfe-server test next_battle": "asserts real waits of the server program (results, votes); 2 of 12 failed under heavy load",
   "bfe-server test server_tests": "asserts real deadlines and intervals of the server program",
   "bfe-client lib bfe_client": "its played online tests run a server and clients on real clocks",
-  "bfe-client-core lib bfe_client_core": "holds the client's played online tests (a server and clients on real clocks) since the client split"
+  "bfe-client-core lib bfe_client_core [played]": "the client's played online tests (a server and clients on real clocks) since the client split; its stepped poor link tests run apart"
+ },
+ "parts": {
+  "bfe-client-core lib bfe_client_core": {
+   "poor_link": [
+    "online::mission::tests::played::poor_link::"
+   ],
+   "played": [
+    "online::mission::tests::played::"
+   ]
+  }
  },
  "seconds": {
   "audio lib audio": 8.6,
@@ -44,6 +54,9 @@
   "bfe-client test ui_zero_alloc": 14.2,
   "bfe-client test world_digest": 0.0,
   "bfe-client test x11_pointer": 1.2,
+  "bfe-client-core lib bfe_client_core [played]": 20.0,
+  "bfe-client-core lib bfe_client_core [poor_link]": 80.0,
+  "bfe-client-core lib bfe_client_core [rest]": 25.0,
   "bfe-content-native lib bfe_content_native": 1.1,
   "bfe-content-native test character_movement": 0.2,
   "bfe-content-native test character_rigs": 2.5,
