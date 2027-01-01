@@ -71,9 +71,15 @@ impl BoardArt {
         };
         let icons = ["points", "stats_kills", "stats_deaths", "stats_flags"]
             .map(|name| image(name).unwrap_or_default());
-        let words = WORDS
+        let mut board = Self { icons, ..Default::default() };
+        board.refresh_words(catalog);
+        board
+    }
+
+    pub(in crate::app) fn refresh_words(&mut self, catalog: &bfe_render::hud_model2::catalog::Catalog) {
+        self.words = WORDS
             .iter()
-            .map(|&(key, english)| (key, catalog.localized(key).unwrap_or(english).to_owned()))
+            .map(|&(key, english)| (key, catalog.localized(key).unwrap_or_else(|| super::text_language::caption(english)).to_owned()))
             .chain(
                 bfe_battle_ui::scoreboard::PERSONAL
                     .iter()
@@ -81,15 +87,10 @@ impl BoardArt {
                     .chain(MEDAL_WORDS.iter())
                     .chain(bfe_battle_ui::scoreboard::AWARDS.iter())
                     .map(|&(key, english)| {
-                        (key, catalog.localized(key).unwrap_or(english).to_owned())
+                        (key, catalog.localized(key).unwrap_or_else(|| super::text_language::caption(english)).to_owned())
                     }),
             )
             .collect();
-        Self {
-            icons,
-            emblems: Default::default(),
-            words,
-        }
     }
 
     /// Read the emblem the mission names for a team, once.
@@ -120,7 +121,7 @@ impl BoardArt {
     fn word(&self, key: &str, english: &str) -> SharedString {
         self.words
             .get(key)
-            .map_or(english, String::as_str)
+            .map_or_else(|| super::text_language::caption(english), String::as_str)
             .to_uppercase()
             .into()
     }

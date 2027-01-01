@@ -113,6 +113,10 @@ pub struct Catalog {
     /// The language whose texts come first (a localized picture is named after it).
     pub language: String,
     languages: Vec<HashMap<u32, String>>,
+    // Keep the prepared table names so a change during play only reorders tables.
+    table_names: Vec<String>,
+    selected: String,
+    preferred: usize,
 }
 
 impl Catalog {
@@ -208,28 +212,11 @@ impl Catalog {
         if !(1..=32).contains(&paths.len()) {
             return Err("oversized or empty battle languages".into());
         }
-        let mut locales: Vec<_> = paths.into_iter().collect();
+        let locales: Vec<_> = paths.into_iter().collect();
         let exact = language.to_ascii_lowercase().replace('_', "-");
-        let requested = locale(language);
-        let base = requested.split('-').next().unwrap_or(&requested);
-        locales.sort_by_key(|(name, _)| {
-            let tag = locale(name);
-            let rank = if name.to_ascii_lowercase().replace('_', "-") == exact {
-                0
-            } else if tag == requested {
-                1
-            } else if tag == base {
-                2
-            } else if tag == "english" {
-                3
-            } else {
-                4
-            };
-            (rank, name.clone())
-        });
-        let language = locales.first().map(|(name, _)| name.to_ascii_lowercase()).unwrap_or_default();
         let mut languages = Vec::with_capacity(locales.len());
         let mut budget: usize = 32 << 20;
+        let table_names = locales.iter().map(|(name, _)| name.clone()).collect();
         for (_, rel) in locales {
             let path = child(folder, &rel)?;
             let bytes = path.metadata().map_err(|e| e.to_string())?.len();
@@ -253,7 +240,9 @@ impl Catalog {
             }
             languages.push(table);
         }
-        Ok(Self { language, languages, ..Default::default() })
+        let mut catalog = Self { languages, table_names, ..Default::default() };
+        catalog.select_language(&exact);
+        Ok(catalog)
     }
 
     /// Pair untranslated menu captions with the selected languages by prepared ID.
@@ -295,11 +284,48 @@ impl Catalog {
         );
     }
 
+    /// Switch prepared labels without reloading artwork or touching game state.
+    pub fn select_language(&mut self, code: &str) {
+        self.selected = code.to_owned();
+        let wanted = locale(code);
+        let base = wanted.split('-').next().unwrap_or(&wanted);
+        let rank = |name: &str| {
+            let tag = locale(name);
+            if name.eq_ignore_ascii_case(code) { 0 }
+            else if tag == wanted { 1 }
+            else if tag == base { 2 }
+            else if tag == "english" { 3 }
+            else { 4 }
+        };
+        self.preferred = self.table_names.iter().filter(|name| rank(name) < 3).count();
+        for i in 0..self.table_names.len() {
+            let next = (i..self.table_names.len()).min_by_key(|&j| {
+                let name = &self.table_names[j];
+                (rank(name), name)
+            }).unwrap_or(i);
+            self.table_names.swap(i, next);
+            self.languages.swap(i, next);
+        }
+        if let Some(name) = self.table_names.first() {
+            self.language = name.to_ascii_lowercase();
+        }
+    }
+
+    pub fn selected_language(&self) -> &str { &self.selected }
+
+    pub fn preferred(&self, key: &str) -> Option<&str> {
+        let id = text_id(key);
+        self.languages[..self.preferred].iter().find_map(|t| t.get(&id).map(String::as_str))
+    }
+
     pub fn localized(&self, key: &str) -> Option<&str> {
         let id = text_id(key);
-        self.languages
-            .iter()
-            .find_map(|locale| locale.get(&id).map(String::as_str))
+        let (i, label) = self.languages.iter().enumerate().find_map(|(i, table)| Some((i, table.get(&id)?.as_str())))?;
+        if i >= self.preferred && self.selected == super::language::active().code() {
+            Some(super::captions::caption(label))
+        } else {
+            Some(label)
+        }
     }
 }
 
@@ -434,6 +460,7 @@ mod tests {
                 [(text_id("loom.row"), "Trame".into())].into(),
                 [(text_id("loom.edge"), "Hem".into())].into(),
             ],
+            ..Default::default()
         };
         assert_eq!(catalog.localized("LOOM.row"), Some("Trame"));
         assert_eq!(

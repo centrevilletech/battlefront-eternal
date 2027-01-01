@@ -609,7 +609,7 @@ impl HudModel {
                 self.text(m, 0., y, id, 0, color, 1, 1., 0.);
             } else {
                 let mut text = Label::default();
-                let _ = text.write_str(fallback);
+                let _ = text.write_str(crate::hud_model2::captions::caption(fallback));
                 self.label(m, 0., y, &text, 0, color, 1, 1.);
             }
         }

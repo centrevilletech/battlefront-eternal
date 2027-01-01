@@ -45,6 +45,12 @@ pub(super) struct Names {
 }
 
 impl Names {
+    pub(super) fn relabel(&mut self, hud: &crate::online::hud::Hud, catalog: &bfe_render::hud_model2::catalog::Catalog) {
+        let bots = std::mem::take(&mut self.bots);
+        *self = Self::new(&self.profile, &hud.class_meta, &hud.building_classes, catalog);
+        self.bots = bots;
+    }
+
     pub(super) fn new(
         profile: &str,
         classes: &[crate::online::hud::HudClassMeta],
@@ -53,7 +59,7 @@ impl Names {
     ) -> Self {
         let localized = |c: &crate::online::hud::HudClassMeta| {
             let key = format!("entity.{}", c.class_name.replacen('_', ".", 1));
-            catalog.localized(&key).unwrap_or(&c.display_name).to_owned()
+            catalog.localized(&key).unwrap_or_else(|| bfe_render::hud_model2::captions::caption(&c.display_name)).to_owned()
         };
         let heroes = classes.iter().filter(|c| c.class_name.contains("_hero_")).map(localized).collect();
         let classes = classes.iter()
@@ -1064,7 +1070,7 @@ fn seat_slot<'a>(loadout: &'a Loadout, weapon: SeatWeapon, changed: u32, enhance
     };
     Slot {
         kind: if loadout.power { SlotKind::Power } else { SlotKind::Weapon },
-        name: Caption::Literal(loadout.name.as_str()),
+        name: Caption::Literal(bfe_render::hud_model2::captions::caption(&loadout.name)),
         icon: loadout.icon.as_str(),
         changed_at: Some(changed),
         rounds: count(weapon.clip),

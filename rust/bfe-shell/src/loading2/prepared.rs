@@ -351,12 +351,14 @@ impl PreparedBackdrop {
                     [script, Some(world)].into_iter().flatten()
                         .find_map(|key| locale.titles.remove(key).filter(|s| !s.trim().is_empty()))
                 })
+                .map(|name| bfe_render::hud_model2::captions::caption(&name).to_owned())
                 .or_else(|| online_title.filter(|t| !t.is_empty() && t.encode_utf16().count() <= 160).map(str::to_owned))
                 .unwrap_or_else(|| world.to_ascii_uppercase()),
             label: locales
                 .iter_mut()
                 .find_map(|(_, locale)| locale.label.take().filter(|s| !s.trim().is_empty()))
-                .unwrap_or_else(|| "LOADING".into()),
+                .map(|label| bfe_render::hud_model2::captions::caption(&label).to_owned())
+                .unwrap_or_else(|| bfe_render::hud_model2::captions::caption("LOADING").into()),
             max_lines: display.max_tip_lines,
         })
     }

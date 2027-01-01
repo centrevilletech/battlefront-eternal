@@ -701,7 +701,7 @@ impl Feed {
                                     "everyoneout" | "bailout" => 3,
                                     _ => continue,
                                 };
-                                let id = text(&mut self.texts, hud, &self.squad_lines[index]);
+                                let id = text(&mut self.texts, hud, bfe_render::hud_model2::captions::caption(&self.squad_lines[index]));
                                 self.raise(hud, "squad", C::MESSAGE, [id as f64, 1., 0., 0.]);
                             } else {
                                 self.raise(hud, "squad", C::SQUAD, [line, menu, 0., 0.]);
@@ -900,7 +900,7 @@ impl Feed {
         } else {
             ""
         };
-        text(&mut self.texts, hud, if label.is_empty() { SOLDIER } else { label })
+        text(&mut self.texts, hud, bfe_render::hud_model2::captions::caption(if label.is_empty() { SOLDIER } else { label }))
     }
 }
 

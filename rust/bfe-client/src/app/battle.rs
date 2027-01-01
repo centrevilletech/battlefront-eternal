@@ -4168,6 +4168,17 @@ impl BattleController {
             if playback.leave { return Ok(Some(BattleTransition::QuitToMainMenu)); }
             if let Some(error)=playback.error.take(){return Err(error);}
         }
+        // A text preference can change independently of the input revision.
+        if self.scene.bridge.hud_model.refresh_captions() {
+            if let Some(online) = self.scene.online.as_mut() {
+                online.hud.refresh_keys(&mut self.scene.bridge);
+                if let Some(live) = &mut self.mission_screen {
+                    live.refresh_language(&online.hud);
+                    live.apply_bindings(&settings.interface);
+                }
+            }
+            self.spawn_answer.render();
+        }
         let elapsed_dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         self.frame_seconds += elapsed_dt;
         let frame_timer=self.scene.bridge.r.core.profile.clock();

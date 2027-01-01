@@ -700,7 +700,7 @@ impl ClassicSpawnView {
         } else {
             &entry.class_name
         };
-        self.draw_title(surface, m, slot.w, slot.h, title, intro, strength, layout.fh);
+        self.draw_title(surface, m, slot.w, slot.h, bfe_render::hud_model2::captions::caption(title), intro, strength, layout.fh);
 
         let scale = layout.info_scale;
         let lh = surface.font_height(FONT_TINY) * scale;
@@ -712,7 +712,7 @@ impl ClassicSpawnView {
         };
         let color = alpha(WHITE, strength);
         for (i, weapon) in entry.weapons.iter().enumerate() {
-            encode_utf16_into(weapon, true, &mut self.scratch_utf16);
+            encode_utf16_into(bfe_render::hud_model2::captions::caption(weapon), true, &mut self.scratch_utf16);
             let y = -(count as f64 * lh) * 0.5 + (i as f64) * lh;
             let (batch, font) = surface.batch_and_font(FONT_TINY);
             font.draw(batch, m, 0.0, y, &self.scratch_utf16, color, 2, scale, 1.0, 0.0);
@@ -767,7 +767,7 @@ impl ClassicSpawnView {
         self.scratch_paragraphs.clear();
         for obj in &objectives {
             let start = self.scratch_utf16.len();
-            for u in obj.encode_utf16() {
+            for u in bfe_render::hud_model2::captions::caption(obj).encode_utf16() {
                 let c = if (b'a' as u16..=b'z' as u16).contains(&u) {
                     u - 32
                 } else {
@@ -853,15 +853,15 @@ impl ClassicSpawnView {
             .and_then(|name| posts.iter().find(|p| p.name == name));
         if let Some(p) = post {
             // The post's player name, never its system name.
-            let title = &p.display_name;
+            let title = bfe_render::hud_model2::captions::caption(&p.display_name);
             if !title.trim().is_empty() {
                 let intro = self.post_title;
                 self.draw_title(surface, m, box_l.w, box_l.h, title, &intro, 1.0, layout.fh);
             }
         }
         let vehicles_str = match post {
-            Some(p) if !p.vehicles.is_empty() => p.vehicles.join(", "),
-            _ => "NONE".to_string(),
+            Some(p) if !p.vehicles.is_empty() => p.vehicles.iter().map(|name| bfe_render::hud_model2::captions::caption(name)).collect::<Vec<_>>().join(", "),
+            _ => bfe_render::hud_model2::captions::caption("NONE").to_string(),
         };
         encode_utf16_into(&vehicles_str, true, &mut self.scratch_utf16);
         let width = box_l.w - 16.0;

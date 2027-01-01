@@ -534,7 +534,7 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
         let logo_y = (plate[1] + plate[3]) * 0.5;
         BattleTeamModel {
             id: team_id as i32,
-            name: port.teams[side].name.to_uppercase().into(),
+            name: caption(&port.teams[side].name).to_uppercase().into(),
             tickets: tickets.into(),
             fill_ratio,
             own,
@@ -615,7 +615,7 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
             let r = layout.class_rect(i, picked);
             let mut w_slots: [SharedString; 6] = Default::default();
             for (wi, w_name) in entry.weapons.iter().take(6).enumerate() {
-                w_slots[wi] = caption(&w_name.to_uppercase()).into();
+                w_slots[wi] = caption(w_name).to_uppercase().into();
             }
             let icons = battle.deployment_icons(&entry.class_name);
             let icon = |slot: usize| icons.get(slot).cloned().unwrap_or_default();
@@ -623,7 +623,7 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
                 mission_weapons: battle.authority.family() == bfe_family::GameFamily::Swbf2,
                 i0: icon(0), i1: icon(1), i2: icon(2), i3: icon(3), i4: icon(4), i5: icon(5),
                 index: i as i32,
-                name: entry.display_name.to_uppercase().into(),
+                name: caption(&entry.display_name).to_uppercase().into(),
                 picked,
                 w0: w_slots[0].clone(),
                 w1: w_slots[1].clone(),
@@ -656,7 +656,7 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
 
     let selected_title = roster
         .get(model.class_index)
-        .map(|e| e.display_name.to_uppercase())
+        .map(|e| caption(&e.display_name).to_uppercase())
         .unwrap_or_default();
     bm.set_selected_class_title(selected_title.into());
 
@@ -670,7 +670,7 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
         let vehicles = if post.vehicles.is_empty() {
             "NONE".to_string()
         } else {
-            post.vehicles.join(", ").to_uppercase()
+            post.vehicles.iter().map(|s| caption(s)).collect::<Vec<_>>().join(", ").to_uppercase()
         };
         bm.set_selected_post_name(post_label.into());
         bm.set_selected_vehicles(vehicles.into());
@@ -711,7 +711,7 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
             f.objectives
                 .iter()
                 .filter(|s| !s.is_empty())
-                .map(|s| SharedString::from(caption(&s.to_uppercase())))
+                .map(|s| SharedString::from(caption(s).to_uppercase().as_str()))
                 .collect()
         })
         .unwrap_or_default();
@@ -869,7 +869,7 @@ fn sync_scoreboard_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut
 
     let t1 = model.titles[0].as_ref();
     let t2 = model.titles[1].as_ref();
-    bm.set_score_team1_name(t1.map_or("REPUBLIC", |t| t.name.as_str()).to_uppercase().into());
+    bm.set_score_team1_name(caption(t1.map_or("REPUBLIC", |t| t.name.as_str())).to_uppercase().into());
     bm.set_score_team1_tickets(t1.map_or(0, |t| t.reinforcements.max(0)).to_string().into());
     bm.set_score_team1_tone(tone_for(1));
     sync_rows(&lists.team1_rows, &build_team_rows(1));
@@ -877,7 +877,7 @@ fn sync_scoreboard_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut
     bm.set_score_team1_total(model.length() as i32);
     bm.set_score_team1_visible(shown as i32);
 
-    bm.set_score_team2_name(t2.map_or("CIS", |t| t.name.as_str()).to_uppercase().into());
+    bm.set_score_team2_name(caption(t2.map_or("CIS", |t| t.name.as_str())).to_uppercase().into());
     bm.set_score_team2_tickets(t2.map_or(0, |t| t.reinforcements.max(0)).to_string().into());
     bm.set_score_team2_tone(tone_for(2));
     sync_rows(&lists.team2_rows, &build_team_rows(2));
@@ -893,7 +893,7 @@ fn sync_scoreboard_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut
                 .find(|r| r.slot == subject.slot);
             let team_name = model.titles[side_idx]
                 .as_ref()
-                .map_or("", |t| t.name.as_str())
+                .map_or("", |t| caption(t.name.as_str()))
                 .to_uppercase();
             bm.set_score_subject_name(subject.name.to_uppercase().into());
             bm.set_score_subject_team(team_name.into());
@@ -909,7 +909,7 @@ fn sync_scoreboard_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut
                     let trimmed = entry.value.trim();
                     let empty = trimmed.is_empty();
                     BattleStatLineModel {
-                        label: entry.label.to_uppercase().into(),
+                        label: caption(&entry.label).to_uppercase().into(),
                         value: if empty {
                             "-".into()
                         } else {
@@ -934,14 +934,14 @@ fn sync_scoreboard_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut
                     Some(t) if !empty => {
                         let name = model.titles[usize::from(t == 2)]
                             .as_ref()
-                            .map_or("", |th| th.name.as_str())
+                            .map_or("", |th| caption(th.name.as_str()))
                             .to_uppercase();
                         (SharedString::from(name), tone_for(t))
                     }
                     _ => (SharedString::default(), 0),
                 };
                 BattleStatLineModel {
-                    label: award.label.to_uppercase().into(),
+                    label: caption(&award.label).to_uppercase().into(),
                     value: if empty {
                         "-".into()
                     } else {
@@ -1013,7 +1013,7 @@ fn sync_pause_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut Batt
         .enumerate()
         .map(|(i, (id, label))| BattlePauseActionModel {
             id: format!("{id:?}").into(),
-            label: label.to_uppercase().into(),
+            label: caption(label).to_uppercase().into(),
             enabled: true,
             highlighted: !asking && i == battle.pause_menu.focused_row && !battle.pause_menu.back_focused,
         })
@@ -1827,7 +1827,7 @@ pub(super) fn sync_pause_hotspots(battle: &mut BattleController) {
 /// The picked post's caption: its display name (post_names), never its
 /// system name; a post without one shows none.
 fn post_caption(post: &bfe_battle_ui::spawn::SpawnPostEntry) -> String {
-    post.display_name.trim().to_uppercase()
+    caption(post.display_name.trim()).to_uppercase()
 }
 
 #[cfg(test)]
