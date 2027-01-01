@@ -7,6 +7,9 @@
   "bfe-client-core lib bfe_client_core": "a harness filter keeps this program whole, including any played tests",
   "bfe-client-core lib bfe_client_core [played]": "the client's played online tests (a server and clients on real clocks) since the client split; its stepped poor link tests run apart"
  },
+ "threads_per_core": {
+  "bfe-server test next_battle": 3
+ },
  "parts": {
   "bfe-client-core lib bfe_client_core": {
    "poor_link": [
@@ -118,7 +121,7 @@
   "bfe-server lib bfe_server": 7.3,
   "bfe-server test inbound_limit": 4.5,
   "bfe-server test local_moderation": 0.6,
-  "bfe-server test next_battle": 55.5,
+  "bfe-server test next_battle": 26.4,
   "bfe-server test pilot_alloc": 0.0,
   "bfe-server test placed_plants": 1.9,
   "bfe-server test player_reports": 0.2,
