@@ -178,8 +178,9 @@ fn shared_definition_tables_retain_the_earlier_owners_exact_objects() {
 /// committing authored data. The reference's player facts come from its
 /// welcome; the registry and complete packet bytes must be rebuilt natively.
 #[test]
+#[ignore = "requires a packet reference in BFE_SESSION_REFERENCE and prepared 2004 content in BFE_CONTENT_DIR"]
 fn registry_and_welcome_match_external_packet_reference() {
-    let Ok(reference) = std::env::var("BFE_SESSION_REFERENCE") else { return };
+    let reference = std::env::var("BFE_SESSION_REFERENCE").expect("set BFE_SESSION_REFERENCE to run this test");
     let root = std::env::var("BFE_CONTENT_DIR").expect("packet reference needs content");
     let files = bfe_content::files::DirFiles::new(root, bfe_family::GameFamily::Swbf1); let loader = bfe_content::battle::Loader::new(&files);
     let reference = std::fs::read_to_string(reference).unwrap(); let mut count = 0;
@@ -226,13 +227,14 @@ fn session_entry_uses_the_shared_context_and_keeps_holders_after_refusal() {
 macro_rules! session_host_oracle {
     () => {
         #[test]
+        #[ignore = "requires recorded host calls in BFE_SESSION_HOST_REFERENCE and prepared 2004 content in BFE_CONTENT_DIR"]
         fn host_rows_and_handles_match_recorded_calls() {
             use bfe_content::{battle::{Battle, Loader}, content::Content, defs::Defs,
                 files::DirFiles, value::{Object, Value as CV}};
             use crate::{gen::*, world::{owner::World, admit::{rows::{Calls, Cx}, session::*}}};
             use serde_json::Value;
             use std::rc::Rc;
-            let Ok(path) = std::env::var("BFE_SESSION_HOST_REFERENCE") else { return };
+            let path = std::env::var("BFE_SESSION_HOST_REFERENCE").expect("set BFE_SESSION_HOST_REFERENCE to run this test");
             let files = DirFiles::new(std::env::var("BFE_CONTENT_DIR").expect("host reference needs content"), bfe_family::GameFamily::Swbf1);
             let loader = Loader::new(&files);
             let data = std::fs::read_to_string(path).unwrap(); let mut battles = 0; let mut count = 0;

@@ -11,10 +11,9 @@ use bfe_content::files::DirFiles;
 use std::cell::Cell;
 
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn released_mount_observation_after_real_bot_exit() {
-    let Some(content) = std::env::var_os("BFE_CONTENT_DIR") else {
-        return;
-    };
+    let content = std::env::var_os("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     // Keep cold admission on a thread with an explicit stack budget so this
     // regression does not depend on platform test-thread defaults.
     std::thread::Builder::new()

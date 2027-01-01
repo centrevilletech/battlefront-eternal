@@ -315,11 +315,10 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a game install in BFE_GAME_DIR"]
     fn real_movies_decode_when_the_game_is_there() {
         // Local check: BFE_GAME_DIR names a game install; every movie of its archives decodes.
-        let Some(game) = std::env::var_os("BFE_GAME_DIR") else {
-            return;
-        };
+        let game = std::env::var_os("BFE_GAME_DIR").expect("set BFE_GAME_DIR to run this test");
         let family = std::env::var("BFE_FAMILY")
             .ok()
             .and_then(|s| bfe_family::GameFamily::parse(&s))

@@ -89,8 +89,9 @@ fn a_crowded_battle_fits_the_retained_ceiling_up_to_its_field_limit() {
 // of seven whole numbers (hulls, crewed hulls, soldiers, seated soldiers,
 // items, remotes, world fields). Without it there is nothing to check.
 #[test]
+#[ignore = "requires a census file in BFE_CENSUS"]
 fn a_private_census_fits_the_retained_ceiling() {
-    let Ok(path) = std::env::var("BFE_CENSUS") else { return };
+    let path = std::env::var("BFE_CENSUS").expect("set BFE_CENSUS to run this test");
     let text = std::fs::read_to_string(path).unwrap();
     let n: Vec<u32> = text.split_whitespace().map(|word| word.parse().unwrap()).collect();
     let [hulls, crewed, soldiers, seated, items, remotes, fields] = n[..] else { panic!("seven numbers") };

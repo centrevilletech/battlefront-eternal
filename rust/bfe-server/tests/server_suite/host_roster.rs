@@ -32,10 +32,9 @@ fn counts(host: &NativeWorldHost) -> F4RosterResult {
     )
 }
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn hosted_humans_replace_bots_without_changing_the_team_population() {
-    let Some(root) = std::env::var_os("BFE_CONTENT_DIR") else {
-        return;
-    };
+    let root = std::env::var_os("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let mut host = NativeWorldHost::load_from_content(
         std::path::Path::new(&root),
         "?map=nab2&side=rep&ai=classic&seed=1",
@@ -72,10 +71,9 @@ fn hosted_humans_replace_bots_without_changing_the_team_population() {
 // answer, so a refused bind does not refuse the player (a 2005 join does, and
 // gives back what it took).
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn a_2004_join_ignores_the_publication_binds_answer_as_released() {
-    let Some(root) = std::env::var_os("BFE_CONTENT_DIR") else {
-        return;
-    };
+    let root = std::env::var_os("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let mut host = NativeWorldHost::load_from_content(
         std::path::Path::new(&root),
         "?map=nab2&side=rep&ai=classic&seed=1",

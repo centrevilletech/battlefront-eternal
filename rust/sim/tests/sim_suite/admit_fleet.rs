@@ -202,8 +202,9 @@ fn collider_bounds_round_authored_corners_before_cache_sizing() {
 }
 
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn extracted_corpus_fleet_content_has_complete_packs_and_collider_shapes() {
-    let Ok(root) = std::env::var("BFE_CONTENT_DIR") else { return; };
+    let root = std::env::var("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let files = bfe_content::files::DirFiles::new(root, bfe_family::GameFamily::Swbf1);
     let loader = Loader::new(&files);
     // The checked-in matrix is only option text; no game-derived fixtures

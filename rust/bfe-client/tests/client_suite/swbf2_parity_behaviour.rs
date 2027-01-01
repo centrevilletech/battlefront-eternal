@@ -263,8 +263,9 @@ fn geonosian_hunt_flight_changes_direction_after_takeoff() {
 }
 
 #[test]
+#[ignore = "requires prepared Battlefront II content in BFE_SWBF2_PREPARED"]
 fn a_scripted_soldier_measures_how_he_moves() {
-    let Some(root) = std::env::var_os("BFE_SWBF2_PREPARED") else { return };
+    let root = std::env::var_os("BFE_SWBF2_PREPARED").expect("set BFE_SWBF2_PREPARED to run this test");
     let case = std::env::var("BFE_BEHAVIOUR_CASE").unwrap_or_else(|_| "tat2:cw:con|1|rep_inf_ep3_rifleman".into());
     let parts: Vec<&str> = case.split('|').collect();
     let [mission, team, soldier] = parts[..] else { panic!("case is mission|team|soldier") };

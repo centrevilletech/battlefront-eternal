@@ -4041,10 +4041,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
     fn weapon_art_resolves_from_the_admitted_side_catalog() {
-        let Some(root) = std::env::var_os("BFE_CONTENT_DIR") else {
-            return;
-        };
+        let root = std::env::var_os("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
         let mut loader = bfe_content_native::loader::Loader::new(root, bfe_family::GameFamily::Swbf1);
         loader.compressed = false;
         let mut content = loader.load("nab2", "map=nab2&side=rep&seed=1").unwrap();

@@ -721,8 +721,9 @@ fn every_name_form_finds_the_same_mission_object() {
 /// Every named region of a prepared 2005 map (`BFE_SWBF2_CONTENT`, the
 /// family root) resolves by name to its matrix translation.
 #[test]
+#[ignore = "requires prepared 2005 content in BFE_SWBF2_CONTENT"]
 fn prepared_2005_regions_resolve_by_name() {
-    let Ok(root) = std::env::var("BFE_SWBF2_CONTENT") else { return };
+    let root = std::env::var("BFE_SWBF2_CONTENT").expect("set BFE_SWBF2_CONTENT to run this test");
     for map in ["tat2", "spa6"] {
         let path = std::path::Path::new(&root).join("maps").join(map).join("map.json");
         let Ok(text) = std::fs::read_to_string(&path) else { continue };

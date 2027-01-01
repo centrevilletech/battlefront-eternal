@@ -215,8 +215,9 @@ fn a_new_name_or_window_places_the_labels_again() {
 /// view gives the second part). The names are the games' own, so the file is
 /// not part of the source.
 #[test]
+#[ignore = "requires a recorded cases file in BFE_SPAWN_LABEL_CASES"]
 fn recorded_maps_show_every_name_whole_and_clear() {
-    let Some(path) = std::env::var_os("BFE_SPAWN_LABEL_CASES") else { return };
+    let path = std::env::var_os("BFE_SPAWN_LABEL_CASES").expect("set BFE_SPAWN_LABEL_CASES to run this test");
     let text = std::fs::read_to_string(path).expect("the cases file");
     let (mut cases, mut given_up) = (0, 0);
     for line in text.lines().filter(|l| !l.trim().is_empty()) {

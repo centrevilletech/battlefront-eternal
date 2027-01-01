@@ -198,8 +198,9 @@ fn dead_soldiers_stop_counting_toward_posts_enhanced() {
 /// to 1 bleeds 3.0, to 11 bleeds 2.25, to 21 0.75, more nothing, one ticket per
 /// 4 points gathered; a team with a score of 0 counts down 20 s and loses.
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn bleed_and_the_no_post_countdown_follow_the_posts_held() {
-    let Some(content) = std::env::var_os("BFE_CONTENT_DIR") else { return };
+    let content = std::env::var_os("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let case = |owners: [f64; 6], seconds: u32| {
         let off = crate::world::admit::Bots::read("off", "medium", "full");
         let mut battle = Battle::with_bots(std::path::Path::new(&content), "nab2", "rep", 1, false, off);
@@ -278,8 +279,9 @@ const DESTRUCTIBLE_POSTS_MAP: &str = "geo1";
 /// the forward command centre) knows it, arrives at its sphere and lends the
 /// building its team, so destroying the building takes the post out.
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn destructible_posts_know_their_buildings() {
-    let Some(content) = std::env::var_os("BFE_CONTENT_DIR") else { return };
+    let content = std::env::var_os("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let context = Context::new();
     let options = Options { map: DESTRUCTIBLE_POSTS_MAP.into(), side: "cis".into(), enhanced: false, seed: 1, heroes: false, unit: None, name: None, bots: Default::default(), ..Default::default() };
     let files = bfe_content::files::DirFiles::new(std::path::Path::new(&content), bfe_family::GameFamily::Swbf1);
@@ -312,9 +314,10 @@ fn hit_records(context: &Context) -> Vec<crate::wire::cosmetics::Record> {
 /// The cockpit and infantry reticles read the same damage record. A direct
 /// hit and its blast can both take health from one post in the same step.
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn only_enemy_damage_to_a_destructible_post_marks_the_shooters_hit() {
     use crate::units::{f3, f3_props};
-    let Some(content) = std::env::var_os("BFE_CONTENT_DIR") else { return };
+    let content = std::env::var_os("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let mut battle = Battle::on(std::path::Path::new(&content), DESTRUCTIBLE_POSTS_MAP, "rep", 1, false);
     battle.tick();
     let context = &battle.context;
@@ -367,9 +370,10 @@ fn only_enemy_damage_to_a_destructible_post_marks_the_shooters_hit() {
 /// A round or a thrown charge keeps the life that launched it. Its last hit
 /// on a post marks that life. A bot's hit and a hit on the wreck mark nobody.
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn the_hit_that_destroys_a_post_marks_the_life_that_launched_it() {
     use crate::units::{f3, f3_props};
-    let Some(content) = std::env::var_os("BFE_CONTENT_DIR") else { return };
+    let content = std::env::var_os("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let mut battle = Battle::on(std::path::Path::new(&content), DESTRUCTIBLE_POSTS_MAP, "rep", 1, false);
     battle.tick();
     let context = &battle.context;
@@ -411,8 +415,9 @@ fn the_hit_that_destroys_a_post_marks_the_life_that_launched_it() {
 /// id in their own summary and the battle stopped (Bespin Platforms, Clone Wars:
 /// the Republic gunship).
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn landed_transport_spawn_choices_are_registered_posts() {
-    let Some(content) = std::env::var_os("BFE_CONTENT_DIR") else { return };
+    let content = std::env::var_os("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let context = Context::new();
     let options = Options { map: "bes1".into(), side: "rep".into(), enhanced: false, seed: 1, heroes: false, unit: None, name: None, bots: Default::default(), ..Default::default() };
     let admitted = context.world_admit(&bfe_content::files::DirFiles::new(std::path::Path::new(&content), bfe_family::GameFamily::Swbf1), &options).expect("admission");
@@ -439,8 +444,9 @@ fn landed_transport_spawn_choices_are_registered_posts() {
 /// index differs from its pad slot; late-activated variants also get their own
 /// entity id key from the pre-interned table.
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn vehicle_repair_lock_keys_match_entity_ids_across_mismatched_pads_and_variants() {
-    let Some(content) = std::env::var_os("BFE_CONTENT_DIR") else { return };
+    let content = std::env::var_os("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let context = Context::new();
     let options = Options { map: "bes1".into(), side: "imp".into(), enhanced: false, seed: 1, heroes: false, unit: None, name: None, bots: Default::default(), ..Default::default() };
     let files = bfe_content::files::DirFiles::new(std::path::Path::new(&content), bfe_family::GameFamily::Swbf1);

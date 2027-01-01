@@ -3529,8 +3529,9 @@ fn ten_minute_eight_bot_battle_with_four_native_clients_joining_leaving_and_rejo
 
 // MultiplayerWorld.addPlayer must never borrow the dormant local player's body.
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn native_network_players_have_distinct_named_bodies() {
-    let Ok(content) = std::env::var("BFE_CONTENT_DIR") else { return };
+    let content = std::env::var("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let mut host = NativeWorldHost::load_from_content(Path::new(&content), "?map=nab2&side=rep&ai=classic&seed=1", 1).unwrap();
     assert!(host.world_admitted);
     let first = host.add_player("first", "First", false, true, false).unwrap();
@@ -3556,10 +3557,9 @@ fn native_network_players_have_distinct_named_bodies() {
 // EntityEdges.advance must deliver spawn and suicide through the native
 // connection lane, rather than merely acknowledging their transport receipt.
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn native_reliable_edges_spawn_suicide_and_respawn_on_the_assigned_team() {
-    let Ok(content) = std::env::var("BFE_CONTENT_DIR") else {
-        return;
-    };
+    let content = std::env::var("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let mut host = NativeWorldHost::load_from_content(
         Path::new(&content),
         "?map=nab2&side=rep&ai=off&seed=1",
@@ -3651,10 +3651,9 @@ fn native_reliable_edges_spawn_suicide_and_respawn_on_the_assigned_team() {
 /// 100 ms and whole snapshots every second (far units update less often, nothing freezes), and
 /// spawns within a second. The server used to offer such a client ten times its budget.
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn budget_limited_client_spawns_and_keeps_getting_whole_snapshots() {
-    let Ok(content) = std::env::var("BFE_CONTENT_DIR") else {
-        return;
-    };
+    let content = std::env::var("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let mut host = NativeWorldHost::load_from_content(
         Path::new(&content),
         "?map=kas2&side=imp&ai=enhanced&seed=1",
@@ -3771,10 +3770,9 @@ fn budget_limited_client_spawns_and_keeps_getting_whole_snapshots() {
 }
 
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn native_reliable_team_switch_publishes_and_spawns_the_other_side() {
-    let Ok(content) = std::env::var("BFE_CONTENT_DIR") else {
-        return;
-    };
+    let content = std::env::var("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let mut host = NativeWorldHost::load_from_content(
         Path::new(&content),
         "?map=nab2&side=rep&ai=off&seed=1",
@@ -4497,10 +4495,9 @@ fn operator_can_recover_from_a_nonregular_map_file() {
 
 
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn native_finished_empty_battle_restarts_before_next_join() {
-    let Some(content) = std::env::var_os("BFE_CONTENT_DIR") else {
-        return;
-    };
+    let content = std::env::var_os("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let mut host = NativeWorldHost::load_from_content(
         Path::new(&content),
         "?map=nab2&side=rep&ai=classic&seed=1",
@@ -4530,10 +4527,9 @@ fn native_finished_empty_battle_restarts_before_next_join() {
 
 
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn native_empty_server_ticks_before_first_player_joins() {
-    let Some(content) = std::env::var_os("BFE_CONTENT_DIR") else {
-        return;
-    };
+    let content = std::env::var_os("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let mut host = NativeWorldHost::load_from_content(
         Path::new(&content),
         "?map=nab2&side=rep&ai=classic&seed=1",
@@ -4819,11 +4815,12 @@ fn relay_join_and_handover(policy: &str) {
 /// the client's selection, and the released join authenticates, starts and
 /// receives state.
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn five_stale_listings_play_the_2004_battle_the_server_names() {
     use bfe_family::GameFamily;
     use bfe_online::browser::{compatible, ServerContract, ServerEntry};
     use bfe_online::declared::Statements;
-    let Ok(content) = std::env::var("BFE_CONTENT_DIR") else { return };
+    let content = std::env::var("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let dir = temp_dir("stale-listings");
     let cfg = ServerConfig { data: content.clone(), rotation: vec!["swbf1/tat2:all:conquest".to_string()], game_port: Some(0),
         discovery: false, ..Default::default() };

@@ -18,6 +18,8 @@ env -u BFE_CONTENT_DIR -u BFE_SWBF2_PREPARED cargo test --locked -p bfe-server \
 cargo test --locked -p bfe-server --test server_suite -- received_input:: --nocapture --test-threads=1
 
 if [[ -n "${BFE_CONTENT_DIR:-}" ]]; then
+    cargo test --locked -p bfe-server --test received_input -- --ignored --exact \
+        a_2004_battle_survives_hostile_input --nocapture --test-threads=1
     cargo test --locked -p bfe-server --test server_tests -- sixty_four_concurrent_clients
     cargo test --locked -p bfe-server --test server_tests -- --ignored --exact \
         ten_minute_eight_bot_battle_with_four_native_clients_joining_leaving_and_rejoining --nocapture

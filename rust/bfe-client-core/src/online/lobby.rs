@@ -201,8 +201,9 @@ mod tests {
     // server writes of it, wrapped as the server wraps it, is read whole by a
     // client sitting the match out.
     #[test]
+    #[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
     fn the_server_table_of_a_battle_with_native_locals_is_read() {
-        let Ok(content) = std::env::var("BFE_CONTENT_DIR") else { return };
+        let content = std::env::var("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
         let files = bfe_content::files::DirFiles::new(content.as_str(), bfe_family::GameFamily::Swbf1);
         let mut world = bfe_sim::world::owner::World::new();
         let options = bfe_sim::world::admit::Options { map: "geo1".into(), side: "rep".into(), ..Default::default() };

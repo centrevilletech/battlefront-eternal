@@ -411,12 +411,10 @@ fn a_2005_battle_survives_hostile_input() {
 
 /// The 2004 battle needs the prepared 2004 content (`BFE_CONTENT_DIR`).
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn a_2004_battle_survives_hostile_input() {
     use bfe_transport::layout::{INPUT_ACTIONS, INPUT_CODES};
-    let Ok(content) = std::env::var("BFE_CONTENT_DIR") else {
-        eprintln!("Skipping prepared 2004 barrage. Set BFE_CONTENT_DIR to run it.");
-        return;
-    };
+    let content = std::env::var("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let mut host = NativeWorldHost::load_from_content(Path::new(&content), "?map=nab2&side=rep&seed=1", 1).unwrap();
     assert!(host.world_admitted);
     let classes = spawn_classes(&host);

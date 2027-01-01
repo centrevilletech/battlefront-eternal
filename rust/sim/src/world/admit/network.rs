@@ -931,8 +931,9 @@ mod tests {
     use bfe_content::files::DirFiles;
 
     #[test]
+    #[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
     fn retained_family_requires_fresh_world_at_both_admission_entries() {
-        let Ok(root) = std::env::var("BFE_CONTENT_DIR") else { return };
+        let root = std::env::var("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
         let files = DirFiles::new(root, bfe_family::GameFamily::Swbf1);
         let options = Options {
             family: bfe_family::GameFamily::Swbf1,
@@ -954,10 +955,9 @@ mod tests {
     // A hosted battle is admitted with the host's spawn protection (the network admission builds
     // its world without the local sequence's own steps); without it, with none.
     #[test]
+    #[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
     fn network_admission_carries_the_hosts_spawn_protection() {
-        let Ok(root) = std::env::var("BFE_CONTENT_DIR") else {
-            return;
-        };
+        let root = std::env::var("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
         for seconds in [0u8, 5] {
             let files = DirFiles::new(root.clone(), bfe_family::GameFamily::Swbf1);
             let context = Context::new();
@@ -974,10 +974,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
     fn conquest_reinforcements_scale_starting_counts_in_local_and_hosted_2004_battles() {
-        let Ok(root) = std::env::var("BFE_CONTENT_DIR") else {
-            return;
-        };
+        let root = std::env::var("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
         for (map, side) in [("end1", "all"), ("nab2", "rep"), ("bes1", "all"), ("hot1", "all")] {
             let mut baseline = None;
             for pct in [100u32, 50, 200] {
@@ -1042,10 +1041,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
     fn network_admission_binds_names_and_distinct_source_characters() {
-        let Ok(root) = std::env::var("BFE_CONTENT_DIR") else {
-            return;
-        };
+        let root = std::env::var("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
         let files = DirFiles::new(root, bfe_family::GameFamily::Swbf1);
         let context = Context::new();
         let options = Options {
@@ -1107,10 +1105,9 @@ mod tests {
     /// a full server whose players all switch together grows the unit
     /// registry past what the AI reserved for the opening roster.
     #[test]
+    #[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
     fn class_switches_after_many_joins_stay_within_ai_query_capacity() {
-        let Ok(root) = std::env::var("BFE_CONTENT_DIR") else {
-            return;
-        };
+        let root = std::env::var("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
         let files = DirFiles::new(root, bfe_family::GameFamily::Swbf1);
         let context = Context::new();
         let options = Options {
@@ -1329,10 +1326,9 @@ mod tests {
 
     /// The Instant Action player keeps one body through every class change.
     #[test]
+    #[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
     fn local_player_changes_class_two_hundred_times_in_one_body() {
-        let Ok(root) = std::env::var("BFE_CONTENT_DIR") else {
-            return;
-        };
+        let root = std::env::var("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
         let files = DirFiles::new(root, bfe_family::GameFamily::Swbf1);
         let context = Context::new();
         let options = Options {
