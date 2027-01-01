@@ -165,10 +165,12 @@ const ONE: [(&str, &str); 2] = [
     ("{n} BATTLE, {games}", "{n} BATTLES, {games}"),
 ];
 
+/// The named values a sentence holds.
+type Fields<'a> = Vec<(&'a str, &'a str)>;
+
 fn recognised(lang: Language, text: &str, depth: usize) -> Option<String> {
     if let Some(known) = lang.lookup(text) { return Some(known.to_owned()); }
-    type Match<'a> = (usize, &'a str, Vec<(&'a str, &'a str)>);
-    let mut best: Option<Match<'_>> = None;
+    let mut best: Option<(usize, &str, Fields)> = None;
     let patterns = patterns(lang).iter().map(|(key, letters)| (key.as_str(), key.as_str(), *letters));
     for (pattern, key, letters) in patterns.chain(ONE.iter().map(|(one, key)| (*one, *key, one.len()))) {
         if best.as_ref().is_some_and(|(most, ..)| *most >= letters) { continue; }
@@ -207,13 +209,13 @@ fn patterns(lang: Language) -> &'static [(String, usize)] {
         };
         lang.keys().filter(|key| key.contains('{') && !key.contains('|'))
             .map(|key| (key.to_owned(), fixed(key)))
-            .filter(|(key, letters)| *letters > 2 || NUMBERS.iter().any(|name| key.contains(&format!("{{{name}}}"))))
+            .filter(|(key, letters)| *letters > 4 || NUMBERS.iter().any(|name| key.contains(&format!("{{{name}}}"))))
             .collect()
     })
 }
 
 /// The values `text` holds when it is `pattern` filled in. A count is digits only.
-fn values_of<'a>(pattern: &'a str, text: &'a str) -> Option<Vec<(&'a str, &'a str)>> {
+fn values_of<'a>(pattern: &'a str, text: &'a str) -> Option<Fields<'a>> {
     let (first, mut pattern) = pattern.split_once('{')?;
     let mut text = text.strip_prefix(first)?;
     let mut values = Vec::new();
