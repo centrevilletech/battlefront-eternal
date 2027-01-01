@@ -34,6 +34,19 @@ def server_archive(source, arch, entries=None, version='0.0.0', mode=0o755):
         archive.addfile(link)
     return path
 
+FONTS = Path(__file__).parents[1] / 'rust/bfe-client/assets/fonts'
+
+
+def client_fonts(omit=None):
+    return b''.join(font.read_bytes() for font in sorted(FONTS.glob('*.ttf')) if font != omit)
+
+
+def copy_collection(root):
+    fonts = root / 'resources/fonts'
+    fonts.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(FONTS / 'noto-sans-cjk.ttc', fonts)
+
+
 def gate_marker(repo, source):
     """The marker text a binary containing the code in `source` carries."""
     lines = (repo / source).read_text().splitlines()
@@ -637,6 +650,9 @@ class DistributionTest(unittest.TestCase):
             for name in ('bfe-client', 'bfeserver'):
                 exe = bin_dir / name
                 exe.write_text('#!/bin/sh\necho "Usage: ' + name + ' --help"\nexit 0\n')
+                if name == 'bfe-client':
+                    with exe.open('ab') as out:
+                        out.write(client_fonts())
                 exe.chmod(0o755)
 
             tc = root / 'toolchain/linux-x64'
@@ -780,13 +796,46 @@ class DistributionTest(unittest.TestCase):
                 (plugins_dir / 'System.dll').write_text('nsis-plugin')
                 payload_dir = win_extract / payload_rel
                 (payload_dir / 'resources' / 'tools').mkdir(parents=True, exist_ok=True)
-                (payload_dir / 'bfe-client.exe').write_text('MZ-client')
+                copy_collection(payload_dir)
+                (payload_dir / 'bfe-client.exe').write_bytes(b'MZ-client' + client_fonts())
                 (payload_dir / 'bfe-client.exe').chmod(0o644)
                 (payload_dir / 'resources' / 'tools' / 'content-version.json').write_text('{"state":2,"maps":8,"sides":2}')
                 stage_mod.build_tree_index(payload_dir, 'win32-x64')
                 (payload_dir / 'Uninstall Battlefront Eternal.exe').write_text('MZ-uninstaller')
                 manifest = check_mod.verify_extracted_windows_tree(win_extract, 'win32-x64', run_smoke=False)
                 self.assertEqual(manifest['executable'], 'bfe-client.exe')
+
+    def test_package_checks_require_fonts_even_if_omitted_before_indexing(self):
+        import tarfile
+        repo = Path(__file__).parents[1]
+        spec = importlib.util.spec_from_file_location('check_packages', repo / 'build/native/check-packages.py')
+        checks = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checks)
+        from stage import build_tree_index
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            tree = root / 'tree'
+            (tree / 'resources/tools').mkdir(parents=True)
+            (tree / 'resources/tools/content-version.json').write_text('{}')
+            client = tree / 'bfe-client.exe'
+            client.write_bytes(b'MZ' + client_fonts())
+            manifest = build_tree_index(tree, 'win32-x64')
+            with self.subTest('tree'), self.assertRaisesRegex(RuntimeError, 'noto-sans-cjk.ttc'):
+                checks.verify_extracted_windows_tree(tree, 'win32-x64', run_smoke=False)
+            update = root / 'update-win32-x64.json'
+            update.write_text(json.dumps(manifest))
+            with tarfile.open(root / 'update.tar', 'w') as archive:
+                archive.add(update, arcname=update.name)
+            with self.subTest('feed'), self.assertRaisesRegex(RuntimeError, 'noto-sans-cjk.ttc'):
+                checks.check_update_payload(root / 'update.tar', 'win32-x64')
+
+            copy_collection(tree)
+            for face in sorted(FONTS.glob('*.ttf')):
+                client.write_bytes(b'MZ' + client_fonts(omit=face))
+                build_tree_index(tree, 'win32-x64')
+                with self.subTest(font=face.name), self.assertRaisesRegex(RuntimeError, face.name):
+                    checks.verify_extracted_windows_tree(tree, 'win32-x64', run_smoke=False)
 
     def test_check_packages_refuses_test_key_in_every_package_kind(self):
         """Every package check in build/native/check-packages.py refuses a test-key client binary."""
@@ -805,6 +854,7 @@ class DistributionTest(unittest.TestCase):
             # 1. Extracted Windows tree (NSIS installer check path).
             win_extract = root / 'win-extract'
             (win_extract / 'resources' / 'tools').mkdir(parents=True)
+            copy_collection(win_extract)
             (win_extract / 'bfe-client.exe').write_text(f'MZ-client-{marker}')
             (win_extract / 'resources' / 'tools' / 'content-version.json').write_text('{"state":2,"maps":8,"sides":2}')
             stage_mod.build_tree_index(win_extract, 'win32-x64')
