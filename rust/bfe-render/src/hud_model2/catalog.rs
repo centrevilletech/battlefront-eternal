@@ -213,7 +213,6 @@ impl Catalog {
             return Err("oversized or empty battle languages".into());
         }
         let locales: Vec<_> = paths.into_iter().collect();
-        let exact = language.to_ascii_lowercase().replace('_', "-");
         let mut languages = Vec::with_capacity(locales.len());
         let mut budget: usize = 32 << 20;
         let table_names = locales.iter().map(|(name, _)| name.clone()).collect();
@@ -241,7 +240,7 @@ impl Catalog {
             languages.push(table);
         }
         let mut catalog = Self { languages, table_names, ..Default::default() };
-        catalog.select_language(&exact);
+        catalog.select_language(language);
         Ok(catalog)
     }
 
@@ -449,6 +448,25 @@ mod tests {
         assert_eq!(catalog.loadout_picture("PEN", "paper", false), Some((Path::new("nib.png"), None)));
         assert_eq!(catalog.loadout_picture("missing", "paper", true), Some((Path::new("paper.png"), None)));
         assert!(catalog.loadout_picture("missing", "", false).is_none());
+    }
+
+    #[test]
+    fn switching_tables_keeps_prepared_wording_and_per_key_fallbacks() {
+        let mut catalog = Catalog {
+            languages: vec![
+                [(text_id("unit"), "Scout".into()), (text_id("mission"), "A long mission description.".into())].into(),
+                [(text_id("unit"), "Éclaireur".into())].into(),
+            ],
+            table_names: vec!["english".into(), "french".into()],
+            ..Default::default()
+        };
+        for (code, unit) in [("fr", "Éclaireur"), ("zh-Hant", "Scout"), ("en", "Scout"), ("fr", "Éclaireur")] {
+            catalog.select_language(code);
+            assert_eq!(catalog.selected_language(), code);
+            assert_eq!(catalog.localized("unit"), Some(unit));
+            assert_eq!(catalog.localized("mission"), Some("A long mission description."));
+            assert_eq!(catalog.preferred("mission").is_some(), code == "en");
+        }
     }
 
     #[test]

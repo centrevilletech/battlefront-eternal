@@ -9,6 +9,7 @@ use super::{
         Stats2Row, Stats2Team,
     },
 };
+use bfe_render::hud_model2::message::uppercase;
 use bfe_battle_ui::scoreboard::{BoardPage, BoardState, ScoreboardHitTarget, ScoreboardPort, SortMode};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::{io::Read, rc::Rc};
@@ -119,11 +120,8 @@ impl BoardArt {
     }
 
     fn word(&self, key: &str, english: &str) -> SharedString {
-        self.words
-            .get(key)
-            .map_or_else(|| super::text_language::caption(english), String::as_str)
-            .to_uppercase()
-            .into()
+        let word = self.words.get(key).map_or_else(|| super::text_language::caption(english), String::as_str);
+        uppercase(word).into()
     }
 }
 
@@ -501,7 +499,7 @@ pub(super) fn sync(
     let team_name = |team: i32| -> SharedString {
         headers[usize::from(team == 2)]
             .as_ref()
-            .map_or(String::new(), |t| t.name.to_uppercase())
+            .map_or(String::new(), |t| uppercase(super::text_language::caption(&t.name)))
             .into()
     };
     for side in [1usize, 2] {
@@ -532,7 +530,7 @@ pub(super) fn sync(
                     ping_meter(row.ping.filter(|_| peek_online));
                 Stats2Row {
                     index: index as i32,
-                    name: row.name.to_uppercase().into(),
+                    name: row.name.as_str().into(),
                     team: SharedString::default(),
                     tone: tone(side as i32),
                     points: row.points.to_string().into(),
@@ -574,7 +572,7 @@ pub(super) fn sync(
                 let (ping_text, ping_bars, ping_tone) = ping_meter(player.ping);
                 Stats2Row {
                     index: index as i32,
-                    name: player.name.to_uppercase().into(),
+                    name: player.name.as_str().into(),
                     team: team_name(player.team),
                     tone: tone(player.team),
                     points: SharedString::default(),
@@ -607,7 +605,7 @@ pub(super) fn sync(
                     value: if empty {
                         "-".into()
                     } else {
-                        text.to_uppercase().into()
+                        text.into()
                     },
                     empty,
                     tag: SharedString::default(),
@@ -628,7 +626,7 @@ pub(super) fn sync(
         let row = model.lists[usize::from(subject.side == 2)]
             .iter()
             .find(|r| r.slot == subject.slot);
-        screen.set_subject_name(subject.name.to_uppercase().into());
+        screen.set_subject_name(subject.name.as_str().into());
         screen.set_subject_team(team_name(subject.side as i32));
         screen.set_subject_tone(tone(subject.side as i32));
         screen.set_subject_points(row.map_or(0, |r| r.points).to_string().into());
@@ -649,7 +647,7 @@ pub(super) fn sync(
                     } else if empty {
                         "-".into()
                     } else {
-                        text.to_uppercase().into()
+                        text.into()
                     },
                     empty,
                     tag: SharedString::default(),
@@ -816,7 +814,7 @@ mod tests {
         use bfe_render::hud_model2::{captions::KILL, language};
         let mut keys = std::collections::BTreeSet::from(KILL);
         for (_, text) in WORDS.iter().chain(&MEDAL_WORDS).chain(&AWARDS).chain(&PERSONAL).chain(&PERSONAL_2005) {
-            keys.insert(text);
+            if !text.is_empty() { keys.insert(text); }
         }
         for line in include_str!("../online/post_names_2005.tsv").lines().filter(|s| !s.starts_with('#')) {
             if let Some(name) = line.split('\t').nth(2) { keys.insert(name); }

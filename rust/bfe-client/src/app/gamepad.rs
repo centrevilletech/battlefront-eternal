@@ -632,7 +632,7 @@ pub(super) struct Pad {
     /// A button row waiting for its new button on CONTROLLER BUTTONS: game, seat, row.
     rebind: Option<(bfe_family::GameFamily, bfe_interface::hotkeys::ControlContext, usize)>,
     browser: Option<browser::Browser>,
-    battle_captions: Option<[&'static str; 3]>,
+    battle_captions: Option<(usize, [&'static str; 3])>,
     last_hint: Option<(Face, bool, u8, usize, usize)>,
     axes: [f32; 4],
     active: bool,
@@ -1417,14 +1417,15 @@ impl StandaloneWindowApp {
                     (Infantry, Key::Right),
                 ]
                 .map(|(seat, key)| self.pad.profile.caption(game, seat, key, face));
-                if self.pad.battle_captions != Some(captions) {
+                let stamp = (bfe_render::hud_model2::language::active().index(), captions);
+                if self.pad.battle_captions != Some(stamp) {
                     let hints = if game == bfe_family::GameFamily::Swbf2 {
                         settings::hint_texts(&self.pad.profile, face, b.craft_entry_pattern())
                     } else {
                         Vec::new()
                     };
                     b.set_pad_captions(captions, hints);
-                    self.pad.battle_captions = Some(captions);
+                    self.pad.battle_captions = Some(stamp);
                 }
             }
         } else {

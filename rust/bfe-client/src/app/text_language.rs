@@ -216,7 +216,7 @@ mod tests {
                 let bf2 = look == "bf2";
                 let size = if bf2 { (1.9 * vh).clamp(14., 19.) } else { (1.7 * vh).clamp(13., 18.) };
                 let button = |label: &str| {
-                    let text = bfe_ui::format_label(label, !bf2, super::text_language::code());
+                    let text = bfe_ui::format_label(label, !bf2, code());
                     let ems: f64 = text
                         .chars()
                         .map(|c| {

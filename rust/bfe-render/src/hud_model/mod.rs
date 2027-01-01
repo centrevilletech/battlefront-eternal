@@ -654,8 +654,8 @@ impl HudModel {
             while i < text.len() && message.len < 512 {
                 // Accept the game's %S as well as reorderable catalogue fields.
                 let field = match text[i] {
-                    123 if text[i..].starts_with(&[123, 75, 73, 76, 76, 69, 82, 125]) => Some((killer, 8)), // {KILLER}
-                    123 if text[i..].starts_with(&[123, 86, 73, 67, 84, 73, 77, 125]) => Some((victim, 8)), // {VICTIM}
+                    123 if text[i..].iter().copied().take(8).eq("{killer}".encode_utf16()) => Some((killer, 8)),
+                    123 if text[i..].iter().copied().take(8).eq("{victim}".encode_utf16()) => Some((victim, 8)),
                     37 if text.get(i + 1) == Some(&83) => Some((if kind < 2 || arg > 0 { victim } else { killer }, 2)),
                     _ => None,
                 };

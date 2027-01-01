@@ -268,14 +268,13 @@ impl StatsPage {
             fade,
         );
         if self.is_details {
-            let name_upper = subject_name.unwrap_or("").to_uppercase();
             ClassicScoreboardView::draw_flashy_text(
                 surface,
                 batch,
                 m,
                 layout.name[0],
                 layout.name[1],
-                &name_upper,
+                subject_name.unwrap_or(""),
                 WHITE,
                 2,
                 Some(&self.name_intro),
@@ -287,7 +286,7 @@ impl StatsPage {
 
         // Render each stat or award row starting after `rows_cfg.blank` empty rows (`3` for `DETAILS`,
         // `2` for `AWARDS`): labels are right-aligned (`align = 1`) ending at `win.x - gap`, and non-empty
-        // values are uppercased and left-aligned (`align = 0`) starting at `win.x + gap`.
+        // values are left-aligned (`align = 0`) starting at `win.x + gap`.
         let font = self.rows_cfg.font;
         for (i, row) in self.content.iter().enumerate().take(MAX_STAT_ROWS) {
             let k = self.rows_cfg.blank + i;
@@ -311,14 +310,13 @@ impl StatsPage {
                 1.0,
             );
             if !row.value.is_empty() {
-                let val_upper = row.value.to_uppercase();
                 ClassicScoreboardView::draw_flashy_text(
                     surface,
                     batch,
                     m,
                     layout.value_left,
                     y,
-                    &val_upper,
+                    &row.value,
                     WHITE,
                     0,
                     Some(&self.value_intros[i]),
@@ -485,7 +483,7 @@ impl ClassicScoreboardView {
         let list = layout.side(side);
         let side_idx = if side == 2 { 1 } else { 0 };
         if let Some(team) = &model.titles[side_idx] {
-            let title = format!("{} : {}", team.name.to_uppercase(), team.reinforcements);
+            let title = format!("{} : {}", bfe_render::hud_model2::message::uppercase(bfe_render::hud_model2::captions::caption(&team.name)), team.reinforcements);
             surface.draw_text(
                 batch,
                 m,
@@ -634,7 +632,7 @@ impl ClassicScoreboardView {
                 BOT_COLOR
             };
             let y = layout.top + k as f64 * PITCH + layout.text_top;
-            let name = Self::clip(surface, &row.name.to_uppercase(), max_name_w);
+            let name = Self::clip(surface, &row.name, max_name_w);
             Self::draw_flashy_text(
                 surface,
                 batch,

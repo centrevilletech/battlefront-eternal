@@ -840,7 +840,7 @@ impl ScoreboardPort for WorldScoreboardPort {
             rows.push(PersonalStatRow {
                 key: "ifs.MPLobby.qos_header",
                 label: "CONNECTION",
-                value: link_label(&ch.link_kind).to_string(),
+                value: bfe_render::hud_model2::captions::caption(link_label(&ch.link_kind)).to_string(),
             });
         }
         rows

@@ -245,6 +245,7 @@ pub struct ClassicSpawnView {
     rings: Vec<(String, f64)>,
     /// Reusable UTF-16 text scratch buffer for zero-allocation drawing.
     scratch_utf16: Vec<u16>,
+    post_caption: (usize, String, String),
     /// Reusable wrapped-line slice ranges `(start, end)`.
     scratch_lines: Vec<(usize, usize)>,
     /// Reusable objectives paragraph buffer.
@@ -279,6 +280,7 @@ impl ClassicSpawnView {
             cached_layout: None,
             rings: Vec::with_capacity(16),
             scratch_utf16: Vec::with_capacity(256),
+            post_caption: Default::default(),
             scratch_lines: Vec::with_capacity(16),
             scratch_paragraphs: Vec::with_capacity(16),
         }
@@ -853,10 +855,16 @@ impl ClassicSpawnView {
             .and_then(|name| posts.iter().find(|p| p.name == name));
         if let Some(p) = post {
             // The post's player name, never its system name.
-            let title = bfe_render::hud_model2::captions::caption(&p.display_name);
-            if !title.trim().is_empty() {
+            let language = bfe_render::hud_model2::language::active().index();
+            if self.post_caption.0 != language || self.post_caption.1 != p.display_name {
+                self.post_caption = (language, p.display_name.clone(),
+                    bfe_render::hud_model2::captions::post_name(&p.display_name).into_owned());
+            }
+            if !self.post_caption.2.trim().is_empty() {
                 let intro = self.post_title;
-                self.draw_title(surface, m, box_l.w, box_l.h, title, &intro, 1.0, layout.fh);
+                let title = std::mem::take(&mut self.post_caption.2);
+                self.draw_title(surface, m, box_l.w, box_l.h, &title, &intro, 1.0, layout.fh);
+                self.post_caption.2 = title;
             }
         }
         self.scratch_utf16.clear();

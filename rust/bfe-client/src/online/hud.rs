@@ -144,7 +144,7 @@ fn post_line(template: Option<&str>, team: &str, post: &str, captured: bool) -> 
         return super::hud_feed::fill(template, &[team, post]);
     }
     let line = if captured { "{team} captured the {post}" } else { "{team} lost the {post}" };
-    message(line, &[("team", &caption(team)), ("post", &caption(post))])
+    message(line, &[("team", &caption(team)), ("post", &bfe_render::hud_model2::captions::post_name(post))])
 }
 
 #[derive(Clone, Debug)]
@@ -1583,7 +1583,7 @@ impl Prepared {
         // the localized template, else its English fallback. The feed puts
         // the whole line in capitals, as BattleHud.message does.
         for (index, template) in bfe_render::hud_model2::captions::KILL[..4].iter().enumerate() {
-            bridge.hud_model.input[H::KILL_TEMPLATES + index] = bridge.hud_model.add_caption(template, true) as f64;
+            bridge.hud_model.input[H::KILL_TEMPLATES + index] = bridge.hud_model.add_caption(template, false) as f64;
         }
         for (menu, group) in ["field", "driver", "gunner"].into_iter().enumerate() {
             for (line, side) in ["up", "down", "right", "left"].into_iter().enumerate() {

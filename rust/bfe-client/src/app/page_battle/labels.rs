@@ -40,7 +40,7 @@ pub(super) fn measure(text: &str) -> f64 {
 /// The name a post's label shows: never the post's system name (post_names
 /// gives every post a name).
 fn caption(post: &SpawnPostEntry) -> String {
-    super::super::text_language::caption(post.display_name.trim()).to_uppercase()
+    bfe_render::hud_model2::message::uppercase(&bfe_render::hud_model2::captions::post_name(post.display_name.trim()))
 }
 
 /// A post off the map stands this far out on the disc, towards where it is.

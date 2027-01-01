@@ -4176,6 +4176,9 @@ impl BattleController {
         }
         // A text preference can change independently of the input revision.
         if self.scene.bridge.hud_model.refresh_captions() {
+            if let BattleAuthority::Online { client, .. } = &mut self.authority {
+                if let Some(next) = client.receiver.next_match.as_mut() { next.refresh_language(); }
+            }
             for line in &mut self.chat.log.messages {
                 crate::online::chat::relabel(line);
             }

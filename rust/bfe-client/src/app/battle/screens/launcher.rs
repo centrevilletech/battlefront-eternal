@@ -316,8 +316,9 @@ impl Live {
             for (side, facts) in port.teams.iter_mut().enumerate() {
                 facts.objectives.clear();
                 for o in observed.objectives.iter().filter(|o| o.team <= 0 || o.team == side as i32 + 1) {
-                    let text = self.screens.catalog.localized(&o.key).unwrap_or(&o.key);
-                    facts.objectives.push(text.trim().to_uppercase());
+                    let text = self.screens.catalog.localized(&o.key)
+                        .unwrap_or_else(|| bfe_render::hud_model2::captions::caption(&o.key));
+                    facts.objectives.push(bfe_render::hud_model2::message::uppercase(text.trim()));
                 }
             }
         }
