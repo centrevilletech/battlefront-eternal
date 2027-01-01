@@ -763,7 +763,7 @@ class SoundRecordTests(unittest.TestCase):
                 self.assertEqual(list(files_of(theirs.parent)), [health.record_path(root).name])
                 self.assertIsNone(health.handoff(root))
 
-    def test_a_note_that_says_nothing_has_the_sound_verified_once(self):
+    def test_a_note_that_says_nothing_has_the_sound_verified_from_the_start(self):
         with self.moved(self.NEW) as (root, theirs):
             own, name, ident = health.record_path(root), theirs.stem, "cd" * 32
             note = {"record": name, "target": own.stem, "id": ident}
@@ -777,7 +777,7 @@ class SoundRecordTests(unittest.TestCase):
                 self.assertEqual(health.remembered_encodes(root)[0], {}, text)
                 self.assertTrue(health.save(root, {**health.load(root), "verified": True}))
                 self.assertEqual(own_record(root), {**self.BLANK, "verified": True}, text)
-                self.assertEqual((root / health.NOTES[0]).read_text(), text)
+                self.assertFalse((root / health.NOTES[0]).exists(), text)
                 self.assertEqual(files_of(theirs.parent)[theirs.name], staged)
             # A folder that is still where it was prepared has its own record.
             (root / health.NOTES[0]).write_text(json.dumps({**note, "record": own.stem, "target": "ef" * 32}))
@@ -791,20 +791,25 @@ class SoundRecordTests(unittest.TestCase):
                 shutil.copytree(root, copy)
                 own, name = health.record_path(copy), f"{health.record_path(copy).stem}.1.fresh.json"
                 before, tree = files_of(theirs.parent), files_of(root)
+                earlier = health.load(copy)  # Of a library that was there before, or of none.
+                shutil.copy2(root / place, copy / place)
                 if had_one:  # Another library was at the copy's place before.
                     health.write_record(own, {**self.NEW, "other": True})
                     health.write_record(own.with_name(name), {"version": health.VERSION, "streams": {"streams/s/new.opus": [1, 2]}})
+                self.assertEqual(health.remembered_encodes(copy), ({}, []))
+                self.assertFalse(health.save(copy, earlier), "nothing is saved while it is in doubt")
                 self.assertEqual(own_record(copy), self.BLANK, "every stream is verified")
-                found, files = health.remembered_encodes(copy)
-                self.assertEqual((found, [path.name for path in files]), ({}, [name] if had_one else []))
-                self.assertTrue(health.save(copy, {**health.load(copy), "verified": True}, files))
+                self.assertFalse(own.with_name(name).exists())
+                self.assertFalse(health.save(copy, earlier), "nor what was read before over the new record")
+                self.assertTrue(health.save(copy, {**health.load(copy), "verified": True}, health.remembered_encodes(copy)[1]))
                 # From then on the copy has its own, and what its encoders leave.
                 self.assertEqual(own_record(copy), {**self.BLANK, "verified": True})
                 self.assertTrue(health.remember_encodes(copy, {"streams/s/mine.opus": [5, 6]}))
                 found, files = health.remembered_encodes(copy)
                 self.assertEqual(found, {"streams/s/mine.opus": [[5, 6]]})
                 self.assertTrue(health.save(copy, health.load(copy), files))
-                self.assertEqual(files_of(copy), tree, "the copy's note is not this move's to remove")
+                self.assertEqual(files_of(copy), {name: file for name, file in tree.items() if name != place})
+                self.assertEqual(files_of(root), tree, "the original's note is its own")
                 # The library it was copied from finds all of its own.
                 now = files_of(theirs.parent)
                 self.assertEqual({name: now.pop(name) for name in before}, before)
@@ -825,20 +830,28 @@ class SoundRecordTests(unittest.TestCase):
             (out / "linen/manifest.json").write_text(json.dumps({"streams": {stream: {key: report}}}))
             health.write_record(theirs, {**self.BLANK, "streams": {file: [*health.stamp(out / file), "ok"]}})
             copy = root.with_name("copy")
-            shutil.copytree(root, copy)
             stamp, data = health.stamp(out / file), (out / file).read_bytes()
             copied = copy / "audio/enhanced" / file
-            copied.write_bytes(data[:-200] + bytes(200))
-            os.utime(copied, ns=(stamp[1], stamp[1]))
-            self.assertEqual(health.stamp(copied), stamp)
-            for library, expected in ((root, []), (copy, [copied])):
+
+            def verify(library):
                 read, complete = [], audio.complete_opus
                 with (mock.patch.object(audio, "OUT", library / "audio/enhanced"), mock.patch.object(audio, "PUBLIC", library / "audio"),
                       mock.patch.object(audio, "complete_opus", side_effect=lambda path, *a, **k: read.append(path) or complete(path, *a, **k))):
                     audio.repair_streams()
-                self.assertEqual(read[:1], expected)
-            self.assertEqual(health.load(root)["streams"][file][2], "ok")
-            self.assertNotEqual(health.load(copy)["streams"][file][2], "ok")
+                return read[:1], health.load(library)["streams"][file][2]
+
+            # Copied again and again with the same note, sound and then damaged, always of one size and time.
+            for end in (data[-200:], bytes(200), data[-200:], bytes(200)):
+                shutil.rmtree(copy, ignore_errors=True)
+                shutil.copytree(root, copy)
+                copied.write_bytes(data[:-200] + end)
+                os.utime(copied, ns=(stamp[1], stamp[1]))
+                self.assertEqual(health.stamp(copied), stamp)
+                read, verdict = verify(copy)
+                self.assertEqual((read, verdict == "ok"), ([copied], any(end)))
+                if verdict == "ok":
+                    self.assertEqual(verify(copy), ([], "ok"), "verified once, not at every start")
+            self.assertEqual(verify(root), ([], "ok"))
 
     def test_an_older_verification_does_not_write_over_a_newer_library_s_record(self):
         for finished in (False, True):
@@ -862,6 +875,87 @@ class SoundRecordTests(unittest.TestCase):
                 health.settle(root, health.Handoff(theirs.with_name("no-such.json"), "cd" * 32))
                 self.assertEqual((root / health.NOTES[0]).exists(), not finished)
                 self.assertEqual(own_record(root), {**self.NEW, "newer": True})
+
+    def test_a_record_that_cannot_be_read_is_not_taken_for_none(self):
+        reading = Path.read_bytes
+        for cannot in (PermissionError(13, "held"), OSError(5, "input/output error"), None):
+            with self.subTest(cannot=cannot), self.moved(self.NEW) as (root, theirs):
+                path = health.record_path(root)
+                health.save(root, {**health.load(root), "newer": True}, health.remembered_encodes(root)[1])
+                self.assertIsNone(health.handoff(root), "settled: only the record says whose it is")
+                left = path.with_name(path.stem + ".2.fresh.json")
+                health.write_record(left, {"version": health.VERSION, "streams": {"streams/s/new.opus": [3, 4]}})
+                older = {**self.BLANK, "older": True}  # Of a library before the moves had ids.
+
+                def read(file):
+                    if file == path and cannot:
+                        raise cannot
+                    return reading(file)
+
+                if cannot is None:
+                    path.write_bytes(b'{"version": 2, "adop')
+                before = files_of(theirs.parent)
+                with mock.patch.object(Path, "read_bytes", read):
+                    self.assertFalse(health.save(root, older, [left]))
+                    if cannot:
+                        found = health.load(root)
+                        self.assertEqual(found, self.BLANK)
+                        self.assertFalse(health.save(root, found, [left]))
+                self.assertEqual(files_of(theirs.parent), before)
+                if cannot:
+                    self.assertFalse(health.save(root, older, [left]))
+                    self.assertEqual(own_record(root), {**self.NEW, "newer": True})
+                else:  # It never will be read again: the next to look starts over, and the older one is still refused.
+                    with mock.patch.object(health, "_hold", return_value=False):
+                        self.assertEqual(health.load(root), self.BLANK)
+                    self.assertEqual(files_of(theirs.parent), before)
+                    self.assertEqual(own_record(root), self.BLANK)
+                    self.assertFalse(health.save(root, older))
+                    self.assertTrue(health.save(root, health.load(root)))
+
+    def test_a_note_that_cannot_be_read_now_is_kept(self):
+        reading = Path.read_bytes
+        with self.moved(self.NEW) as (root, theirs):
+            before, tree = files_of(theirs.parent), files_of(root)
+
+            def read(file):
+                if file.name == health.NOTE:
+                    raise PermissionError(13, "held")
+                return reading(file)
+
+            with mock.patch.object(Path, "read_bytes", read):
+                found = health.load(root)
+                self.assertNotIn("streams", found)
+                self.assertFalse(health.save(root, found))
+            self.assertEqual((files_of(theirs.parent), files_of(root)), (before, tree))
+            self.assertEqual(own_record(root), self.NEW)
+
+    def test_temporaries_behind_a_link_are_not_this_folder_s(self):
+        part, bank_part = f".{'ab' * 16}.part", f".bfe-bank-{'a' * 8}.part"
+        with tempfile.TemporaryDirectory() as directory:
+            for number, linked in enumerate(("audio", "audio/enhanced", "audio/enhanced/streams", "audio/linen")):
+                root, outside = Path(directory) / f"library {number}", Path(directory) / f"other drive {number}"
+                for folder in ("audio/enhanced/streams/era", "audio/linen"):
+                    (root / folder).mkdir(parents=True)
+                for file in (f"audio/enhanced/{part}", f"audio/enhanced/streams/era/{part}", f"audio/linen/{bank_part}"):
+                    (root / file).write_text("x")
+                every = files_of(root)
+                (root / linked).rename(outside)
+                link_folder(outside, root / linked)
+                before = files_of(outside)
+                self.assertTrue(before)
+                self.assertEqual(files_of(root / linked), before, "the link does lead there")
+                health.clean_temporaries(root / "audio/enhanced")
+                health.clean_original_temporaries(root / "audio")
+                self.assertEqual(files_of(outside), before, linked)
+                left = [name for name in every if not name.startswith(linked + "/") and (root / name).exists()]
+                self.assertEqual(left, [], "the folder's own go")
+                # Without the link all of them are its own.
+                os.unlink(root / linked) if (root / linked).is_symlink() else os.rmdir(root / linked)
+                outside.rename(root / linked)
+                health.clean_temporaries(root / "audio/enhanced")
+                health.clean_original_temporaries(root / "audio")
+                self.assertEqual(files_of(root), {}, linked)
 
     def test_processes_change_one_record_in_turn(self):
         with self.moved(self.NEW) as (root, theirs):
@@ -912,15 +1006,20 @@ class SoundRecordTests(unittest.TestCase):
                     (outside / "kept").write_text("x")
                     before, staged = files_of(outside), files_of(theirs.parent)[theirs.name]
                     self.assertIsNone(health.own_file(root, place))
+                    records = files_of(theirs.parent)
                     for turn in range(2):
-                        record = health.load(root)
                         if there:  # What it says is not gone by, but the folder's own record could be an older library's.
-                            self.assertEqual(own_record(root), {**self.BLANK, "turn": 0} if turn else self.BLANK)
+                            self.assertEqual(own_record(root), self.BLANK)
+                            self.assertEqual(health.remembered_encodes(root), ({}, []))
+                            self.assertFalse(health.save(root, health.load(root)))
+                            self.assertFalse(health.save(root, self.BLANK), "nor one of before the moves had ids")
+                            self.assertEqual(files_of(theirs.parent), records)
                         else:
                             self.assertIsNone(health.handoff(root))
-                        self.assertTrue(health.save(root, {**record, "turn": turn}, health.remembered_encodes(root)[1]))
+                            self.assertTrue(health.save(root, {**health.load(root), "turn": turn}, health.remembered_encodes(root)[1]))
+                            self.assertEqual(own_record(root)["turn"], turn)
                         health.settle(root, health.Handoff(theirs.with_name("no-such.json"), "cd" * 32))
-                        self.assertEqual(own_record(root)["turn"], turn)
+                        records = files_of(theirs.parent)
                     self.assertEqual(files_of(outside), before)
                     self.assertEqual(files_of(theirs.parent)[theirs.name], staged)
 
@@ -932,7 +1031,7 @@ class SoundRecordTests(unittest.TestCase):
             (root / health.NOTES[0]).symlink_to(outside)
             before = outside.read_bytes()
             self.assertEqual(own_record(root), self.BLANK)
-            self.assertTrue(health.save(root, health.load(root)))
+            self.assertFalse(health.save(root, health.load(root)))
             health.settle(root, health.Handoff(root / "no-such.json", "cd" * 32))
             self.assertEqual(outside.read_bytes(), before)
             self.assertTrue((root / health.NOTES[0]).is_symlink())

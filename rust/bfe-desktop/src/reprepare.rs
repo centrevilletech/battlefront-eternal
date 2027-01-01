@@ -1768,16 +1768,14 @@ fn commit_staged_with_record(
         .map_err(|e| format!("Could not create {}: {e}", holder.display()))?;
     // Held from the note to the record, so no other move and no tool comes between: what it finds in
     // the library's place is then all the old library's or all the new one's.
-    let held = match records.map(Records::hold).transpose() {
-        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
-            return Err("Another program is still working on this computer's game sound. Your existing library was kept.".to_string());
-        }
-        Err(e) => {
-            eprintln!("game content: the records of verified sound cannot be held ({e}); the tools move this library's");
-            None
-        }
-        Ok(held) => held,
-    };
+    let held = records.map(Records::hold).transpose().map_err(|e| {
+        let why = if e.kind() == std::io::ErrorKind::TimedOut {
+            "Another program is still working on this computer's game sound".to_string()
+        } else {
+            format!("Could not use the records of this computer's game sound in {} ({e})", records.unwrap_or(stage_dir).display())
+        };
+        format!("{why}. Your existing library was kept.")
+    })?;
     let target = records.and_then(|_| sound_health::key_of(&place));
     // Noted in the staged folder, so it holds from the moment that is the library.
     let note = match &target {
@@ -2397,6 +2395,12 @@ mod tests {
         let _ = fs::remove_dir_all(&outer);
     }
 
+    fn files_below(folder: &Path) -> Vec<PathBuf> {
+        let mut paths: Vec<_> = fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()).collect();
+        paths.sort();
+        paths.into_iter().flat_map(|path| if path.is_dir() { files_below(&path) } else { vec![path] }).collect()
+    }
+
     /// The library that is replaced has a note of another library's move, being a copy of it, or its
     /// sound behind a link. What is not its own is as it was after the swap, and another program that
     /// has the records keeps the swap from starting.
@@ -2437,11 +2441,21 @@ mod tests {
             fs::write(&of_stage, r#"{"version":2}"#).unwrap();
             let commit = || commit_staged_with_record(&stage, &live, family, None, Some(&records));
 
+            let whole = |root: &Path| files_below(root).into_iter().map(|path| (fs::read(&path).unwrap(), path)).collect::<Vec<_>>();
+            let before = (whole(&live), whole(&stage));
+            let refused = |why: &str| {
+                let error = commit().unwrap_err();
+                assert!(error.contains(why) && error.contains("Your existing library was kept"), "{case}: {error}");
+                assert!((whole(&live), whole(&stage)) == before && of_stage.is_file(), "{case}: {why}");
+            };
             let held = Records::hold(&records).unwrap();
-            let error = commit().unwrap_err();
-            assert!(error.contains("Your existing library was kept"), "{case}: {error}");
-            assert!(place.is_file() && of_stage.is_file() && stage.is_dir(), "{case}");
+            refused("Another program");
             drop(held);
+            // The lock cannot even be opened: nothing is swapped without it.
+            fs::remove_file(records.join(".lock")).unwrap();
+            fs::create_dir(records.join(".lock")).unwrap();
+            refused("Could not use the records");
+            fs::remove_dir(records.join(".lock")).unwrap();
 
             commit().unwrap();
             assert!(!stage.exists() && !of_stage.exists() && records.join(format!("{own}.json")).is_file(), "{case}");

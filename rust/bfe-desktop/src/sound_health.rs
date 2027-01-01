@@ -6,7 +6,7 @@
 //! goes by what the replaced library had left to try again.
 //!
 //! Before the swap the staged folder is given a note naming its record and the place it is moved to
-//! ([`Records::offer`]). The note is with the Enhanced sound the record is about, so the two move into
+//! ([`offer`]). The note is with the Enhanced sound the record is about, so the two move into
 //! place in one step, and from then on the note says whose record is the library's own, wherever the
 //! program stops. [`Records::accept`] then writes the record under the library's own name, in one step
 //! and with the note's id in it (`adopted`): that id is what tells it from the record of the library
@@ -18,7 +18,8 @@
 //! library's own record is the replaced library's.
 //!
 //! A note holds only in the place it names. In a copy of a library it is another library's: nothing
-//! it names is read or removed for the copy, whose sound the tools verify from the start. `adopted`
+//! it names is read or removed for the copy, whose sound the tools verify from the start
+//! (`zero_sound_health.start_over`, which ends with the copy's own note). `adopted`
 //! stays in the record, so a program that read it before the library was replaced again cannot write
 //! over the newer one. Whoever changes the records, here or in the tools, holds their lock
 //! ([`Records::hold`]) from looking at the note to the last change.
@@ -253,7 +254,15 @@ impl Records {
             return;
         }
         let (staged, live) = (record_file(&self.folder, &note.record), record_file(&self.folder, &own));
-        if !read(&live).is_ok_and(|record| record.get("adopted").and_then(Value::as_str) == Some(note.id.as_str())) {
+        let there = match read(&live) {
+            Ok(record) => record,
+            // It can be this library's already, with more in it than the one it was made from.
+            Err(error) => {
+                eprintln!("game content: the library's sound record could not be read yet ({error})");
+                return;
+            }
+        };
+        if there.get("adopted").and_then(Value::as_str) != Some(note.id.as_str()) {
             // Written also when it is empty: without a record under the name used now, the tools would
             // look for one of the replaced library's under an earlier spelling of the name.
             let given = read(&staged).and_then(|mut record| {
@@ -350,7 +359,8 @@ pub(crate) mod tests {
         let script = "import json, pathlib, sys; sys.path.insert(0, sys.argv[1]); import zero_sound_health as h\n\
                       root = pathlib.Path(sys.argv[2])\n\
                       print(json.dumps([h.record_path(root).stem, {k: v for k, v in h.load(root).items() if k != 'adopted'}, sorted(h.remembered_encodes(root)[0])]))";
-        serde_json::from_str(&run_tools(records, script, &[root.to_str().unwrap()])).unwrap()
+        let said = run_tools(records, script, &[root.to_str().unwrap()]);
+        serde_json::from_str(said.lines().last().unwrap()).unwrap()
     }
 
     /// The records' folder as the tools have it in the cache folder `cache`.
@@ -546,9 +556,10 @@ pub(crate) mod tests {
         }
     }
 
-    /// The record's new name is taken by something that cannot be replaced.
+    /// The record there cannot be read: it could be the library's own by now, so neither this program
+    /// nor the tools go by the one it is made from. Nor is anything given when that one cannot be read.
     #[test]
-    fn a_record_that_cannot_be_moved_is_still_the_one_the_tools_read() {
+    fn a_record_that_cannot_be_read_is_left_as_it_is() {
         for record in [Some(STAGED), None] {
             let (swap, note) = Swap::new((record, true), (Some(REPLACED), false));
             let live = record_file(&swap.records, &swap.to);
@@ -557,14 +568,49 @@ pub(crate) mod tests {
             let expected = (record.map_or(blank(), parsed), vec!["stage".to_string()]);
             accept(&swap.records, &swap.live, &note);
             assert_eq!(offered(&swap.live).as_ref(), Some(&note), "left for the tools");
-            assert_eq!(swap.finds(), expected);
+            assert_eq!(swap.finds(), (blank(), expected.1.clone()));
             fs::remove_dir_all(&live).unwrap();
+            assert_eq!(swap.finds(), expected);
+            let staged = record_file(&swap.records, &swap.from);
+            let _ = fs::remove_file(&staged);
+            fs::create_dir(&staged).unwrap();
+            accept(&swap.records, &swap.live, &note);
+            assert!(!live.exists() && offered(&swap.live).as_ref() == Some(&note));
+            fs::remove_dir(&staged).unwrap();
+            if let Some(record) = record {
+                fs::write(&staged, record).unwrap();
+            }
             accept(&swap.records, &swap.live, &note);
             assert_eq!(swap.finds(), expected);
             swap.tools_save(true);
             assert_eq!(swap.finds(), (with_saved(expected.0), vec![]));
             assert_eq!(offered(&swap.live), None);
         }
+    }
+
+    /// The tools gave the library its record already and saved more in it. Another program has it for a
+    /// moment so that it cannot be read, but could be replaced: it is not.
+    #[test]
+    fn a_record_that_cannot_be_read_now_is_not_replaced() {
+        let (swap, note) = Swap::new((Some(STAGED), true), (Some(REPLACED), false));
+        swap.tools_save(false);
+        let (live, before) = (record_file(&swap.records, &swap.to), named(&swap.records));
+        #[cfg(windows)]
+        let held = std::os::windows::fs::OpenOptionsExt::share_mode(fs::OpenOptions::new().read(true), 4).open(&live).unwrap(); // FILE_SHARE_DELETE
+        #[cfg(unix)]
+        let old = fs::metadata(&live).unwrap().permissions();
+        #[cfg(unix)]
+        fs::set_permissions(&live, std::os::unix::fs::PermissionsExt::from_mode(0)).unwrap();
+        if fs::read(&live).is_err() { // The superuser reads it all the same.
+            accept(&swap.records, &swap.live, &note);
+        }
+        #[cfg(windows)]
+        drop(held);
+        #[cfg(unix)]
+        fs::set_permissions(&live, old).unwrap();
+        assert_eq!(named(&swap.records), before);
+        assert_eq!(offered(&swap.live), Some(note));
+        assert_eq!(swap.finds(), (with_saved(parsed(STAGED)), vec!["stage".to_string()]));
     }
 
     /// Something the replaced library's encoders left, or the staged record itself, cannot be
@@ -649,8 +695,10 @@ pub(crate) mod tests {
                           root = pathlib.Path(sys.argv[2])\n\
                           assert h.save(root, {**h.load(root), 'saved': True}, h.remembered_encodes(root)[1])";
             run_tools(&swap.records, script, &[copy.to_str().unwrap()]);
-            assert_eq!(tools_find(&swap.records, &copy), (own, with_saved(blank()), vec![]));
-            assert_eq!((offered(&copy).as_ref(), offered(&swap.live).as_ref()), (Some(&note), Some(&note)));
+            assert_eq!(tools_find(&swap.records, &copy), (own.clone(), with_saved(blank()), vec![]));
+            assert_eq!((offered(&copy), offered(&swap.live).as_ref()), (None, Some(&note)), "only the copy's own is done with");
+            let of_others = |files: Vec<(String, String)>| files.into_iter().filter(|(name, _)| !name.starts_with(&own)).collect::<Vec<_>>();
+            assert_eq!(of_others(named(&swap.records)), of_others(before));
             // The original is given its own all the same.
             accept(&swap.records, &swap.live, &note);
             assert_eq!(swap.finds(), (record.map_or(blank(), parsed), vec!["stage".to_string()]));
@@ -724,11 +772,13 @@ pub(crate) mod tests {
         link_folder(&outside, &swap.live.join("audio"));
         let (before, records) = (files_of(&outside), named(&swap.records));
         accept(&swap.records, &swap.live, &note);
-        assert_eq!((files_of(&outside), named(&swap.records)), (before.clone(), records));
         assert_eq!(swap.finds(), (blank(), vec![]), "verified from the start: the record there can be the old library's");
-        swap.tools_save(true);
-        assert_eq!(swap.finds(), (with_saved(blank()), vec![]));
-        assert_eq!(files_of(&outside), before);
+        let script = "import pathlib, sys; sys.path.insert(0, sys.argv[1]); import zero_sound_health as h\n\
+                      root = pathlib.Path(sys.argv[2])\n\
+                      print(h.save(root, h.load(root)))";
+        let said = run_tools(&swap.records, script, &[swap.live.to_str().unwrap()]);
+        assert_eq!(said.lines().last(), Some("False"));
+        assert_eq!((files_of(&outside), named(&swap.records)), (before, records));
     }
 
     /// Many at once write one file: each through a file of its own, so what is there is always whole.

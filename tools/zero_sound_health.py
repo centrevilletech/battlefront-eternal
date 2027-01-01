@@ -118,23 +118,38 @@ def _hold(handle):
         time.sleep(.02)
 
 
-def own_file(root, place):
-    """The file `place` of the prepared folder `root`, None unless it is a plain file and every folder on the way
-    one of `root` itself: what is behind a link (a junction too) is not this folder's. Looked up at each call,
-    before each reading and removal."""
-    path = root.resolve()
-    *folders, name = place.split("/")
+def own_folder(root, rel):
+    """The folder `rel` of the prepared folder `root`, None unless it and every folder on the way are `root`'s own:
+    what is behind a link (a junction too) is not this folder's. Looked up at each call, before each reading and
+    removal."""
     try:
-        for part in folders:
+        path = root.resolve()
+        for part in rel.split("/"):
             path /= part
             info = os.lstat(path)
             if is_link(info) or not stat.S_ISDIR(info.st_mode):
                 return None
-        path /= name
-        info = os.lstat(path)
-        return path if stat.S_ISREG(info.st_mode) and not is_link(info) else None
+        return path
     except OSError:
         return None
+
+
+def own_file(root, place):
+    """The plain file `place` of the prepared folder `root`, None when there is none of its own (own_folder)."""
+    folder, name = place.rsplit("/", 1)
+    folder = own_folder(root, folder)
+    try:
+        return folder / name if folder and stat.S_ISREG(os.lstat(folder / name).st_mode) and not linked(folder / name) else None
+    except OSError:
+        return None
+
+
+def linked(path):
+    """Whether `path` is a link, or cannot be told not to be one."""
+    try:
+        return is_link(os.lstat(path))
+    except OSError:
+        return True
 
 
 def is_link(info):
@@ -142,16 +157,33 @@ def is_link(info):
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0) & 0x20000000)
 
 
+def note_bytes(root, place):
+    """The note `place`, None when it is not this folder's own (own_file) or cannot be read now."""
+    path = own_file(root, place)
+    try:
+        return retried(path.read_bytes) if path else None
+    except OSError:
+        return None
+
+
 def read_note(root, place):
     """What the note `place` says: the record's name, that of the place the folder is moved to, and the move's id.
     None when it cannot be read or says something else."""
-    path = own_file(root, place)
     try:
-        note = json.loads(retried(path.read_bytes)) if path else None
+        note = json.loads(note_bytes(root, place))
         said = note["record"], note["target"], note["id"]
         return said if all(re.fullmatch(r"[0-9a-f]{64}", text) for text in said) else None
-    except (OSError, ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError):
         return None
+
+
+def note_place(root):
+    """The place of the first note there is, whatever it is: the nearest to the sound counts."""
+    return next((place for place in NOTES if os.path.lexists(root / place)), None)
+
+
+# There is a note, and it gives the folder nothing (handoff).
+DOUBT = Handoff(None, None)
 
 
 def handoff(root):
@@ -163,48 +195,74 @@ def handoff(root):
     Otherwise it is of the library that was replaced, and so is always what encoders left beside it: this
     folder's encoders go on leaving theirs beside the record the note names.
 
-    The path is None where there is a note that gives this folder nothing: one that names another place, as in a
-    copy of a library, one that does not read, or one behind a link. The record it names is another library's and
-    is left alone, and so is the note. Nor is the folder's own record known to be of these files, and a copy can
-    have another file's size and time, so the sound is verified from the start. The record that saves has the id
-    given here, which is made from the note, and is trusted again."""
-    path = record_path(root)
-    place = next((place for place in NOTES if os.path.lexists(root / place)), None)
+    DOUBT for a note that names another place, as in a copy of a library, that does not read, or that is behind a
+    link. The record it names is another library's and is left alone. Nor is the folder's own record known to be of
+    these files: a copy can have another file's size and time. So while the note is there no record is gone by and
+    none is saved (start_over)."""
+    place = note_place(root)
     if place is None:
         return None
-    note = read_note(root, place)
+    path, note = record_path(root), read_note(root, place)
     if note and note[0] == path.stem:
         return None
-    if note and note[1] == path.stem:
-        return Handoff(path.with_name(note[0] + ".json"), note[2])
-    return Handoff(None, hashlib.sha256("\n".join(note or (place,)).encode()).hexdigest())
+    return Handoff(path.with_name(note[0] + ".json"), note[2]) if note and note[1] == path.stem else DOUBT
 
 
 def read_record(path):
+    """The record at `path`, {} when there is none. An OSError or a ValueError when there is one that cannot be read:
+    which library it is of is not known then, and it is not the same as none."""
     try:
-        record = json.loads(path.read_bytes())
-    except (OSError, ValueError):
+        record = json.loads(retried(path.read_bytes))
+    except FileNotFoundError:
         return {}
-    return record if isinstance(record, dict) else {}
+    if not isinstance(record, dict):
+        raise ValueError("not a record")
+    return record
 
 
 def load(root):
     """The folder's record. Its "adopted" is the move that put the library in its place (handoff), also after the
     note is gone: save() goes by it."""
-    with records_lock(record_path(root).parent, create=False):  # Read also where nothing can be written.
-        return current(root, handoff(root))
+    path = record_path(root)
+    with records_lock(path.parent, create=note_place(root) is not None) as held:  # Read also where nothing can be written.
+        given = handoff(root)
+        try:
+            if given != DOUBT:
+                return current(root, given)
+        except OSError as error:  # It may read the next time. Until then nothing is known of the sound.
+            print(f"Could not read the record of verified sound: {error}")
+            return {"version": VERSION, **({"adopted": given.id} if given else {})}
+        except ValueError as error:  # It never will.
+            print(f"The record of verified sound is damaged: {error}")
+        return start_over(root) if held else {"version": VERSION}
 
 
 def current(root, given):
+    """The record that `given`, not DOUBT, leaves the folder. Raises what read_record does."""
     path = record_path(root)
     record = read_record(path)
     if given and record.get("adopted") != given.id:
-        record = {**(read_record(given.path) if given.path else {}), "adopted": given.id}
-    elif not given and not path.exists():
+        record = {**read_record(given.path), "adopted": given.id}
+    elif not given and not record:
         record = read_record(earlier_path(root))
     if record.get("version") == VERSION:
         return record
     return {"version": VERSION, **({"adopted": record["adopted"]} if "adopted" in record else {})}
+
+
+def start_over(root):
+    """With the records held: a folder whose record is in doubt gets an empty one, as of a move of its own, so that
+    everything is verified and nothing read before is saved over it. Then what is beside the record goes, and last
+    the note, when it is a plain file of this folder that was read: a copy made here later brings another, and
+    starts over again. One that is behind a link or cannot be read stays, and with it the doubt."""
+    path, place = record_path(root), note_place(root)
+    record = {"version": VERSION, "adopted": uuid4().hex + uuid4().hex}
+    if place and note_bytes(root, place) is None:
+        print(f"All sound is verified again: {root / place} cannot be read or is behind a link, and says whose the record is")
+        return record
+    if write_record(path, record) and forget_encodes(fresh_files(path)) and place and (note := own_file(root, place)):
+        forget_encodes([note])
+    return record
 
 
 def can_record(root):
@@ -241,33 +299,31 @@ def retry_later(audio, reason):
 
 def save(root, record, taken=()):
     """Whether the record was written: the next load gives it, whatever else is still to be done. `record`: one
-    load() gave, changed. It is not written when the library was replaced since: the record is then about files
-    that are gone. `taken`: what encoders left (remembered_encodes) that the record now has."""
+    load() gave, changed. It is not written when the library was replaced since, or when that cannot be told: the
+    record is then about files that are gone. `taken`: what encoders left (remembered_encodes) that the record now has."""
     path = record_path(root)
     with records_lock(path.parent) as held:
         if not held:
             print("Could not remember sound verification: the records are in use or cannot be written")
             return False
         given = handoff(root)
-        if record.get("adopted") != current(root, given).get("adopted"):
-            print("The library was replaced while its sound was verified: the new one is verified on its own")
+        try:
+            # A folder in doubt has no move a record could be of, also where the record has none.
+            move = given.id if given else current(root, None).get("adopted")
+        except (OSError, ValueError) as error:
+            print(f"Could not remember sound verification: the record there cannot be read ({error})")
             return False
-        # With no record to go by, neither is what was left beside it: that could be another library's.
-        if doubtful(path, given) and not forget_encodes(fresh_files(path)):
+        if given == DOUBT or record.get("adopted") != move:
+            print("The library was replaced while its sound was verified: the new one is verified on its own")
             return False
         if not write_record(path, record):
             return False
         forget_encodes(taken)
-        if given and given.path:
+        if given:
             settle(root, given)
         if (earlier := earlier_path(root)) != path:
             forget_encodes([earlier])
         return True
-
-
-def doubtful(path, given):
-    """Whether the note gives the folder no record and none was saved since (handoff)."""
-    return bool(given) and given.path is None and read_record(path).get("adopted") != given.id
 
 
 def settle(root, given):
@@ -307,7 +363,7 @@ def remember_encodes(root, verified):
 def fresh_owner(root):
     """The record that what this folder's encoders leave is beside (handoff)."""
     given = handoff(root)
-    return given.path if given and given.path else record_path(root)
+    return given.path if given and given != DOUBT else record_path(root)
 
 
 def fresh_files(path):
@@ -317,15 +373,11 @@ def fresh_files(path):
 
 def remembered_encodes(root):
     """({file: [[size, time], ...]}, the files read): what remember_encodes kept and no verification has taken
-    into the record yet. Files of a folder whose record is in doubt are only listed: they go with the next save."""
+    into the record yet. None of a folder in doubt (handoff): they can be another library's."""
     found, read = {}, []
-    path = record_path(root)
-    with records_lock(path.parent, create=False):
-        parts, doubt = fresh_files(fresh_owner(root)), doubtful(path, handoff(root))
+    with records_lock(record_path(root).parent, create=False):
+        parts = [] if handoff(root) == DOUBT else fresh_files(fresh_owner(root))
     for part in parts:
-        read.append(part)
-        if doubt:
-            continue
         try:
             data = json.loads(part.read_bytes())
             rows = data["streams"].items() if data["version"] == VERSION else ()
@@ -333,6 +385,7 @@ def remembered_encodes(root):
                 found.setdefault(name, []).append(value)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass  # Its streams are read again.
+        read.append(part)
     return found, read
 
 
@@ -471,16 +524,16 @@ def old_manifest_directory(rel):
 
 def clean_original_temporaries(audio):
     """Remove only staging files in the original banks, with the preparation lock held."""
-    if audio.is_symlink():
+    if own_folder(audio.parent, audio.name) is None:
         return
     for directory, children, files in os.walk(audio):
         folder = Path(directory)
         if folder == audio:
-            children[:] = [name for name in children if name != "enhanced"]
+            children[:] = [name for name in children if name != "enhanced" and not linked(folder / name)]
         else:
             for name in children:
                 path = folder / name
-                if not old_manifest_directory(path.relative_to(audio.parent).as_posix()) or path.is_symlink():
+                if not old_manifest_directory(path.relative_to(audio.parent).as_posix()) or linked(path):
                     continue
                 try:
                     entries = list(path.iterdir())
@@ -501,10 +554,11 @@ def clean_original_temporaries(audio):
 
 
 def clean_temporaries(enhanced):
-    """Called under the preparation lock before starting any encoders."""
-    if enhanced.is_symlink():
-        return
-    for directory, _, files in os.walk(enhanced):
+    """Called under the preparation lock before starting any encoders, for `audio/enhanced` of a prepared folder. What
+    is behind a link, there or on the way, is not entered."""
+    folder = own_folder(enhanced.parents[1], f"{enhanced.parent.name}/{enhanced.name}")
+    for directory, children, files in os.walk(folder) if folder else ():
+        children[:] = [name for name in children if not linked(Path(directory) / name)]
         for name in files:
             if (re.fullmatch(r"\.[0-9a-f]{32}\.(?:part|opus)", name)
                     or re.fullmatch(r"[^/]+\.json\.[a-z0-9_]{8}\.part", name)):
