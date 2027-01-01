@@ -104,6 +104,13 @@ class SelectTest(unittest.TestCase):
         self.assertEqual((chosen["test"], chosen["clippy-budget"], chosen["determinism"]), ([], [], []))
         self.assertEqual(select("tools/prepare.py")["python"], ["1"])
 
+    def test_the_policy_checks_own_tests_run_only_when_a_file_they_read_changed(self):
+        self.assertEqual(select("rust/bfe-wide/src/lib.rs")["policy-tests"], ["0"])
+        self.assertEqual(select("docs/development.md")["policy-tests"], ["0"])
+        for path in ("build/ci/linux.sh", ".github/workflows/ci.yml", "rust/rust-toolchain.toml",
+                     "rust-toolchain.toml"):
+            self.assertEqual(select(path)["policy-tests"], ["1"], path)
+
 
 def write_executable(path, text):
     path.write_text(text, encoding="utf-8")
@@ -141,7 +148,8 @@ class QuickShTest(unittest.TestCase):
             (Path(entry["manifest_path"]).parent / "lib.rs").write_text("// one\n")
         (self.tmp / "metadata.json").write_text(json.dumps(metadata))
         for script in ("policy.sh", "check-generated.sh"):
-            write_executable(tree / "build/ci" / script, f"echo {script} >> \"$QUICK_LOG\"\n")
+            write_executable(tree / "build/ci" / script,
+                             f"echo {script} ${{BFE_POLICY_TOOL_TESTS:-unset}} >> \"$QUICK_LOG\"\n")
         for script, body in (("clippy_budget.py", "log()"), ("python-tests.py", "log()"),
                              ("run-tests.py", RUN_TESTS)):
             write_executable(tree / "build/ci" / script, LOGGER.format(name=script, body=body))
@@ -192,6 +200,12 @@ class QuickShTest(unittest.TestCase):
                 self.assertTrue(call.endswith(f" | toolchain={pin} debug= target="), call)
         self.assertIn("<== Tests:", result.stdout)
         self.assertIn("==> Budgets (at ", result.stdout)
+        self.assertIn("policy.sh 0", calls)
+
+    def test_a_change_to_the_ci_scripts_runs_the_policy_checks_own_tests(self):
+        result, calls = self.run_quick(change="build/ci/notes.txt")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("policy.sh 1", calls)
 
     def test_parallel_builds_the_budgets_in_their_own_folder(self):
         result, calls = self.run_quick("--parallel")

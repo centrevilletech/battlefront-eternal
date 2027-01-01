@@ -13,6 +13,7 @@ Prints one line per item, the key first:
   clippy-budget CRATES   the budgeted crates a change can affect, or all of them
   determinism CRATES     the determinism budget's crates a change can affect, or all of them
   python 0|1       a Python file changed
+  policy-tests 0|1 a file the policy's own tests read changed (build/, .github/ or a toolchain pin)
 
 A crate's lint counts depend only on its own sources, the workspace crates it builds with and
 inputs that make "all" true, so the budgets measure only the crates that build with a changed
@@ -34,6 +35,8 @@ BUDGET_INPUTS = ("build/ci/budgets.py", "build/ci/lints.py", "build/ci/clippy_bu
                  "build/ci/determinism.py", "build/ci/emit-mir.py", "build/ci/clippy-budget.json",
                  "build/ci/determinism-budget.json", "build/ci/determinism/", "build/ci/linux.sh",
                  "rust/clippy.toml", "rust/.clippy.toml")
+# What the tests of the policy checks (build/ci/test_*.py) read: the CI scripts and the pins.
+POLICY_TEST_INPUTS = ("build/", ".github/", "rust-toolchain.toml", "rust/rust-toolchain.toml")
 UI_TREES = ("rust/bfe-ui/", "rust/bfe-client/ui/")
 UI_FEATURE = "bfe-ui/game"
 UI_REQUIRED = "bfe-ui test menu_layout"
@@ -117,6 +120,7 @@ def select(paths, crates, strict, budgeted):
         "clippy-budget": sorted(clippy_owners),
         "determinism": sorted(lib_owners),
         "python": ["1" if any(path.endswith(".py") for path in paths) else "0"],
+        "policy-tests": ["1" if any(path.startswith(POLICY_TEST_INPUTS) for path in paths) else "0"],
     }
 
 

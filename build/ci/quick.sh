@@ -5,7 +5,8 @@
 #   bash build/ci/quick.sh [--parallel] [BASE]
 #
 # BASE is the commit to compare with (default: where the branch left origin/main). Runs:
-#   - the repository policy (game files, the unsafe and 64-bit budget, the released battle table)
+#   - the repository policy (game files, the unsafe and 64-bit budget, the released battle table),
+#     with the tests of the policy checks when build/, .github/ or a toolchain pin changed
 #   - the generated Rust files against their generators (cargo xtask check)
 #   - Clippy with -D warnings on the changed crates of the strict list in build/ci/linux.sh, and
 #     the simulation's floating-point lint when sim changed
@@ -79,7 +80,7 @@ strict="$(sed -n '/^strict_clippy_crates=(/,/^)/p;/^wave_crates=(/,/^)/p' build/
 pre_hygiene="$(sed -n '/^pre_hygiene_crates=(/,/^)/p' build/ci/linux.sh | grep -E '^  [a-z0-9-]+$' | tr -d ' ')"
 
 test_crates=() features=() required=() extra=() strict_crates=() budget_crates=() determinism_crates=()
-all_crates=0 python_changed=0
+all_crates=0 python_changed=0 policy_tests=1
 while read -r key values; do
   words=()
   if [[ -n "${values}" ]]; then read -r -a words <<<"${values}"; fi
@@ -93,6 +94,7 @@ while read -r key values; do
     clippy-budget) budget_crates=(${words[@]+"${words[@]}"}) ;;
     determinism) determinism_crates=(${words[@]+"${words[@]}"}) ;;
     python) python_changed="${values}" ;;
+    policy-tests) policy_tests="${values}" ;;
   esac
 done < <(printf '%s\n' "${changed}" |
   python3 build/ci/quick_select.py --strict "$(echo ${strict})" --budgeted "$(echo ${pre_hygiene})")
@@ -102,7 +104,8 @@ fi
 echo "crates to test: ${test_crates[*]:-none}${features[*]:+ (features ${features[*]})}"
 
 step "Repository policy"
-bash build/ci/policy.sh
+# The policy's own tests check the CI scripts: they run when a file they read changed.
+BFE_POLICY_TOOL_TESTS="${policy_tests}" bash build/ci/policy.sh
 
 step "Generated Rust files"
 bash build/ci/check-generated.sh

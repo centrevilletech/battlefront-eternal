@@ -8,8 +8,13 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 base="$(bash build/ci/policy-base.sh)"
 echo "policy base: ${base}"
 
-echo "==> Tests of the policy checks"
-python3 -m unittest discover --start-directory build/ci --pattern 'test_*.py'
+# build/ci/quick.sh sets BFE_POLICY_TOOL_TESTS=0 when no file these tests read changed.
+if [[ "${BFE_POLICY_TOOL_TESTS:-1}" == 0 ]]; then
+  echo "==> Tests of the policy checks: skipped, no file under build/ or .github/ and no toolchain pin changed"
+else
+  echo "==> Tests of the policy checks"
+  python3 -m unittest discover --start-directory build/ci --pattern 'test_*.py'
+fi
 
 echo "==> Unsafe and 64-bit integer budget (build/ci/source-budget.json)"
 python3 build/ci/source-policy.py --base "${base}"
