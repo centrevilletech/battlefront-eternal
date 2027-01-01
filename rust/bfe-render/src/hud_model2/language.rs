@@ -45,14 +45,20 @@ impl Language {
             let mut list: Vec<_> = self.entries()
                 .filter(|(key, text)| key.len() <= LONGEST_LABEL && !key.contains(['{', '|']) && !text.trim().is_empty())
                 .map(|(key, text)| Respelled { key, text, raised: OnceLock::new() }).collect();
-            // Of two spellings the one in capitals comes first.
+            // Keep alternate spellings together in a deterministic order.
             list.sort_unstable_by(|a, b| capitals(a.key).cmp(capitals(b.key)).then(a.key.cmp(b.key)));
             list
         });
         let at = list.partition_point(|entry| capitals(entry.key).lt(capitals(key)));
-        let entry = list.get(at).filter(|entry| capitals(entry.key).eq(capitals(key)))?;
-        let [wanted, held] = [key, entry.key].map(|text| !text.contains(char::is_lowercase));
+        // A heading and a label can have different translations, even with the same English words.
+        let wanted = !key.contains(char::is_lowercase);
+        let mut matches = list[at..].iter().take_while(|entry| capitals(entry.key).eq(capitals(key)));
+        let entry = matches.next()?;
+        let held = !entry.key.contains(char::is_lowercase);
         if wanted == held { return Some(entry.text); }
+        if let Some(other) = matches.find(|other| other.key.contains(char::is_lowercase) == held) {
+            return Some(other.text);
+        }
         Some(entry.raised.get_or_init(|| if wanted {
             bfe_family::casing::uppercase(entry.text, self.code)
         } else {
@@ -252,6 +258,14 @@ mod tests {
         assert!(raised != held && raised.to_uppercase() == held, "{raised}");
         assert!(french.lookup("No such label").is_none() && french.lookup("0:07").is_none());
         assert!(ALL[0].lookup("DAGOBAH").is_none());
+    }
+
+    #[test]
+    fn mixed_case_prefers_the_mixed_case_translation() {
+        let german = match_locale("de").unwrap();
+        for key in ["Capture The Flag", "capture the flag"] {
+            assert_eq!(german.lookup(key), german.lookup("Capture the Flag"));
+        }
     }
 
     #[test]

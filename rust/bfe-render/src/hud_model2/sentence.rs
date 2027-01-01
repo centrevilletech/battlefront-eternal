@@ -78,6 +78,13 @@ fn learn(lang: Language) -> Spelling {
             _ => {}
         }
     }
+    // Uppercasing loses the distinction between ss and ß. Some labels have no
+    // sentence elsewhere in the catalogue to tell us which spelling to use.
+    if german {
+        for word in ["Fuß", "Größe", "Gefechtsgröße", "Fenstergröße", "Außenansicht", "Außenposten", "Rebellenaußenposten"] {
+            out.words.insert(word.to_uppercase(), word.into());
+        }
+    }
     out
 }
 
@@ -161,6 +168,15 @@ mod tests {
             let lang = ALL.iter().copied().find(|lang| lang.code() == code).unwrap();
             if lang.complete() { assert_eq!(sentence(lang, capitals), shown, "{code}"); }
         }
+    }
+
+    #[test]
+    fn sentences_keep_local_letters() {
+        let lang = |code: &str| ALL.iter().copied().find(|lang| lang.code() == code).unwrap();
+        assert_eq!(sentence(lang("tr"), "İKİ IŞIK"), "İki ışık");
+        assert_eq!(sentence(lang("de"), "KAMERA ZU FUSS"), "Kamera zu Fuß");
+        assert_eq!(sentence(lang("de"), "VR-HUD-GRÖSSE"), "VR-HUD-Größe");
+        assert_eq!(sentence(lang("de"), "GEFECHTSGRÖSSE"), "Gefechtsgröße");
     }
 
     #[test]
