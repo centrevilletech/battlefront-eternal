@@ -203,7 +203,7 @@ impl Replicas {
                 })
         };
         self.combat
-            .draw(dt, own, scoped, &mut muzzle, &strike, &mut self.lights, bridge);
+            .draw(dt, own, scoped, &mut muzzle, &strike, &self.hulls, &mut self.lights, bridge);
     }
 
     pub(crate) fn infantry_view_light(&mut self, receiver: &Receiver, camera: &[f64; 16]) -> [f64; 4] {

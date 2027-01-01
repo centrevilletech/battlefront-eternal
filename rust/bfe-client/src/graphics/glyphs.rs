@@ -1,6 +1,8 @@
-//! The texture of glyphs drawn when a text first needs them (`bfe_text`), as wgpu holds it.
+//! The texture of glyphs drawn when a text first needs them (`bfe_text`), as wgpu holds it:
+//! one channel, which the HUD's shader reads as white with that alpha.
 use super::materials;
-use wgpu::{Device, Extent3d, Origin3d, Queue, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureUsages, TextureView};
+use bfe_text::SIDE;
+use wgpu::{Device, Extent3d, Origin3d, Queue, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureFormat, TextureUsages, TextureView};
 
 #[derive(Default)]
 pub(super) struct Glyphs {
@@ -11,27 +13,21 @@ pub(super) struct Glyphs {
 impl Glyphs {
     /// Bring the copy up to date before its quads are drawn. True when the view is a new one.
     pub fn update(&mut self, device: &Device, queue: &Queue) -> bool {
-        let (shown, view) = (self.seen, &mut self.view);
-        let mut renewed = false;
-        bfe_text::with_pixels(&mut self.seen, |side, pixels, bands| {
-            renewed = view.as_ref().is_none_or(|v| v.texture().width() as usize != side);
-            if renewed {
+        let held = self.view.is_some();
+        let view = &mut self.view;
+        bfe_text::with_pixels(&mut self.seen, |row, coverage| {
+            let view = view.get_or_insert_with(|| {
                 let usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
-                let texture = materials::texture(device, "glyphs", [side as u32; 2], materials::COLOR, usage, 1);
-                *view = Some(texture.create_view(&Default::default()));
-            }
-            let Some(texture) = view.as_ref().map(TextureView::texture) else { return };
-            for (row, count) in bfe_text::band(bands, if renewed { 0 } else { shown }) {
-                let alpha = &pixels[row * side..(row + count) * side];
-                let rgba: Vec<u8> = alpha.iter().flat_map(|&a| [255, 255, 255, a]).collect();
-                queue.write_texture(
-                    TexelCopyTextureInfo { origin: Origin3d { x: 0, y: row as u32, z: 0 }, ..texture.as_image_copy() },
-                    &rgba,
-                    TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side as u32 * 4), rows_per_image: None },
-                    Extent3d { width: side as u32, height: count as u32, depth_or_array_layers: 1 },
-                );
-            }
+                materials::texture(device, "glyphs", [SIDE as u32; 2], TextureFormat::R8Unorm, usage, 1)
+                    .create_view(&Default::default())
+            });
+            queue.write_texture(
+                TexelCopyTextureInfo { origin: Origin3d { x: 0, y: row as u32, z: 0 }, ..view.texture().as_image_copy() },
+                coverage,
+                TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(SIDE as u32), rows_per_image: None },
+                Extent3d { width: SIDE as u32, height: (coverage.len() / SIDE) as u32, depth_or_array_layers: 1 },
+            );
         });
-        renewed
+        !held && self.view.is_some()
     }
 }

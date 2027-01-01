@@ -723,6 +723,11 @@ impl Ordnance {
     /// then the network projectiles. A frame never fails: a full table drops
     /// what it cannot hold and counts it in the header.
     pub fn present(&mut self) {
+        self.present_with_grenades(&|_| None);
+    }
+
+    /// Resolve a grenade contact against the hull as drawn on this screen.
+    pub fn present_with_grenades(&mut self, contact: &dyn Fn(Vector3) -> Option<Vector3>) {
         // A client built against another layout would read garbage rows; it is
         // refused whole and the client reports it, which is a build error.
         let version_ok = self.input[fr::VERSION] == VERSION as f64;
@@ -749,7 +754,7 @@ impl Ordnance {
             // boundary where a bad number would otherwise index past it.
             let records = clamp_count(self.input[fr::RECORDS], lim::RECORDS);
             for n in 0..records {
-                self.record(fr::STRIDE + n * rc::STRIDE, enhanced, sniper);
+                self.record(fr::STRIDE + n * rc::STRIDE, enhanced, sniper, contact);
             }
         }
         // The header tells the host how much to read and what was refused, so
@@ -787,7 +792,7 @@ impl Ordnance {
         }
     }
 
-    fn record(&mut self, at: usize, enhanced: bool, sniper: bool) {
+    fn record(&mut self, at: usize, enhanced: bool, sniper: bool, contact: &dyn Fn(Vector3) -> Option<Vector3>) {
         // One copy of the row, so the draw works on stable numbers while it
         // writes outputs (a plain array on the stack, no allocation).
         let r: [f64; rc::STRIDE] = {
@@ -798,7 +803,7 @@ impl Ordnance {
         if r[rc::KIND] as u32 == kind::NET {
             // Where ProjectilePresentation.present ran among the draws, so
             // its batch pushes and lights keep their order.
-            self.present_net(r[rc::CLOCK_TICK], enhanced);
+            self.present_net(r[rc::CLOCK_TICK], enhanced, contact);
             return;
         }
         // Flags are named bits (the layout's `OrdnanceFlag`): which optional
@@ -1327,16 +1332,16 @@ impl Ordnance {
     /// ProjectilePresentation.present(tick).
     // The list is walked with the next link saved first, because drawing can
     // end a projectile and take it out of the list.
-    fn present_net(&mut self, tick: f64, enhanced: bool) {
+    fn present_net(&mut self, tick: f64, enhanced: bool, contact: &dyn Fn(Vector3) -> Option<Vector3>) {
         let mut slot = self.net_head;
         while slot != NONE {
             let next = self.net[slot as usize].next;
-            self.present_one(slot, tick, enhanced);
+            self.present_one(slot, tick, enhanced, contact);
             slot = next;
         }
     }
 
-    fn present_one(&mut self, slot: u32, tick: f64, enhanced: bool) {
+    fn present_one(&mut self, slot: u32, tick: f64, enhanced: bool, contact: &dyn Fn(Vector3) -> Option<Vector3>) {
         let n = self.net[slot as usize];
         if n.len == 0 {
             return;
@@ -1384,6 +1389,17 @@ impl Ordnance {
         } else {
             0.0
         };
+        let mut q = Quaternion::new(a.quaternion[0], a.quaternion[1], a.quaternion[2], a.quaternion[3]);
+        q.slerp(&Quaternion::new(b.quaternion[0], b.quaternion[1], b.quaternion[2], b.quaternion[3]), fraction);
+        // Use the contact at the displayed tick. A later sample can already
+        // have let go, or still be waiting for its hull to come into view.
+        if n.kind == nt::GRENADE && a.end != a.position {
+            if let Some(at) = contact(a.end) {
+                self.net[slot as usize].shown = false;
+                self.draw_net_view(&style, slot, &at, &at, &q, &a.velocity, n.flags);
+                return;
+            }
+        }
         let mut position = a.position;
         position.lerp(&b.position, fraction);
         let mut velocity = a.velocity;
@@ -1425,8 +1441,6 @@ impl Ordnance {
             self.smooth(slot, &mut position, &velocity, &path, tick, last.tick, a.changed || b.changed, render_tick >= n.samples[0].tick);
         }
         let previous = position;
-        let mut q = Quaternion::new(a.quaternion[0], a.quaternion[1], a.quaternion[2], a.quaternion[3]);
-        q.slerp(&Quaternion::new(b.quaternion[0], b.quaternion[1], b.quaternion[2], b.quaternion[3]), fraction);
         let mut end = a.end;
         end.lerp(&b.end, fraction);
         let mut direction = Vector3::default();
@@ -1551,6 +1565,50 @@ fn changed_flight(a: &Vector3, b: &Vector3) -> bool {
 }
 
 pub mod events;
+
+#[test]
+fn grenade_mesh_trail_and_light_ride_the_drawn_hull_until_release() {
+    let mut ord = Ordnance::new();
+    ord.style_input[st::LIGHT_RADIUS] = 2.;
+    ord.set_style(0);
+    // A moving contact, then a sample after destruction with the ordinary
+    // repeated endpoint. Both arrive before the first frame is drawn.
+    for (i, end) in [42., 5.].into_iter().enumerate() {
+        let row = &mut ord.net_input[i * nc::STRIDE..][..nc::STRIDE];
+        row[nc::KIND] = nk::SAMPLE as f64;
+        row[nc::TYPE] = nt::GRENADE as f64;
+        row[nc::FLAGS] = ((1 << net_flag::MESH) | (1 << net_flag::TRAIL)) as f64;
+        row[nc::TICK] = 10. + i as f64 * 3.;
+        row[nc::EXPIRY_TICK] = 30.;
+        row[nc::POSITION] = 5.;
+        row[nc::END] = end;
+        // The hull turns half round between the two samples.
+        row[nc::QUATERNION + 1 + 2 * (1 - i)] = 1.;
+        row[nc::VELOCITY] = 6.;
+    }
+    ord.net_flush(2);
+    ord.input[fr::VERSION] = VERSION as f64;
+    ord.input[fr::RECORDS] = 1.;
+    ord.input[fr::STRIDE + rc::KIND] = kind::NET as f64;
+    for (tick, point) in [(10., [7., 1., 3.]), (11., [8., 1., 2.]), (12., [5., 0., 0.]), (13., [5., 0., 0.])] {
+        ord.input[fr::STRIDE + rc::CLOCK_TICK] = tick;
+        ord.present_with_grenades(&|end| {
+            assert_eq!(end.x, 42.);
+            assert!(tick < 13.);
+            (tick < 12.).then(|| Vector3::new(point[0], point[1], point[2]))
+        });
+        assert_eq!(ord.header[hd::CALLS], 3.);
+        let (rows, _) = ord.calls().as_chunks::<{ cl::STRIDE }>();
+        // A third of the way to the next sample, a third of its turn.
+        if tick == 11. {
+            assert!((rows[0][cl::D + 1] - 0.5).abs() < 1e-12);
+        }
+        for (row, kind) in rows.iter().zip([ck::NET_MESH, ck::NET_TRAIL, ck::LIGHT]) {
+            assert_eq!(row[cl::KIND], kind as f64);
+            assert_eq!(&row[cl::A..cl::A + 3], &point);
+        }
+    }
+}
 
 #[cfg(test)]
 mod beam_fade_tests {

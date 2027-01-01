@@ -180,6 +180,8 @@ struct Run {
     map: i32,
     mask: i32,
     masked: bool,
+    /// The map is the glyph texture, which has one channel.
+    glyphs: bool,
 }
 
 #[derive(Default)]
@@ -212,6 +214,7 @@ impl Frame {
                 map: map as i32,
                 mask: mask as i32,
                 masked: masked != 0.,
+                glyphs: false,
             });
         }
         if runs.is_empty() {
@@ -305,7 +308,8 @@ impl Resident {
             return None;
         }
         let mut encoder = device.create_command_encoder(&Default::default());
-        for run in &self.runs {
+        for run in &mut self.runs {
+            run.glyphs = images.is_glyphs(run.map);
             for handle in [run.map, run.mask] {
                 if let Entry::Vacant(entry) = self.bindings.entry(handle) {
                     let Some(binding) = pipeline.bind(device, queue, &mut encoder, images, handle)
@@ -374,8 +378,8 @@ impl Resident {
                 pass.set_bind_group(1, &self.bindings[&run.map], &[]);
                 pass.set_bind_group(2, &self.bindings[&run.mask], &[]);
                 // One instance per run. Its first instance carries the
-                // masked flag without changing uniform storage per draw.
-                let first = u32::from(run.masked);
+                // flags without changing uniform storage per draw.
+                let first = u32::from(run.masked) | u32::from(run.glyphs) << 1;
                 pass.draw_indexed(run.indices.clone(), 0, first..first + 1);
             }
         }
@@ -577,8 +581,9 @@ mod tests {
             assert!(bfe_text::glyph(&units, 600, 30., 1.).is_some());
             images.upload_glyphs(&device, &queue);
             // One texel of the corner of the glyph texture to a pixel.
-            let (side, corner) = bfe_text::read_pixels(|side, pixels| {
-                (side, (0..64).flat_map(|y| pixels[y * side..y * side + 64].to_vec()).collect::<Vec<u8>>())
+            let side = bfe_text::SIDE;
+            let corner = bfe_text::read_pixels(|pixels| {
+                (0..64).flat_map(|y| pixels[y * side..y * side + 64].to_vec()).collect::<Vec<u8>>()
             });
             let now = corner.iter().filter(|&&a| a > 0).count();
             assert!(now > inked, "{letter} is not in the corner");

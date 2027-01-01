@@ -72,8 +72,9 @@ pub fn wrap_bitmap_tip(text: &str, font: &Font, width: f64) -> Vec<Vec<u16>> {
                     used += space;
                 }
             }
+            let mut reader = font.reader(&word);
             for (i, &ch) in word.iter().enumerate() {
-                let advance = font.step(&word, i, 1., 0.);
+                let advance = reader.step(i, 1., 0.);
                 if !row.is_empty() && used + advance > width {
                     lines.push(std::mem::take(&mut row));
                     used = 0.;

@@ -97,6 +97,10 @@ impl Images {
         }
     }
 
+    pub(super) fn is_glyphs(&self, handle: i32) -> bool {
+        self.glyphs == Some(handle)
+    }
+
     pub(super) fn clamp(&self, handle: i32) -> bool {
         matches!(
             self.entries.get(&handle),

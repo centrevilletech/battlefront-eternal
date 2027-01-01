@@ -35,8 +35,8 @@ pub(crate) enum Face {
 }
 
 impl Face {
-    /// The face that draws `ch`, or none of ours has it.
-    pub fn of(ch: char, weight: u16) -> Option<Self> {
+    /// The faces that have `ch`, the one to draw it in first.
+    pub fn of(ch: char, weight: u16) -> [Option<Self>; 3] {
         let nearest = |list: &[(u16, &[u8])]| {
             (0..list.len()).min_by_key(|&i| list[i].0.abs_diff(weight)).unwrap_or(0) as u8
         };
@@ -47,10 +47,14 @@ impl Face {
         };
         let rare = Self::Small(nearest(&SMALL[..EXO2]));
         let cjk = Self::Cjk(cjk_face());
-        if u32::from(ch) < 0x2e80 {
-            [small, rare, cjk].into_iter().find(|f| f.has(ch))
-        } else {
-            Some(cjk).filter(|f| f.has(ch))
+        let has = |face: Self| Some(face).filter(|f| f.has(ch));
+        if u32::from(ch) >= 0x2e80 {
+            return [has(cjk), None, None];
+        }
+        match [has(small), has(rare)] {
+            // The collection is not opened for a letter another face has.
+            [None, None] => [has(cjk), None, None],
+            [first, second] => [first, second, None],
         }
     }
     pub fn data(self) -> Option<(&'static [u8], u32)> {
@@ -64,7 +68,7 @@ impl Face {
         let (data, index) = self.data()?;
         swash::FontRef::from_index(data, index as usize)
     }
-    fn has(self, ch: char) -> bool {
+    pub fn has(self, ch: char) -> bool {
         self.font().is_some_and(|f| f.charmap().map(ch) != 0)
     }
 }
@@ -107,7 +111,7 @@ pub fn cjk() -> Option<&'static Blob<u8>> {
     static BLOB: OnceLock<Option<Blob<u8>>> = OnceLock::new();
     BLOB.get_or_init(|| {
         let Some(path) = cjk_file() else {
-            eprintln!("text: {CJK_FILE} is missing; Chinese, Japanese and Korean need a system font");
+            eprintln!("text: {CJK_FILE} is missing; install the game again to see Chinese, Japanese and Korean");
             return None;
         };
         let mut fonts = Collection::new(CollectionOptions { shared: false, system_fonts: false });
@@ -122,7 +126,7 @@ pub fn cjk() -> Option<&'static Blob<u8>> {
             QueryStatus::Stop
         });
         if found.is_none() {
-            eprintln!("text: {} is not the font collection of this version", path.display());
+            eprintln!("text: {} is damaged; install the game again to see Chinese, Japanese and Korean", path.display());
         }
         found
     })

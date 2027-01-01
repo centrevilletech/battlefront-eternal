@@ -6,12 +6,10 @@ mod atlas;
 mod breaks;
 mod case;
 mod faces;
-mod raster;
 
-pub use atlas::{advance, band, begin_frame, cluster, glyph, joins, read_pixels, width, with_pixels, Drawn, BAND};
+pub use atlas::{advance, begin_frame, cluster, glyph, hidden, joins, read_pixels, width, with_pixels, Drawn, SIDE};
 pub use breaks::{breaks, words};
 pub use case::{letters, lower, lower_char, upper, upper_char, upper_chars};
-pub use raster::{Picture, Raster};
 pub use faces::{cjk, cjk_family, cjk_file, SAIRA, SMALL, SMALL_FAMILIES};
 
 use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};

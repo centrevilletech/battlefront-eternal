@@ -96,10 +96,10 @@ fn picture(root: &std::path::Path, out: &std::path::Path) {
                 }
                 y += 12.;
             }
-            let image = bfe_text::read_pixels(|side, own| {
+            let image = bfe_text::read_pixels(|own| {
                 let inks: Vec<Ink<'_>> = pages.iter().zip(&coverage).enumerate()
                     .map(|(i, (p, c))| Ink { page: i as u32 + 20, size: [p.width as usize, p.height as usize], coverage: c })
-                    .chain([Ink { page: PAGE, size: [side; 2], coverage: own }]).collect();
+                    .chain([Ink { page: PAGE, size: [bfe_text::SIDE; 2], coverage: own }]).collect();
                 raster(&batch, size, &inks)
             }).unwrap();
             let pixels = image.to_rgba8_premultiplied().unwrap();
