@@ -167,7 +167,8 @@ const ONE: [(&str, &str); 2] = [
 
 fn recognised(lang: Language, text: &str, depth: usize) -> Option<String> {
     if let Some(known) = lang.lookup(text) { return Some(known.to_owned()); }
-    let mut best: Option<(usize, &str, Vec<(&str, &str)>)> = None;
+    type Match<'a> = (usize, &'a str, Vec<(&'a str, &'a str)>);
+    let mut best: Option<Match<'_>> = None;
     let patterns = patterns(lang).iter().map(|(key, letters)| (key.as_str(), key.as_str(), *letters));
     for (pattern, key, letters) in patterns.chain(ONE.iter().map(|(one, key)| (*one, *key, one.len()))) {
         if best.as_ref().is_some_and(|(most, ..)| *most >= letters) { continue; }
