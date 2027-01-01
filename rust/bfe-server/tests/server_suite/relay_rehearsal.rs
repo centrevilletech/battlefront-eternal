@@ -3,7 +3,7 @@
 //! test run: it needs a master, a TURN server and a bfeserver with relay policy auto or always.
 //!
 //! `BFE_RELAY_REHEARSAL="<master url> <server id> <stun host:port> <seconds> [relay|any] [battle changes to follow]"`
-//! cargo test -p bfe-server --test relay_rehearsal -- --ignored --nocapture
+//! cargo test -p bfe-server --test server_suite -- relay_rehearsal:: --ignored --nocapture
 //!
 //! It offers its reflexive address (from the STUN server), waits for the server's answer and its
 //! relayed candidate, connects to that candidate (or to every candidate with `any`), takes a spawn

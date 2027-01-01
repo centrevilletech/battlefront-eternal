@@ -15,7 +15,7 @@
 //! - Space Mygeeto, Space Assault (`spa6`, mission `spa6c_ass`, layer `spa6_obj`)
 //!
 //! Run on prepared 2005 content with:
-//! `BFE_SWBF2_CONTENT=... cargo test -p bfe-content-native --test swbf2_opening -- --ignored --nocapture`
+//! `BFE_SWBF2_CONTENT=... cargo test -p bfe-content-native --test content_suite -- swbf2_opening:: --ignored --nocapture`
 
 use bfe_content::battle::SimulationSupport;
 use bfe_content::files::{DirFiles, Files};

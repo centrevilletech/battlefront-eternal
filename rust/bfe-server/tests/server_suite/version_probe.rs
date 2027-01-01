@@ -1,7 +1,7 @@
 //! Joins a running server with this build's own hello and prints what the
 //! server says: its advertised contract, then the handshake's result. Used to
 //! check that two builds of different protocols refuse each other cleanly.
-//! `BFE_PROBE_ADDRESS=host:port cargo test -p bfe-server --test version_probe -- --ignored --nocapture`
+//! `BFE_PROBE_ADDRESS=host:port cargo test -p bfe-server --test server_suite -- version_probe:: --ignored --nocapture`
 use bfe_transport::{crypto::Identity, endpoint::Endpoint, layout::network_contract as contract};
 use serde_json::Value;
 use std::io::{Read, Write};
