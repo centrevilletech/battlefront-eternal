@@ -374,8 +374,16 @@ by `build/native/fetch-toolchain.py`, and the legal notices in `LICENSE`,
 
 `.github/workflows/ci.yml` validates the workspace on GitHub-hosted Linux and Windows runners using scripts under `build/ci/` and Cargo registry/target caching keyed on `rust/rust-toolchain.toml` and `rust/Cargo.lock`:
 
-- **`linux` (`ubuntu-24.04`):** Runs `build/ci/check-generated.sh` (`cargo xtask check`) and `build/ci/linux.sh` (running `cargo fmt --check` as a warning, strict `cargo clippy --locked --all-targets --no-deps -- -D warnings` on the crates listed in that script, the simulation's determinism lint (`cargo clippy -p sim`, failing on the modules that deny `clippy::disallowed_methods`; see [invariants.md](invariants.md)), `cargo test --locked` across the workspace crates, `bfe-script`'s tests again in release, the release gate check `build/ci/check-release-gate.sh`, the ALSA null-device audio test `cpal_null_device_runs_master_pcm`, and the `bfeserver` startup check). It also runs the Python tests of the tools (`build/ci/python-tests.py`, `tests/test_*.py`).
-- **`linux-arm64` (`ubuntu-24.04-arm`, required blocking gate):** Runs `build/ci/linux-arm64.sh`, first executing the self-contained cross-architecture published-bytes determinism gate (`cargo test -p sim --test arm64_determinism`), then executing the full workspace crate test suite on `aarch64` with `--no-fail-fast` and `RUST_BACKTRACE=1 --nocapture`. The same native test suite is a blocking gate in `.github/workflows/release.yml`'s `linux-arm64` job.
+- **Linux x86_64** runs the workspace tests and the ALSA null-device check in
+  `build/ci/linux.sh tests`. The parallel lint job checks generated code,
+  formatting, [determinism](invariants.md), repository policy and Clippy budgets.
+  It also runs the script runtime's release tests, the server startup and
+  release gate checks, and the Python tests.
+- **Linux ARM64** runs the published-bytes determinism test, builds the release
+  client and starts it under software OpenGL on every code PR. On main and full
+  manual runs, one job runs the determinism test, full workspace and script
+  release tests while another builds and exercises the client with shipping
+  optimizations. Both jobs must pass for CI to mark that tree as tested.
 - **`windows` (`windows-latest`, MSVC):** Runs `build/ci/windows.sh`, building the native Windows executables (`bfe-client`, `bfeserver`, `bfe-online`) for `x86_64-pc-windows-msvc`, running all device-independent unit and integration tests, and checking `bfeserver.exe --version`.
 - **`renderer-smoke-native` (`ubuntu-24.04`):** Builds `render-smoke` and runs `python3 tools/renderer-smoke-native.py` over Mesa `llvmpipe`, compiling and linking all 1,395 shader variants and drawing one scene per family (see [docs/renderer-smoke.md](renderer-smoke.md)).
 
