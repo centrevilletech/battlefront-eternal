@@ -105,7 +105,8 @@ test_pkg_args=()
 for crate in "${test_crates[@]}"; do
   test_pkg_args+=(-p "${crate}")
 done
-cargo test --manifest-path "${manifest}" --locked "${test_pkg_args[@]}"
+# The test programs run side by side once they are built (build/ci/run-tests.py).
+"${BFE_CI_PYTHON:-python3}" build/ci/run-tests.py -- --manifest-path "${manifest}" --locked "${test_pkg_args[@]}"
 
 # The script runtime must give the same bits with the optimizer on: its tests run in
 # release as well (exceptional arithmetic, the differential corpus, hostile bounds).

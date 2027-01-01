@@ -16,6 +16,8 @@ case "${part}" in
   *) echo "usage: build/ci/windows.sh [all|units|programs]" >&2; exit 2 ;;
 esac
 wants() { [[ "${part}" == all || "${part}" == "$1" ]]; }
+# The hosted runner's Python is python; python3 there may be the store's placeholder.
+python="${BFE_CI_PYTHON:-python}"
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${repo_root}"
@@ -71,15 +73,16 @@ for crate in "${test_crates[@]}"; do
   test_pkg_args+=(-p "${crate}")
 done
 
+# The test programs run side by side once they are built (build/ci/run-tests.py).
 if wants units; then
-  cargo test --manifest-path "${manifest}" --locked --target "${target}" "${test_pkg_args[@]}" --lib
-  cargo test --manifest-path "${manifest}" --locked --target "${target}" "${test_pkg_args[@]}" --doc
+  "${python}" build/ci/run-tests.py --doc -- --manifest-path "${manifest}" --locked --target "${target}" \
+    "${test_pkg_args[@]}" --lib
 fi
 if wants programs; then
   # The examples are built as cargo test builds them (it runs none), even after a failed test.
   tests_status=0
-  cargo test --manifest-path "${manifest}" --locked --target "${target}" "${test_pkg_args[@]}" \
-    --bins --test '*' || tests_status=$?
+  "${python}" build/ci/run-tests.py -- --manifest-path "${manifest}" --locked --target "${target}" \
+    "${test_pkg_args[@]}" --bins --test '*' || tests_status=$?
   cargo build --manifest-path "${manifest}" --locked --target "${target}" "${test_pkg_args[@]}" \
     --profile test --examples
   if [[ "${tests_status}" -ne 0 ]]; then

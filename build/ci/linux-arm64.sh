@@ -44,19 +44,19 @@ if [[ "${part}" == gate ]]; then
   exit 0
 fi
 
-# Every step of a part runs to its end, and the part fails if any did.
+# Every step of a part runs to its end, and the part fails if any did. The runner runs every program
+# and the doc tests to their end (as --no-fail-fast did) and prints each one's whole output
+# (build/ci/run-tests.py).
 tests_status=0
 if wants units; then
-  echo "==> Running workspace library unit tests and doc tests on $(uname -m) (--no-fail-fast, RUST_BACKTRACE=1, --nocapture)"
-  RUST_BACKTRACE=1 cargo test --manifest-path "${manifest}" --locked --no-fail-fast \
+  echo "==> Running workspace library unit tests and doc tests on $(uname -m) (RUST_BACKTRACE=1, --nocapture)"
+  RUST_BACKTRACE=1 python3 build/ci/run-tests.py --doc -- --manifest-path "${manifest}" --locked \
     --workspace --lib -- --nocapture || tests_status=$?
-  RUST_BACKTRACE=1 cargo test --manifest-path "${manifest}" --locked --no-fail-fast \
-    --workspace --doc -- --nocapture || tests_status=$?
 fi
 
 if wants programs; then
-  echo "==> Running workspace program and integration tests on $(uname -m) (--no-fail-fast, RUST_BACKTRACE=1, --nocapture)"
-  RUST_BACKTRACE=1 cargo test --manifest-path "${manifest}" --locked --no-fail-fast \
+  echo "==> Running workspace program and integration tests on $(uname -m) (RUST_BACKTRACE=1, --nocapture)"
+  RUST_BACKTRACE=1 python3 build/ci/run-tests.py -- --manifest-path "${manifest}" --locked \
     --workspace --bins --test '*' -- --nocapture || tests_status=$?
   # Built as cargo test builds them (it runs none), with the test profile.
   cargo build --manifest-path "${manifest}" --locked --workspace --profile test --examples || tests_status=$?

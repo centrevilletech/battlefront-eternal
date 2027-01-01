@@ -1,0 +1,371 @@
+"""Tests of build/ci/run-tests.py against a stand-in cargo and stand-in test programs.
+
+Each case makes cargo, or a test program, answer in one wrong way, and the runner must fail (or,
+for the good cases, pass), promptly. The stand-ins are shebang scripts, so these run on POSIX. The
+scheduler's limits are tested in this process, with programs that only wait.
+"""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import threading
+import time
+import unittest
+from unittest import mock
+
+RUNNER = Path(__file__).resolve().parents[1] / "build" / "ci" / "run-tests.py"
+
+
+def runner_module():
+    spec = importlib.util.spec_from_file_location("run_tests", RUNNER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+CARGO = r'''
+args = sys.argv[1:]
+here = os.path.dirname(os.path.abspath(__file__))
+programs = {"omit": ["a"], "duplicate": ["a", "a", "b"], "unexpected": ["a", "b", "c"], "no-artifacts": []}.get(case, ["a", "b"])
+def artifact(name):
+    return dict(reason="compiler-artifact", package_id="p 1.0", executable=os.path.join(here, name),
+                profile={"test": True}, target=dict(name=name, kind=["test"]))
+if args[0] == "metadata":
+    targets = [dict(name="p", kind=["lib"], test=False, doctest=True)]
+    targets += [dict(name=name, kind=["test"], test=True, doctest=False) for name in ("a", "b")]
+    print(json.dumps(dict(packages=[dict(id="p 1.0", name="p", version="1.0.0", targets=targets,
+                                         manifest_path=os.path.join(here, "Cargo.toml"))],
+                          workspace_members=["p 1.0"], workspace_default_members=["p 1.0"],
+                          target_directory=here)))
+elif "--no-run" in args:
+    if case == "unreadable":
+        print("Compiling p")
+    for name in programs:
+        print(json.dumps(artifact(name)), flush=True)
+    if case == "late":
+        time.sleep(0.5)
+        sys.exit(101)
+    if case != "unfinished":
+        print(json.dumps(dict(reason="build-finished", success=True)))
+elif "--doc" in args:
+    # Cargo colours its headers when asked to, as CI asks: the reset lands inside the header.
+    sys.stdout.reconfigure(line_buffering=True)  # Cargo's headers and rustdoc's lines in their order.
+    never = "--color" in args and args[args.index("--color") + 1] == "never"
+    colour = case == "doc-ansi" or (os.environ.get("CARGO_TERM_COLOR") == "always" and not never)
+    summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
+    if case == "doc-stray":
+        print(summary)
+    if case != "doc-missing":
+        sys.stderr.write("\x1b[1m\x1b[92m   Doc-tests\x1b[0m p\n" if colour else "   Doc-tests p\n")
+    print("running 1 test")
+    if case != "doc-no-lines":
+        print("test src/lib.rs - f (line 3) ... ok")
+    print("\n" + summary)
+    if case == "doc-twice":
+        print(summary)
+    sys.exit(101 if case == "doc-failure" else 0)
+else:
+    config = args[args.index("--config") + 1]
+    runner = json.loads(config.split("=", 1)[1])
+    harness = args[args.index("--") + 1:] if "--" in args else []
+    noted = ["a", "b", "c"] if case == "noted-extra" else sorted(set(programs))
+    for name in noted:
+        subprocess.run([*runner, os.path.join(here, name), *harness], cwd=here, check=True,
+                       env=dict(os.environ, CARGO_PKG_NAME="p", CARGO_BIN_EXE_p=os.path.join(here, "p")))
+'''
+
+PROGRAM = r'''
+here = os.path.dirname(os.path.abspath(__file__))
+if "--list" in sys.argv:
+    if "--ignored" in sys.argv:
+        print("three: test" if case == "unlisted" else "two: test")
+    else:
+        print("one: test\ntwo: test")
+    sys.exit()
+with open(os.path.join(here, "ran"), "a") as ran:
+    ran.write(os.path.basename(__file__) + "\n")
+if case == "encoding":
+    sys.stdout.flush()
+    sys.stdout.buffer.write("\u2192 arrow\n".encode())
+    sys.stdout.buffer.flush()
+if case == "missing-summary":
+    sys.exit()
+if case == "nested":
+    print("running 1 test\ntest one ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out")
+lines = {"swap": ["test one ... ignored", "test two ... ok"],
+         "double": ["test one ... ok", "test one ... ok"]}.get(case, ["test one ... ok", "test two ... ignored"])
+print("running 2 tests\n" + "\n".join(lines) + "\n")
+if case == "bad-summary":
+    print("test result: FAILED. 0 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s")
+else:
+    print("test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s")
+sys.exit(101 if case == "nonzero" else 0)
+'''
+
+
+def script(path, body, case):
+    path.write_text("#!" + sys.executable + "\nimport json, os, subprocess, sys, time\ncase = "
+                    + repr(case) + "\n" + textwrap.dedent(body), encoding="utf-8")
+    path.chmod(0o755)
+
+
+class RunnerTests(unittest.TestCase):
+    def run_case(self, case, *extra, env=None, harness=()):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        script(folder / "cargo", CARGO, case)
+        for name in ("a", "b", "c"):
+            script(folder / name, PROGRAM, case)
+        if case == "cannot-start":
+            (folder / "b").chmod(0o644)
+        (folder / "test-times.json").write_text("{}", encoding="utf-8")
+        environment = dict(os.environ, PATH=str(folder) + os.pathsep + os.environ["PATH"], **(env or {}))
+        result = subprocess.run(
+            [sys.executable, str(RUNNER), "--jobs", "2", "--times", str(folder / "test-times.json"),
+             "--write-list", str(folder / "list"), *extra, "--", "--locked", *(["--", *harness] if harness else [])],
+            cwd=folder, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        output = result.stdout.decode("utf-8", errors="replace")
+        ran = (folder / "ran").read_text().split() if (folder / "ran").exists() else []
+        listed = (folder / "list").read_text() if (folder / "list").exists() else ""
+        return result.returncode, output, ran, listed
+
+    def assert_fails(self, case, says):
+        code, output, _, _ = self.run_case(case)
+        self.assertEqual(code, 1, output)
+        self.assertIn(says, output)
+
+    def test_a_good_run_passes_and_lists_every_test_and_doc_test(self):
+        code, output, ran, listed = self.run_case("good")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(sorted(ran), ["a", "b"])
+        self.assertIn("==> All: 3 passed, 0 failed, 2 ignored", output)
+        self.assertEqual(listed.splitlines(), [
+            "doc tests\tp src/lib.rs - f (line 3)\trun",
+            "p test a\tone\trun", "p test a\ttwo\tignored", "p test b\tone\trun", "p test b\ttwo\tignored"])
+
+    def test_a_nested_summary_before_the_programs_own_passes(self):
+        code, output, _, _ = self.run_case("nested")
+        self.assertEqual(code, 0, output)
+
+    def test_no_program_starts_before_the_build_has_ended_well(self):
+        code, output, ran, _ = self.run_case("late")
+        self.assertEqual(code, 1, output)
+        self.assertEqual(ran, [])
+        self.assertIn("cargo test --no-run exited with 101", output)
+
+    def test_a_build_that_reports_no_end_fails(self):
+        self.assert_fails("unfinished", "did not report a finished build")
+
+    def test_a_line_from_cargo_that_is_no_message_fails(self):
+        self.assert_fails("unreadable", "no message")
+
+    def test_a_missing_program_fails(self):
+        self.assert_fails("omit", "the selection names it 1 times")
+
+    def test_a_program_reported_twice_fails(self):
+        self.assert_fails("duplicate", "twice")
+
+    def test_a_program_the_selection_does_not_name_fails(self):
+        self.assert_fails("unexpected", "the selection names it 0 times")
+
+    def test_a_program_cargo_runs_but_did_not_build_fails(self):
+        self.assert_fails("noted-extra", "which this build did not report")
+
+    def test_no_program_at_all_fails(self):
+        self.assert_fails("no-artifacts", "the selection names it 1 times")
+
+    def test_a_failed_summary_with_exit_code_0_fails(self):
+        self.assert_fails("bad-summary", "its result is FAILED with 1 failed")
+
+    def test_no_summary_fails(self):
+        self.assert_fails("missing-summary", "printed no test result")
+
+    def test_a_nonzero_exit_fails(self):
+        self.assert_fails("nonzero", "exited with 101")
+
+    def test_an_ignored_test_that_is_not_listed_fails(self):
+        self.assert_fails("unlisted", "lists as ignored tests it does not list")
+
+    def test_run_and_ignored_names_swapped_with_the_same_counts_fail(self):
+        self.assert_fails("swap", "its test lines do not match its list")
+
+    def test_one_case_reported_twice_instead_of_the_other_fails(self):
+        self.assert_fails("double", "its test lines do not match its list")
+
+    def test_failing_doc_tests_fail(self):
+        self.assert_fails("doc-failure", "cargo exited with 101")
+
+    def test_doc_tests_missing_a_library_fail(self):
+        self.assert_fails("doc-missing", "ran the doc tests of 0 libraries, not the 1 selected")
+
+    def test_doc_tests_under_the_colour_ci_asks_for_pass(self):
+        code, output, _, listed = self.run_case("good", env={"CARGO_TERM_COLOR": "always"})
+        self.assertEqual(code, 0, output)
+        self.assertIn("doc tests\tp src/lib.rs - f (line 3)\trun", listed)
+
+    def test_doc_headers_in_colour_are_read_all_the_same(self):
+        code, output, _, _ = self.run_case("doc-ansi")
+        self.assertEqual(code, 0, output)
+
+    def test_doc_tests_counted_without_their_lines_fail(self):
+        self.assert_fails("doc-no-lines", "its doc test lines")
+
+    def test_two_doc_results_for_one_library_fail(self):
+        self.assert_fails("doc-twice", "2 doc test results, not one")
+
+    def test_a_doc_result_outside_any_library_fails(self):
+        self.assert_fails("doc-stray", "a doc test result outside any library")
+
+    def test_uncaptured_output_passes_on_counts_and_lists(self):
+        code, output, _, _ = self.run_case("good", harness=["--nocapture"])
+        self.assertEqual(code, 0, output)
+
+    def test_negative_jobs_are_refused(self):
+        code, output, _, _ = self.run_case("good", "--jobs", "-1")
+        self.assertEqual(code, 2, output)
+
+    def test_a_program_that_cannot_start_fails_and_the_run_ends(self):
+        self.assert_fails("cannot-start", "internal error while running it")
+
+    def test_output_the_console_cannot_encode_neither_hangs_nor_fails(self):
+        code, output, _, _ = self.run_case("encoding", env={"PYTHONIOENCODING": "cp1252"})
+        self.assertEqual(code, 0, output)
+        self.assertIn("\\u2192 arrow", output)
+
+    def test_each_program_gets_the_folder_and_environment_cargo_gives_it(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        records = folder / "records"
+        subprocess.run([sys.executable, "-S", str(RUNNER), "--record", str(records), "/bin/true", "--nocapture"],
+                       cwd=folder, env=dict(os.environ, CARGO_BIN_EXE_x="/x"), check=True)
+        entry = json.loads(records.read_text())
+        self.assertEqual(entry["argv"], ["/bin/true", "--nocapture"])
+        self.assertEqual(os.path.realpath(entry["cwd"]), os.path.realpath(folder))
+        self.assertEqual(entry["env"]["CARGO_BIN_EXE_x"], "/x")
+
+
+class SchedulerTests(unittest.TestCase):
+    """The scheduler's limits, with programs that only wait and note who ran beside them."""
+
+    def setUp(self):
+        self.module = runner_module()
+        self.lock = threading.Lock()
+        self.now = set()
+        self.most = 0
+        self.beside = {}
+
+    def program(self, key, threads=1, seconds=0.05):
+        test = self
+        module = self.module
+
+        class Waiting(module.Program):
+            def run(self, children, children_lock):
+                with test.lock:
+                    test.now.add(self.key)
+                    test.most = max(test.most, len(test.now))
+                    test.beside.setdefault(self.key, set()).update(test.now - {self.key})
+                time.sleep(seconds)
+                with test.lock:
+                    test.now.discard(self.key)
+                    test.beside[self.key].update(test.now - {self.key})
+                self.code, self.results = 0, 1
+        program = Waiting(key, ["x"], ".", {})
+        program.threads = threads
+        return program
+
+    def schedule(self, programs, jobs=4, timed=(), peaks=None, available=None):
+        with mock.patch.object(self.module, "memory_available_mb", return_value=available), \
+                mock.patch.object(self.module, "report"):
+            scheduler = self.module.Scheduler(programs, jobs, {}, dict.fromkeys(timed, "t"), peaks or {})
+            done = scheduler.run()
+        return scheduler, done
+
+    def test_timed_programs_run_with_nothing_beside_them(self):
+        programs = [self.program(name) for name in ("a", "b", "c", "d")] + [self.program("clock", threads=4)]
+        _, done = self.schedule(programs, timed={"clock"})
+        self.assertEqual(len(done), 5)
+        self.assertEqual(self.beside["clock"], set())
+
+    def test_test_threads_stay_within_the_cores(self):
+        _, done = self.schedule([self.program(str(n), threads=2) for n in range(6)], jobs=4)
+        self.assertEqual(len(done), 6)
+        self.assertEqual(self.most, 2)
+
+    def test_reserved_memory_counts_the_programs_already_started(self):
+        # 2,600 MB available less the 1,500 MB reserve leaves room for one 1,000 MB program at a time.
+        _, done = self.schedule([self.program(str(n)) for n in range(4)], available=2600)
+        self.assertEqual(len(done), 4)
+        self.assertEqual(self.most, 1)
+
+    def test_memory_short_with_nothing_running_fails_the_run(self):
+        with mock.patch.object(self.module, "SHORT_MEMORY_SECONDS", 0):
+            scheduler, done = self.schedule([self.program("a")], available=500)
+        self.assertEqual(done, [])
+        self.assertTrue(any("memory stayed under" in text for text in scheduler.internal), scheduler.internal)
+
+    def test_a_thread_that_cannot_start_fails_the_run_and_never_hangs_it(self):
+        real_start = threading.Thread.start
+        calls = []
+
+        def start(thread):
+            calls.append(thread)
+            if len(calls) == 2:
+                raise RuntimeError("can't start new thread")
+            real_start(thread)
+        with mock.patch.object(threading.Thread, "start", start):
+            finished = []
+            worker = threading.Thread(target=lambda: finished.append(self.schedule(
+                [self.program("a"), self.program("b"), self.program("c")], jobs=1)))
+            real_start(worker)
+            worker.join(timeout=20)
+        self.assertTrue(finished, "the scheduler hung")
+        scheduler, done = finished[0]
+        self.assertTrue(any("could not start" in text or "starting" in text for text in scheduler.internal))
+        self.assertEqual(scheduler.running, [])
+        self.assertEqual(scheduler.threads, 0)
+        self.assertEqual(scheduler.reserved_mb, 0)
+
+
+@unittest.skipUnless(shutil.which("cargo"), "needs cargo")
+class FreshProgramTests(unittest.TestCase):
+    """An integration test that starts its package's program must see this build's program,
+    even when cargo reports the test before the program (here the program's compile is slowed)."""
+
+    def test_a_test_sees_the_program_of_this_build_warm_and_cold(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "src").mkdir()
+        (folder / "tests").mkdir()
+        (folder / "Cargo.toml").write_text('[package]\nname = "x"\nversion = "0.1.0"\nedition = "2021"\n'
+                                           '[workspace]\n', encoding="utf-8")
+        (folder / "src" / "main.rs").write_text('fn main() { println!("old"); }\n', encoding="utf-8")
+        (folder / "tests" / "check.rs").write_text(textwrap.dedent("""\
+            #[test]
+            fn the_program_says_what_its_source_says() {
+                let said = std::process::Command::new(env!("CARGO_BIN_EXE_x")).output().unwrap();
+                let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs")).unwrap();
+                let word = String::from_utf8(said.stdout).unwrap();
+                assert!(source.contains(&format!("\\"{}\\"", word.trim())), "{word} from {source}");
+            }
+            """), encoding="utf-8")
+        slow = folder / "slow"
+        slow.write_text('#!/bin/sh\ncase " $* " in *" --crate-name x "*"--crate-type bin"*) sleep 3;; esac\n'
+                        'exec "$@"\n', encoding="utf-8")
+        slow.chmod(0o755)
+        environment = dict(os.environ, CARGO_TARGET_DIR=str(folder / "target"), RUSTC_WRAPPER=str(slow))
+        environment.pop("CARGO_BUILD_JOBS", None)
+
+        def runner():
+            return subprocess.run([sys.executable, str(RUNNER), "--times", str(folder / "none.json"),
+                                   "--", "--offline", "--bins", "--test", "*"], cwd=folder, env=environment,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+        cold = runner()
+        self.assertEqual(cold.returncode, 0, cold.stdout.decode(errors="replace"))
+        (folder / "src" / "main.rs").write_text('fn main() { println!("new"); }\n', encoding="utf-8")
+        warm = runner()
+        self.assertEqual(warm.returncode, 0, warm.stdout.decode(errors="replace"))
+
+
+if __name__ == "__main__":
+    unittest.main()

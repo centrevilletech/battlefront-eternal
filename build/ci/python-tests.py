@@ -37,6 +37,8 @@ MAPPED_INPUT = "it removes a made-up game folder while one of its archives is st
 # they are written. A reason here is about the test, never about the tools: a fault of the tools
 # on Windows is fixed, not listed.
 POSIX_ONLY = {
+    "test_ci_run_tests": "its stand-ins for cargo and the test programs are shebang scripts, which Windows"
+                         " does not run as programs",
     "test_distribution": "the release publisher runs on the release host only (it locks with fcntl)",
     "test_macos_packaging": "the macOS packaging tools run on macOS only",
     "test_family_profile.FamilyProfileTests.test_a_program_that_records_behind_an_argument_is_run_with_it": SCRIPT_AS_PROGRAM,

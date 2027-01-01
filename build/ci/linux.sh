@@ -194,21 +194,22 @@ done
 
 # Keep the generated fair-play corpus in the ordinary CI run. The prepared-map checks also run on
 # hosts with the player's game data.
-test_env=(env "BFE_FAIR_PLAY_CASES=${BFE_FAIR_PLAY_CASES:-1000000}" "BFE_INPUT_STEPS=${BFE_INPUT_STEPS:-12000}")
+# The test programs run side by side once they are built (build/ci/run-tests.py).
+run_tests=(env "BFE_FAIR_PLAY_CASES=${BFE_FAIR_PLAY_CASES:-1000000}" "BFE_INPUT_STEPS=${BFE_INPUT_STEPS:-12000}"
+  python3 build/ci/run-tests.py)
 
 if wants tests-units; then
   echo "==> Step 3a: the two test parts are together the whole cargo test"
   python3 build/ci/test-parts.py check
   echo "==> Step 3b: library unit tests and doc tests across native workspace crates"
-  "${test_env[@]}" cargo test --manifest-path "${manifest}" --locked "${test_pkg_args[@]}" --lib
-  "${test_env[@]}" cargo test --manifest-path "${manifest}" --locked "${test_pkg_args[@]}" --doc
+  "${run_tests[@]}" --doc -- --manifest-path "${manifest}" --locked "${test_pkg_args[@]}" --lib
 fi
 
 if wants tests-programs; then
   echo "==> Step 3c: program unit tests, integration tests and examples across native workspace crates"
   # The examples are built as cargo test builds them (it runs none), even after a failed test.
   tests_status=0
-  "${test_env[@]}" cargo test --manifest-path "${manifest}" --locked "${test_pkg_args[@]}" --bins --test '*' ||
+  "${run_tests[@]}" -- --manifest-path "${manifest}" --locked "${test_pkg_args[@]}" --bins --test '*' ||
     tests_status=$?
   cargo build --manifest-path "${manifest}" --locked "${test_pkg_args[@]}" --profile test --examples
   if [[ "${tests_status}" -ne 0 ]]; then
