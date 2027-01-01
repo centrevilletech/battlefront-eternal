@@ -4,7 +4,7 @@
 //! the picture and the others add nothing.
 use crate::faces::Face;
 use harfrust::{FontRef, ShapeOptions, ShaperData, UnicodeBuffer};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use swash::scale::{Render, ScaleContext, Source};
 use swash::zeno::{Format, Transform, Vector};
@@ -14,6 +14,7 @@ const MOST: usize = 2048;
 /// Rows of the texture that are uploaded together.
 pub const BAND: usize = 64;
 const MARKS: usize = 6;
+const BLANKS: usize = 512;
 
 /// Whether a unit belongs to the letter before it.
 fn joined(code: u32) -> bool {
@@ -66,6 +67,7 @@ struct Atlas {
     shapers: HashMap<Face, ShaperData>,
     scale: ScaleContext,
     cells: HashMap<Key, Cell>,
+    blanks: HashSet<Key>,
     pixels: Vec<u8>,
     side: usize,
     /// Top, height and filled width of each row of glyphs.
@@ -85,6 +87,7 @@ fn atlas() -> MutexGuard<'static, Atlas> {
                 shapers: HashMap::new(),
                 scale: ScaleContext::with_max_entries(4),
                 cells: HashMap::new(),
+                blanks: HashSet::new(),
                 pixels: Vec::new(),
                 side: SIDE,
                 shelves: Vec::new(),
@@ -188,6 +191,9 @@ impl Atlas {
         if let Some(&cell) = self.cells.get(&key) {
             return Some(cell);
         }
+        if self.blanks.contains(&key) {
+            return Some(Cell::default());
+        }
         if self.full {
             return None;
         }
@@ -240,8 +246,15 @@ impl Atlas {
                 self.bands[band] = self.stamp;
             }
             cell = Cell { at: [x as u16, y as u16], size: size.map(|v| v as u16), from: [left as i16, top as i16] };
+            self.cells.insert(key, cell);
+        } else {
+            // No pixels means no shelf pressure. Bound invisible variants separately
+            // so spaces with different variation selectors cannot grow the map forever.
+            if self.blanks.len() >= BLANKS {
+                self.blanks.clear();
+            }
+            self.blanks.insert(key);
         }
-        self.cells.insert(key, cell);
         Some(cell)
     }
 }
@@ -341,4 +354,24 @@ pub fn band(bands: &[u32], seen: u32) -> impl Iterator<Item = (usize, usize)> + 
         }
         (at > first).then_some((first * BAND, (at - first) * BAND))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invisible_variants_cannot_grow_the_cell_cache_without_filling_the_texture() {
+        for n in 0..=BLANKS {
+            let mut text = [0x20; 6];
+            for (i, mark) in text[1..].iter_mut().enumerate() {
+                *mark = 0xfe00 + ((n >> (4 * i)) & 15) as u16;
+            }
+            let drawn = glyph(&text, 600, 24., 1.).unwrap();
+            assert_eq!(drawn.uv, [0.; 4]);
+        }
+        let atlas = atlas();
+        assert!(atlas.cells.is_empty());
+        assert!(atlas.blanks.len() <= BLANKS);
+    }
 }
