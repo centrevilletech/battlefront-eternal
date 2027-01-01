@@ -36,8 +36,7 @@ pub fn receive(bytes: &[u8], log: &mut ChatLog, now: f64) -> Result<(), &'static
         team: bool,
         #[serde(default)]
         admin: bool,
-        #[serde(default)]
-        system: bool,
+        system: Option<bool>,
         waiting: Option<bool>,
     }
     let message: Message = serde_json::from_slice(bytes).map_err(|_| "invalid chat message")?;
@@ -51,12 +50,45 @@ pub fn receive(bytes: &[u8], log: &mut ChatLog, now: f64) -> Result<(), &'static
     } else {
         "global"
     };
-    if message.admin && (message.system || message.waiting.is_some()) {
+    // Older servers used the same envelope for operator text and automatic messages.
+    // Only recognise their specific wording. A current operator always sends false.
+    let automatic = message.system.unwrap_or_else(|| message.sender == "Server" && legacy_notice(&message.text));
+    if message.admin && (automatic || message.waiting.is_some()) {
         notice(log, &message.text, now);
     } else {
         log.receive(channel, if message.admin { "" } else { &message.sender }, &message.text, now);
     }
     Ok(())
+}
+
+fn legacy_notice(text: &str) -> bool {
+    matches!(text,
+        "The host is restarting this battle." | "This server is shutting down."
+        | "Vote received." | "There is no open vote." | "Vote to kick is off."
+        | "Kick vote closed without removing a player." | "Vote passed. The player has left the match."
+        | "A vote is underway or the five-minute cooldown is active."
+        | "Choose an active non-admin. Three other networks need a player connected for a minute."
+        | "You need a minute in this match on a separate network."
+        | "Audit log unavailable. Vote cancelled." | "One vote per eligible network from the original roster."
+        | "Choose an active player with /players, then /vote kick NUMBER."
+        | "Choose a current player number from /players." | "Muted for you on this connection."
+        | "Personal mute removed." | "Local moderator access required."
+        | "Use /admin kick|silence|restore NUMBER with a current number from /players."
+        | "Choose a current non-admin player from /players." | "Audit log unavailable. Action cancelled."
+        | "A moderator silenced your chat. You can still report." | "A moderator restored your chat."
+        | "Applied to this connection." | "Message withheld. A moderator silenced this connection."
+        | "Use /report to list players. Then /report NUMBER aim|vision|abuse|other"
+        | "Network reports are unavailable. Omit share for a private report to this server."
+        | "Please wait before sending another report." | "No matching player. Refresh the list with /report."
+        | "Network report queued. Only the first report for this player in this battle is saved."
+        | "Report queued privately for this server's operator." | "Reports are unavailable on this server right now."
+    ) || text.starts_with("The host is changing the battle. Next: ")
+        || text.starts_with("Players ") && (text.ends_with(". /players PAGE, /mute NUMBER, /unmute NUMBER or /report")
+            || text.ends_with(". /report list PAGE or /report NUMBER aim|vision|abuse|other"))
+        || text.starts_with("Remove ") && text.contains("from this match? /vote yes or /vote no within 30 seconds.") && text.ends_with(" yes votes needed.")
+        || text.starts_with("Kick player ") && text.ends_with(" required. /vote yes or /vote no")
+        || text.starts_with("Optional: add share to send the target key, category and game clip to ")
+            && text.ends_with(" moderators for 30 days. They can refer it to BFE.")
 }
 
 pub(crate) fn notice(log: &mut ChatLog, text: &str, now: f64) {
@@ -102,6 +134,18 @@ mod tests {
         receive(br#"{"sender":"VICTORY","text":"Vote received.","team":true}"#, &mut log, 1.).unwrap();
         receive(br#"{"sender":"Host","text":"Vote received.","team":false,"admin":true}"#, &mut log, 2.).unwrap();
         receive(br#"{"sender":"Server","text":"Vote received.","team":false,"admin":true,"system":true}"#, &mut log, 3.).unwrap();
+        let restart = "The host is restarting this battle.";
+        for (admin, system, text) in [
+            (true, None, restart),
+            (true, Some(false), restart),
+            (false, None, restart),
+            (true, Some(true), "The host is changing the battle. Next: VICTORY {name}"),
+            (true, None, "This server is shutting down."),
+        ] {
+            let mut msg = serde_json::json!({"sender":"Server","admin":admin,"team":false,"text":text});
+            if let Some(flag) = system { msg["system"] = flag.into(); }
+            receive(&serde_json::to_vec(&msg).unwrap(), &mut log, 4.).unwrap();
+        }
         let mut received = log;
         let mut log = ChatLog::new();
         log.append_received(&mut received, 17.);
@@ -115,6 +159,13 @@ mod tests {
             assert_eq!(log.messages[0].text, "Vote received.");
             assert_eq!(log.messages[1].text, "Vote received.");
             assert_eq!(log.messages[2].text, lang.lookup("Vote received.").unwrap_or("Vote received."));
+            assert_eq!(log.messages[3].text, lang.lookup(restart).unwrap_or(restart));
+            assert_eq!(log.messages[4].text, restart);
+            assert_eq!(log.messages[5].text, restart);
+            let change = "The host is changing the battle. Next: {title}";
+            assert_eq!(log.messages[6].text, lang.lookup(change).unwrap_or(change).replace("{title}", "VICTORY {name}"));
+            let stop = "This server is shutting down.";
+            assert_eq!(log.messages[7].text, lang.lookup(stop).unwrap_or(stop));
         }
     }
 
