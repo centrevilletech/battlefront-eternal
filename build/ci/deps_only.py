@@ -54,6 +54,11 @@ def check(returncode, lines, own):
     outside = sorted(set(failed) - own)
     if outside:
         raise Failure(f"outside crates failed to compile: {', '.join(outside)}")
+    unexpected = [line for line in lines if line.startswith(("error:", "error[")) and not FAILED.match(line)]
+    if unexpected:
+        raise Failure(f"unexpected cargo error while building outside crates: {unexpected[0]}")
+    if returncode != 101:
+        raise Failure(f"unexpected cargo exit status: {returncode}")
     skipped = sum(line.strip() == SKIPPED for line in lines)
     if skipped < len(failed):
         raise Failure(f"{len(failed)} workspace crates failed, the wrapper turned away {skipped}")

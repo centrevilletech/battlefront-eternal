@@ -41,6 +41,15 @@ class CheckTest(unittest.TestCase):
         with self.assertRaises(deps_only.Failure):
             deps_only.check(101, [SKIPPED, failed("sim"), failed("serde")], OWN)
 
+    def test_an_outside_build_script_failed_beside_a_workspace_refusal(self):
+        lines = [SKIPPED, failed("sim"), "error: failed to run custom build command for `outside v0.1.0`"]
+        with self.assertRaises(deps_only.Failure):
+            deps_only.check(101, lines, OWN)
+
+    def test_a_killed_cargo_after_a_workspace_refusal_fails(self):
+        with self.assertRaises(deps_only.Failure):
+            deps_only.check(-9, [SKIPPED, failed("sim")], OWN)
+
     def test_a_workspace_crate_that_failed_by_itself_fails(self):
         with self.assertRaises(deps_only.Failure):
             deps_only.check(101, [SKIPPED, failed("sim"), failed("bfe-client")], OWN)
