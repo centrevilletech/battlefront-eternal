@@ -769,10 +769,7 @@ impl ClassicSpawnView {
         self.scratch_paragraphs.clear();
         for obj in &objectives {
             let start = self.scratch_utf16.len();
-            let mut units = [0; 2];
-            for c in bfe_render::hud_model2::captions::caption(obj).chars().flat_map(bfe_text::upper_char) {
-                self.scratch_utf16.extend_from_slice(c.encode_utf16(&mut units));
-            }
+            append_caption(&mut self.scratch_utf16, obj);
             let end = self.scratch_utf16.len();
             self.scratch_paragraphs.push((start, end));
         }
@@ -867,10 +864,7 @@ impl ClassicSpawnView {
         if let Some(post) = post.filter(|p| !p.vehicles.is_empty()) {
             for (i, name) in post.vehicles.iter().enumerate() {
                 if i > 0 { self.scratch_utf16.extend(", ".encode_utf16()); }
-                let label = bfe_render::hud_model2::captions::caption(name);
-                self.scratch_utf16.extend(label.encode_utf16().map(|u| {
-                    if u < 128 { (u as u8).to_ascii_uppercase() as u16 } else { u }
-                }));
+                append_caption(&mut self.scratch_utf16, name);
             }
         } else {
             encode_utf16_into(bfe_render::hud_model2::captions::caption("NONE"), true, &mut self.scratch_utf16);
@@ -1065,4 +1059,20 @@ impl ClassicSpawnView {
         }
         None
     }
+}
+
+fn append_caption(out: &mut Vec<u16>, name: &str) {
+    let mut units = [0; 2];
+    for c in bfe_render::hud_model2::captions::caption(name).chars().flat_map(bfe_text::upper_char) {
+        out.extend_from_slice(c.encode_utf16(&mut units));
+    }
+}
+
+#[test]
+fn post_vehicle_captions_keep_the_previous_vehicle_and_raise_every_letter() {
+    let mut text = Vec::new();
+    append_caption(&mut text, "ışık");
+    text.extend(", ".encode_utf16());
+    append_caption(&mut text, "літак");
+    assert_eq!(String::from_utf16(&text).unwrap(), "IŞIK, ЛІТАК");
 }
