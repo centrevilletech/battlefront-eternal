@@ -50,6 +50,9 @@ concurrency:
 env:
   PREVIEW_OFFSET: 319
   CARGO_TERM_COLOR: always
+  # As in the CI workflow, whose app jobs read the compiled release dependencies saved here: the
+  # cache key counts it (release builds are not incremental either way).
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   # Whether the CI workflow already passed on exactly these files: its last job leaves an artifact

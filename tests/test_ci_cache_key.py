@@ -319,5 +319,104 @@ class ActionsTest(unittest.TestCase):
                     self.assertIn("if: steps.check.outcome == 'success'", step, action)
 
 
+def workflow(name):
+    """The block mappings and lists of a workflow file, with scalars as text: enough of YAML for
+    the keys, environments, runners and steps read here (no PyYAML on every runner)."""
+    lines = []
+    for line in (ROOT / ".github/workflows" / name).read_text().splitlines():
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#"):
+            lines.append((len(line) - len(line.lstrip(" ")), line.strip()))
+
+    def scalar(text):
+        text = text.split(" #", 1)[0].strip()
+        return text[1:-1] if len(text) > 1 and text[0] == text[-1] and text[0] in "'\"" else text
+
+    def node(index, indent):
+        if lines[index][1].startswith("- "):
+            items = []
+            while index < len(lines) and lines[index][0] == indent and lines[index][1].startswith("- "):
+                rest = lines[index][1][2:]
+                if re.match(r"^[\w-]+:( |$)", rest):
+                    lines[index] = (indent + 2, rest)
+                    item, index = mapping(index, indent + 2)
+                else:
+                    item, index = scalar(rest), index + 1
+                items.append(item)
+            return items, index
+        return mapping(index, indent)
+
+    def mapping(index, indent):
+        result = {}
+        while index < len(lines) and lines[index][0] == indent and not lines[index][1].startswith("- "):
+            key, _, value = lines[index][1].partition(":")
+            value = value.strip()
+            index += 1
+            if value in ("|", ">", "|-", ">-"):
+                block = []
+                while index < len(lines) and lines[index][0] > indent:
+                    block.append(lines[index][1])
+                    index += 1
+                result[key] = "\n".join(block)
+            elif value:
+                result[key] = scalar(value)
+            elif index < len(lines) and lines[index][0] > indent:
+                result[key], index = node(index, lines[index][0])
+            elif index < len(lines) and lines[index][0] == indent and lines[index][1].startswith("- "):
+                result[key], index = node(index, indent)
+            else:
+                result[key] = None
+        return result, index
+
+    return node(0, 0)[0]
+
+
+# The runners' own variables, the same for one label whichever workflow runs on it.
+RUNNERS = {
+    "ubuntu-24.04": {"RUNNER_OS": "Linux", "RUNNER_ARCH": "X64", "ImageOS": "ubuntu24"},
+    "ubuntu-24.04-arm": {"RUNNER_OS": "Linux", "RUNNER_ARCH": "ARM64", "ImageOS": "ubuntu24"},
+    "windows-latest": {"RUNNER_OS": "Windows", "RUNNER_ARCH": "X64", "ImageOS": "win25"},
+    "macos-15": {"RUNNER_OS": "macOS", "RUNNER_ARCH": "ARM64", "ImageOS": "macos15"},
+}
+
+
+class WorkflowKeysTest(unittest.TestCase):
+    """The CI app jobs read the compiled release dependencies that only the release workflow writes,
+    under exact keys: for each platform they share, both must ask for the same key."""
+
+    def restores(self, name):
+        found = {}
+        top = workflow(name)
+        for job in top["jobs"].values():
+            for step in job.get("steps") or []:
+                if step.get("uses") == "./.github/actions/restore-release-deps":
+                    environment = {**(top.get("env") or {}), **(job.get("env") or {}), **(step.get("env") or {})}
+                    found.setdefault(step["with"]["name"], []).append((job["runs-on"], step["with"]["target"],
+                                                                      environment))
+        return found
+
+    def key(self, runner, target, environment):
+        self.assertIn(runner, RUNNERS)
+        home = tempfile.mkdtemp()
+        try:
+            environment = {**environment, **RUNNERS[runner], "ImageVersion": "20270101.1", "CARGO_HOME": home}
+            return cache_key.digest(ROOT, target, environment, tools())
+        finally:
+            os.rmdir(home)
+
+    def test_each_ci_reader_asks_for_the_release_writers_key(self):
+        readers, writers = self.restores("ci.yml"), self.restores("release.yml")
+        self.assertTrue(readers)
+        for name, uses in readers.items():
+            self.assertEqual(len(writers.get(name, [])), 1, f"{name}: one release job writes it")
+            wanted = {self.key(*writer) for writer in writers[name]}
+            for reader in uses:
+                self.assertEqual(reader[:2], writers[name][0][:2], f"{name}: runner and target")
+                self.assertEqual({self.key(*reader)}, wanted, f"{name}: compiled key")
+
+    def test_only_the_release_workflow_writes_release_dependencies(self):
+        self.assertNotIn("save-release-deps", (ROOT / ".github/workflows/ci.yml").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()
