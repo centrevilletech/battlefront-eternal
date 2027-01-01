@@ -20,8 +20,7 @@
 - [ ] No original game files, extracted assets, hardcoded game data tables, or code/notes from the original executables are included.
 - [ ] Generated files match their schemas and shaders (`bash build/ci/check-generated.sh`).
 - [ ] Policy and budget checks pass (`BFE_POLICY_BASE=origin/main bash build/ci/policy.sh`): no new `unsafe`, no new 64-bit integers (`u64`/`i64`/`u128`/`i128`/64-bit atomics), no game files.
-- [ ] Unit/integration tests pass (`cargo test --manifest-path rust/Cargo.toml --locked`), and new behaviour is covered by tests on synthetic data (tests needing game data are `#[ignore]`).
-- [ ] Clippy and determinism checks pass for touched crates (see `CONTRIBUTING.md`).
+- [ ] The quick check passes (`bash build/ci/quick.sh`: it tests only the crates you changed). CI runs the full suite on every platform, so you do not need to run it yourself or repeat it each time `main` moves. New behaviour is covered by tests on synthetic data (tests needing game data are `#[ignore]`).
 - [ ] If 2004 simulation behaviour could be affected, released-battle digests were checked (`build/ci/released-battles.sh`).
 - [ ] Public-facing text distinguishes implemented features from planned items, uses no em dashes, and commits carry no coding-assistant or co-author trailers.
 - [ ] I confirm I have the right to license this contribution under `GPL-3.0-only` (`LICENSE`).

@@ -64,8 +64,8 @@ BFE_POLICY_BASE=origin/main bash build/ci/policy.sh
 # Python tests of the preparation and packaging tools (checked)
 python3 build/ci/python-tests.py
 
-# Every Rust test that needs no game files (as build/ci/linux-arm64.sh runs it)
-cargo test --manifest-path rust/Cargo.toml --locked --no-fail-fast --workspace
+# Every Rust test that needs no game files (optional: CI runs it for you)
+python3 build/ci/run-tests.py --doc -- --workspace --locked --manifest-path rust/Cargo.toml
 
 # The client and the dedicated server (as the release workflow builds them)
 cargo build --manifest-path rust/Cargo.toml --release --locked --bin bfe-client --bin bfeserver
@@ -77,6 +77,24 @@ cargo build --manifest-path rust/Cargo.toml --release --locked --bin bfe-client 
 > CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
 >   cargo build --manifest-path rust/Cargo.toml --release --locked --bin bfe-client --bin bfeserver
 > ```
+
+### The fast loop while you work
+
+You do not need the full test suite after every change. CI runs it on every platform when you open or update a pull request.
+
+1. **While editing:** run the one test you care about with `build/ci/focus.py` ([docs/development.md](docs/development.md)).
+   ```bash
+   python3 build/ci/focus.py --lib sim configured_limits_override_provisional_defaults
+   ```
+2. **Before pushing:** `bash build/ci/quick.sh` runs the policy, lint and budget checks and the tests of the crates you changed.
+3. **The full suite, when you want it:** this runs the same tests as `cargo test --workspace`, several programs at a time.
+   ```bash
+   python3 build/ci/run-tests.py --doc -- --workspace --locked --manifest-path rust/Cargo.toml
+   ```
+
+Update your branch from `main` when there is a conflict or a reviewer asks, not each time `main` moves.
+
+**On WSL2,** keep the repository in the Linux file system (for example `~/battlefront-eternal`), not under `/mnt/c`: builds there are many times slower. WSL2 gets half of the computer's memory by default, so raise `memory` in `.wslconfig` if the compiler is killed.
 
 ### Repository layout
 
