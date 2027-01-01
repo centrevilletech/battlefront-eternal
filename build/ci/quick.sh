@@ -1,24 +1,46 @@
 #!/usr/bin/env bash
-# A short check before pushing a branch, for a machine with many cores: the checks that need no
-# full build, and the tests of the crates the branch changes. Pull request CI then runs everything.
+# A short check before pushing a branch: the checks that need no full build, and the tests of the
+# crates the branch changes. Pull request CI then runs the rest.
 #
-#   bash build/ci/quick.sh [BASE]
+#   bash build/ci/quick.sh [--parallel] [BASE]
 #
 # BASE is the commit to compare with (default: where the branch left origin/main). Runs:
 #   - the repository policy (game files, the unsafe and 64-bit budget, the released battle table)
 #   - the generated Rust files against their generators (cargo xtask check)
 #   - Clippy with -D warnings on the changed crates of the strict list in build/ci/linux.sh, and
 #     the simulation's floating-point lint when sim changed
-#   - the Clippy budget and the determinism budget (both over all their crates, as CI runs them)
-#   - cargo test of the changed crates, and their release tests for bfe-script
+#   - the Clippy budget and the determinism budget, over the crates that build with a changed
+#     crate (build/ci/quick_select.py), or all of theirs when a budget or its tools changed
+#   - the tests of the changed crates (the layout tests too when either UI source tree changed),
+#     and the release tests of bfe-script
 #   - the Python tests when a Python file changed
-# What it leaves to CI is printed at the end. A change of rust/Cargo.toml, rust/Cargo.lock or the
-# toolchain tests every crate: that is the whole of CI's Linux tests, not a quick check.
+# It builds with the pinned compiler (rust/rust-toolchain.toml) and the workspace's own profiles,
+# as plain cargo and build/ci/focus.py do, in one target folder, one step after another. On a
+# machine with many cores and much memory, --parallel builds the budgets in a folder of their
+# own beside the tests. What it leaves to CI is printed at the end. A change of rust/Cargo.toml,
+# rust/Cargo.lock, the toolchain or a patched crate tests every crate: that is the whole of CI's
+# Linux tests, not a quick check.
 set -euo pipefail
+
+parallel=0
+if [[ "${1:-}" == --parallel ]]; then
+  parallel=1
+  shift
+fi
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${repo_root}"
 manifest="rust/Cargo.toml"
+
+# The pinned compiler for every command below, wherever it runs: rustup reads
+# rust/rust-toolchain.toml only inside rust/, and this script runs cargo from the root.
+pin="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust/rust-toolchain.toml | head -n 1)"
+export RUSTUP_TOOLCHAIN="${pin}"
+if ! cargo clippy --version >/dev/null 2>&1; then
+  echo "error: Rust ${pin} with Clippy is needed: rustup toolchain install ${pin} --profile minimal" \
+    "--component clippy --component rustfmt" >&2
+  exit 1
+fi
 
 base="${1:-}"
 if [[ -z "${base}" ]]; then
@@ -26,12 +48,24 @@ if [[ -z "${base}" ]]; then
 fi
 base="$(git rev-parse "${base}^{commit}")"
 export BFE_POLICY_BASE="${base}"
-echo "quick check against ${base}"
+echo "quick check against ${base} with Rust ${pin}"
 
-# As in CI: no debug information. Incremental compiling stays on, as Cargo's default is: this runs
-# again and again on one tree. No memory gate: a build host has the memory a runner lacks.
-export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
-export CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-0}"
+started=${SECONDS}
+step_name=""
+step_started=0
+# Each step's name as it starts, and its time when the next one starts or the check ends.
+step() {
+  end_step
+  step_name="$1"
+  step_started=${SECONDS}
+  echo "==> ${step_name} (at $((SECONDS - started)) s)"
+}
+end_step() {
+  if [[ -n "${step_name}" ]]; then
+    echo "<== ${step_name}: $((SECONDS - step_started)) s"
+  fi
+  step_name=""
+}
 
 changed="$(git diff --name-only "${base}" HEAD; git diff --name-only HEAD; git ls-files --others --exclude-standard)"
 changed="$(printf '%s\n' "${changed}" | sed '/^$/d' | sort -u)"
@@ -40,101 +74,117 @@ if [[ -z "${changed}" ]]; then
   exit 0
 fi
 
-# The workspace's packages by folder: "rust/<folder> <package>" per line.
-packages="$(cargo metadata --manifest-path "${manifest}" --locked --no-deps --format-version 1 |
-  python3 -c '
-import json, os, sys
-root = os.path.realpath("rust")
-for package in json.load(sys.stdin)["packages"]:
-    folder = os.path.relpath(os.path.dirname(os.path.realpath(package["manifest_path"])), os.path.dirname(root))
-    print(folder, package["name"])
-')"
-
-all_crates=0
-crates=()
-while IFS= read -r path; do
-  case "${path}" in
-    rust/Cargo.toml | rust/Cargo.lock | rust/rust-toolchain.toml | rust/.cargo/*) all_crates=1 ;;
-  esac
-  while read -r folder name; do
-    if [[ "${path}" == "${folder}/"* ]]; then
-      crates+=("${name}")
-    fi
-  done <<<"${packages}"
-done <<<"${changed}"
-if [[ "${all_crates}" == 1 ]]; then
-  echo "the workspace's manifest, lock file or toolchain changed: every crate is tested"
-  crates=()
-  while read -r _ name; do crates+=("${name}"); done <<<"${packages}"
-fi
-if [[ "${#crates[@]}" -gt 0 ]]; then
-  mapfile -t crates < <(printf '%s\n' "${crates[@]}" | sort -u)
-fi
-echo "changed crates: ${crates[*]:-none}"
-
-echo "==> Repository policy"
-bash build/ci/policy.sh
-
-echo "==> Generated Rust files"
-bash build/ci/check-generated.sh
-
-# The strict list and the remaining crates, read from the CI script so the two never differ.
+# The strict list and the budgeted crates, read from the CI script so the two never differ.
 strict="$(sed -n '/^strict_clippy_crates=(/,/^)/p;/^wave_crates=(/,/^)/p' build/ci/linux.sh | grep -E '^  [a-z0-9-]+$' | tr -d ' ')"
 pre_hygiene="$(sed -n '/^pre_hygiene_crates=(/,/^)/p' build/ci/linux.sh | grep -E '^  [a-z0-9-]+$' | tr -d ' ')"
-present_strict=()
-for crate in ${strict}; do
-  # A wave crate counts only once it exists, as in linux.sh.
-  if grep -q " ${crate}\$" <<<"${packages}"; then
-    present_strict+=("${crate}")
-  fi
-done
 
-clippy_args=()
-for crate in ${crates[@]+"${crates[@]}"}; do
-  for strict_crate in "${present_strict[@]}"; do
-    if [[ "${crate}" == "${strict_crate}" ]]; then
-      clippy_args+=(-p "${crate}")
-    fi
-  done
-done
-if [[ "${#clippy_args[@]}" -gt 0 ]]; then
-  echo "==> Clippy -D warnings on the changed strict crates"
+test_crates=() features=() required=() extra=() strict_crates=() budget_crates=() determinism_crates=()
+all_crates=0 python_changed=0
+while read -r key values; do
+  words=()
+  if [[ -n "${values}" ]]; then read -r -a words <<<"${values}"; fi
+  case "${key}" in
+    all) all_crates="${values}" ;;
+    test) test_crates=(${words[@]+"${words[@]}"}) ;;
+    features) features=(${words[@]+"${words[@]}"}) ;;
+    require) required=(${words[@]+"${words[@]}"}) ;;
+    extra) extra=(${words[@]+"${words[@]}"}) ;;
+    strict) strict_crates=(${words[@]+"${words[@]}"}) ;;
+    clippy-budget) budget_crates=(${words[@]+"${words[@]}"}) ;;
+    determinism) determinism_crates=(${words[@]+"${words[@]}"}) ;;
+    python) python_changed="${values}" ;;
+  esac
+done < <(printf '%s\n' "${changed}" |
+  python3 build/ci/quick_select.py --strict "$(echo ${strict})" --budgeted "$(echo ${pre_hygiene})")
+if [[ "${all_crates}" == 1 ]]; then
+  echo "the workspace's manifest, lock file, toolchain or a patched crate changed: every crate is tested"
+fi
+echo "crates to test: ${test_crates[*]:-none}${features[*]:+ (features ${features[*]})}"
+
+step "Repository policy"
+bash build/ci/policy.sh
+
+step "Generated Rust files"
+bash build/ci/check-generated.sh
+
+if [[ "${#strict_crates[@]}" -gt 0 ]]; then
+  step "Clippy -D warnings on the changed strict crates: ${strict_crates[*]}"
+  clippy_args=()
+  for crate in "${strict_crates[@]}"; do clippy_args+=(-p "${crate}"); done
   cargo clippy --manifest-path "${manifest}" --locked --all-targets --no-deps "${clippy_args[@]}" -- -D warnings
 fi
-if printf '%s\n' ${crates[@]+"${crates[@]}"} | grep -qx sim; then
-  echo "==> Battlefront II infantry determinism lint"
+if printf '%s\n' ${test_crates[@]+"${test_crates[@]}"} | grep -qx sim; then
+  step "Battlefront II infantry determinism lint"
   cargo clippy --manifest-path "${manifest}" --locked -p sim --all-targets --no-deps \
     -- -D warnings -A clippy::all -A unused -A private_interfaces
 fi
 
-if [[ "${#crates[@]}" -gt 0 ]]; then
-  # The two budgets build in a folder of their own, beside the tests: on a machine with many cores
-  # the two builds then take the time of the longer one, not of both.
+budgets() {
+  if [[ "${#budget_crates[@]}" -gt 0 ]]; then
+    echo "==> Clippy budget (build/ci/clippy-budget.json): ${budget_crates[*]}"
+    only=()
+    for crate in "${budget_crates[@]}"; do only+=(--only "${crate}"); done
+    # shellcheck disable=SC2086
+    python3 build/ci/clippy_budget.py --base "${base}" --strict "$(echo ${strict})" "${only[@]}" ${pre_hygiene}
+  else
+    echo "==> Clippy budget: no budgeted crate builds with a changed crate"
+  fi
+  if [[ "${#determinism_crates[@]}" -gt 0 ]]; then
+    echo "==> Determinism budget (build/ci/determinism-budget.json): ${determinism_crates[*]}"
+    only=()
+    for crate in "${determinism_crates[@]}"; do only+=(--only "${crate}"); done
+    python3 build/ci/determinism.py --base "${base}" "${only[@]}"
+  else
+    echo "==> Determinism budget: no crate of it builds with a changed crate"
+  fi
+}
+
+tests() {
+  if [[ "${#test_crates[@]}" -eq 0 && "${#extra[@]}" -eq 0 ]]; then
+    echo "no crate to test"
+    return 0
+  fi
+  list="$(mktemp "${TMPDIR:-/tmp}/bfe-quick-tests.XXXXXX")"
+  status=0
+  if [[ "${#test_crates[@]}" -gt 0 ]]; then
+    test_args=()
+    for crate in "${test_crates[@]}"; do test_args+=(-p "${crate}"); done
+    if [[ "${#features[@]}" -gt 0 ]]; then test_args+=(--features "${features[*]}"); fi
+    python3 build/ci/run-tests.py --write-list "${list}" -- --manifest-path "${manifest}" --locked \
+      "${test_args[@]}" || status=$?
+    if [[ "${status}" == 0 && "${#required[@]}" -gt 0 ]]; then
+      program="${required[*]}"
+      tab=$'\t'
+      if ! grep -q "^${program}${tab}.*${tab}run\$" "${list}"; then
+        echo "error: ${program} ran no test: the layout tests were not built" >&2
+        status=1
+      fi
+    fi
+  fi
+  if [[ "${status}" == 0 && "${#extra[@]}" -gt 0 ]]; then
+    echo "==> Tests of the changed generator: ${extra[*]}"
+    python3 build/ci/run-tests.py -- --manifest-path "${manifest}" --locked "${extra[@]}" || status=$?
+  fi
+  rm -f "${list}"
+  if [[ "${status}" == 0 ]] && printf '%s\n' ${test_crates[@]+"${test_crates[@]}"} | grep -qx bfe-script; then
+    echo "==> bfe-script tests in release"
+    cargo test --manifest-path "${manifest}" --locked --release -p bfe-script || status=$?
+  fi
+  return "${status}"
+}
+
+if [[ "${parallel}" == 1 ]]; then
+  # A folder of their own for the budgets, beside the tests: the two builds then take the time of
+  # the longer one, at the cost of a second set of dependencies and twice the memory.
   target="${CARGO_TARGET_DIR:-${repo_root}/rust/target}"
   budget_log="$(mktemp "${TMPDIR:-/tmp}/bfe-quick-budgets.XXXXXX")"
   trap 'rm -f "${budget_log}"' EXIT
-  echo "==> Clippy budget and determinism budget, beside the tests ($(date -u +%T))"
-  (
-    export CARGO_TARGET_DIR="${target}/quick-budgets"
-    echo "==> Clippy budget (build/ci/clippy-budget.json)"
-    # shellcheck disable=SC2086
-    python3 build/ci/clippy_budget.py --base "${base}" --strict "${present_strict[*]}" ${pre_hygiene}
-    echo "==> Determinism budget (build/ci/determinism-budget.json) ($(date -u +%T))"
-    python3 build/ci/determinism.py --base "${base}"
-    echo "==> Budgets done ($(date -u +%T))"
-  ) >"${budget_log}" 2>&1 &
+  step "Budgets (in the background) and the tests"
+  (export CARGO_TARGET_DIR="${target}/quick-budgets"; budgets) >"${budget_log}" 2>&1 &
   budgets_pid=$!
-
-  echo "==> Tests of the changed crates ($(date -u +%T))"
-  test_args=()
-  for crate in "${crates[@]}"; do test_args+=(-p "${crate}"); done
   tests_status=0
-  python3 build/ci/run-tests.py -- --manifest-path "${manifest}" --locked "${test_args[@]}" || tests_status=$?
-  if [[ "${tests_status}" == 0 ]] && printf '%s\n' "${crates[@]}" | grep -qx bfe-script; then
-    echo "==> bfe-script tests in release"
-    cargo test --manifest-path "${manifest}" --locked --release -p bfe-script || tests_status=$?
-  fi
-  echo "==> Tests done ($(date -u +%T)), waiting for the budgets"
+  tests || tests_status=$?
+  echo "==> Tests done at $((SECONDS - started)) s, waiting for the budgets"
   budgets_status=0
   wait "${budgets_pid}" || budgets_status=$?
   cat "${budget_log}"
@@ -142,17 +192,23 @@ if [[ "${#crates[@]}" -gt 0 ]]; then
     echo "error: tests exit ${tests_status}, budgets exit ${budgets_status}" >&2
     exit 1
   fi
+else
+  step "Budgets"
+  budgets
+  step "Tests"
+  tests
 fi
 
-if grep -qE '\.py$' <<<"${changed}"; then
-  echo "==> Python tests of the preparation and packaging tools"
+if [[ "${python_changed}" == 1 ]]; then
+  step "Python tests of the preparation and packaging tools"
   python3 build/ci/python-tests.py
 fi
+end_step
 
 cat <<EOF
-==> Quick check passed. Left to pull request CI:
+==> Quick check passed in $((SECONDS - started)) s. Left to pull request CI:
   - the tests of the crates this branch does not change (a change can break a crate that uses it)
-  - Clippy -D warnings on unchanged strict crates
+  - Clippy -D warnings on unchanged strict crates, and the budgets of the crates no change builds with
   - the audio null-device test, the server's start and the test gate check (build/ci/linux.sh)
   - the Python tests when no Python file changed
   - Linux arm64, Windows (the crates, and the preparation tools with the installer's Python),
