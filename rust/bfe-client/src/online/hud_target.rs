@@ -458,7 +458,8 @@ impl Targets {
                 continue;
             }
             let key = (fact[r::ID] as u32, fact[r::GENERATION] as u32);
-            let relation = teams.relation(receiver.own.team, fact[r::TEAM] as usize);
+            let (team, source) = receiver.apparent(fact);
+            let relation = teams.relation(receiver.own.team, usize::from(team));
             if kind == k::SOLDIER && relation < 0. && receiver.swbf2_stealthed(key) {
                 continue;
             }
@@ -481,8 +482,8 @@ impl Targets {
             };
             let mut sight = Sight {
                 kind,
-                source: fact[r::CLASS_ID] as usize,
-                team: fact[r::TEAM] as u8,
+                source,
+                team,
                 health: fact[r::HEALTH],
                 shield: (kind == k::DROIDEKA && fact[r::SHIELD_ON] != 0. && fact[r::SHIELD] > 0.)
                     .then_some(fact[r::SHIELD]),
@@ -736,7 +737,11 @@ mod tests {
         let mut targets = Targets::new(vec![], vec![]);
         let def = bfe_content::json::parse(r#"{"ReticleRange":60}"#).unwrap();
         let aimed = Aimed { reticle: Reticle::new_for_family(family, &def), lock };
-        for (team, relation) in [(2., 2.), (1., 1.)] {
+        for (team, relation, disguised) in [(2., 2., false), (1., 1., false), (2., 1., true)] {
+            if disguised {
+                if family != bfe_family::GameFamily::Swbf2 { continue; }
+                receiver.set_test_disguise(3, 1, 0);
+            }
             let mut row = [0.; r::STRIDE];
             (row[r::KIND], row[r::ID], row[r::GENERATION], row[r::TEAM]) = (k::SOLDIER as f64, 3., 1., team);
             row[r::POSITION] = 1.5;

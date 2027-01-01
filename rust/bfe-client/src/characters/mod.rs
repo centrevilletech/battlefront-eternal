@@ -1232,14 +1232,11 @@ impl Characters {
             .active()
             .filter(|row| row[r::KIND] as u32 == k::SOLDIER)
         {
-            let Some(model) = self
-                .classes
-                .get(row[r::CLASS_ID] as usize)
-                .copied()
-                .flatten()
-            else {
-                continue;
-            };
+            // Only use an already loaded soldier. An empty army, a droid
+            // or a missing model leaves the wearer's own appearance intact.
+            let loaded = |id: usize| self.classes.get(id).copied().flatten();
+            let Some(model) = receiver.uniform(row).and_then(loaded).or_else(|| loaded(row[r::CLASS_ID] as usize))
+            else { continue };
             self.lease((row[r::ID] as u32, row[r::GENERATION] as u32), model);
         }
         for field in receiver.publications.iter() {
@@ -1327,7 +1324,8 @@ impl Characters {
             let record_tick = time as u32;
             let model = &self.models[slot.model];
             let held = row[r::WEAPON] as usize;
-            let weapon = model.weapon_index(held).unwrap_or(0);
+            let borrowed = receiver.uniform(row) == Some(model.registry);
+            let weapon = if borrowed { 0 } else { model.weapon_index(held).unwrap_or(0) };
             if own {
                 if own_throw_ahead {
                     slot.clocks.predict_throw(

@@ -405,6 +405,12 @@ impl Presented {
         }
     }
 }
+/// A malformed unit record cannot change a soldier's appearance.
+pub(in crate::online) fn disguised(slot: u32, payload: &[u8]) -> bool {
+    payload.get(4).is_some_and(|flags| flags & bfe_sim::wire::presentation::UNIT_DISGUISED != 0)
+        && unit_state(payload).is_some_and(|(id, _, _)| id == slot)
+}
+
 // decodeUnitState, as far as a drawn body
 // needs it: whose state it is, whether a dead droid was blown apart, and
 // the selected secondary weapon while a throw is under way (`throwTime >=
@@ -443,7 +449,7 @@ fn unit_state(payload: &[u8]) -> Option<(u32, bool, Option<(usize, bool)>)> {
             at += 6;
         }
     }
-    (at == payload.len() && flags <= 15).then_some((id, flags & 8 != 0, throwing))
+    (at == payload.len() && flags & !bfe_sim::wire::presentation::UNIT_DISGUISED <= 15).then_some((id, flags & 8 != 0, throwing))
 }
 impl Replicas {
     // applyUnitState and PlayerCombat.updateHeld for the bodies drawn. A
@@ -1342,6 +1348,15 @@ mod tests {
         payload.extend(0.25f32.to_le_bytes());
         payload.extend([9, 0, 0, 0, 1, 0]);
         assert_eq!(unit_state(&payload), Some((7, true, Some((3, false)))));
+        payload[4] |= bfe_sim::wire::presentation::UNIT_DISGUISED;
+        assert_eq!(unit_state(&payload), Some((7, true, Some((3, false)))));
+        assert!(disguised(7, &payload));
+        assert!(!disguised(8, &payload));
+        assert!(!disguised(7, &payload[..21]));
+        payload[4] |= 32;
+        assert!(!disguised(7, &payload));
+        assert_eq!(unit_state(&payload), None);
+        payload[4] &= 15;
         // Its `hidden` flag says the grenade has left the hand.
         let bits = payload.len() - 12;
         payload[bits] = 4;

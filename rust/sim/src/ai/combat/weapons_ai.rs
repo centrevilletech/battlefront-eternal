@@ -1086,7 +1086,7 @@ fn rocket_hold<W: World + ?Sized>(w: &mut W, unit: Obj, index: usize, target: Op
 pub(crate) fn harmless_along_its_line<W: World + ?Sized>(w: &W, controller: Obj, unit: Obj) -> bool {
     selected_weapon(w, unit, Some(controller)).is_some_and(|i| {
         let def = def_at(w, unit, i);
-        matches!(def.get("base").str(), Some("repair" | "dispenser" | "remote" | "detonator" | "melee" | "invisibility"))
+        matches!(def.get("base").str(), Some("repair" | "dispenser" | "remote" | "detonator" | "melee" | "invisibility" | "disguise"))
             && !mounted_rocket(w, unit, &def)
     })
 }
@@ -1732,7 +1732,7 @@ fn semiauto_request<W: World + ?Sized>(w: &mut W, table: &WeaponAiTable, control
         let dst = fire_mut(w, controller).unwrap();
         dst.single_waiting = waiting;
         dst.single_deadline = deadline;
-        if emitted && matches!(wv.def.get("base").str(), Some("dispenser" | "remote" | "detonator" | "shield" | "invisibility")) {
+        if emitted && matches!(wv.def.get("base").str(), Some("dispenser" | "remote" | "detonator" | "shield" | "invisibility" | "disguise")) {
             let c = w.ctl_mut(controller);
             c.fire_a = false;
             c.fire_b = false;
@@ -1749,7 +1749,7 @@ fn semiauto_request<W: World + ?Sized>(w: &mut W, table: &WeaponAiTable, control
         return count == 1.0;
     }
     if count == -1.0 {
-        if matches!(wv.def.get("base").str(), Some("dispenser" | "remote" | "detonator" | "shield" | "invisibility")) {
+        if matches!(wv.def.get("base").str(), Some("dispenser" | "remote" | "detonator" | "shield" | "invisibility" | "disguise")) {
             let c = w.ctl_mut(controller);
             c.fire_a = false;
             c.fire_b = false;
@@ -1977,7 +1977,7 @@ pub fn rebuild_protected_humans<W: World + ?Sized>(w: &mut W) {
 pub fn protected_veto<W: World + ?Sized>(w: &mut W, controller: Obj, unit: Obj, weapon: Option<usize>, enhanced_swbf2: bool) -> bool {
     if weapon.is_some_and(|i| {
         let def = def_at(w, unit, i);
-        matches!(def.get("base").str(), Some("repair" | "dispenser" | "remote" | "detonator" | "invisibility"))
+        matches!(def.get("base").str(), Some("repair" | "dispenser" | "remote" | "detonator" | "invisibility" | "disguise"))
             && !(enhanced_swbf2 && mounted_rocket(w, unit, &def))
     }) {
         return false;
@@ -2128,6 +2128,7 @@ mod swbf2_cadence_tests {
         swbf2: bool,
         barrel: Option<Vector3>,
         cloaked: Option<Obj>,
+        fooled: Option<(Obj, Obj)>,
         throw_reloading: bool,
         line_clear: bool,
         surface: Option<Vector3>,
@@ -2152,6 +2153,7 @@ mod swbf2_cadence_tests {
                 swbf2: false,
                 barrel: None,
                 cloaked: None,
+                fooled: None,
                 throw_reloading: false,
                 line_clear: true,
                 surface: None,
@@ -2189,6 +2191,7 @@ mod swbf2_cadence_tests {
     impl World for TestWeaponWorld {
         fn uses_swbf2(&self) -> bool { self.swbf2 }
         fn cloaked(&self, unit: Obj) -> bool { self.cloaked == Some(unit) }
+        fn fooled_by_disguise(&self, observer: Obj, target: Obj) -> bool { self.fooled == Some((observer, target)) }
         fn team_skill(&self, _team: f64) -> f64 { self.skill }
         fn melee_throw_reloading(&self, _unit: Obj) -> bool { self.throw_reloading }
         fn time(&self) -> f64 { self.now }
@@ -2619,6 +2622,26 @@ mod swbf2_cadence_tests {
         };
         w.ctl.unit = Some(1);
         w
+    }
+
+    #[test]
+    fn a_disguise_blocks_new_and_retained_targets_only_until_revealed() {
+        use super::super::perception::{record_target, valid_target, TargetTracker};
+        let mut w = grenade_world(vec![], 10.);
+        let mut tracker = TargetTracker::new(10);
+        let mut shared = Shared::default();
+        assert!(valid_target(&mut w, 1, 2));
+        record_target(&mut w, &mut shared, 10, 2, &Vector3::default());
+        tracker.reset(&w, Some(2));
+        w.fooled = Some((1, 2));
+        assert!(!valid_target(&mut w, 1, 2));
+        assert!(tracker.select(&mut w));
+        assert_eq!(tracker.target(&w), None);
+        assert!(!tracker.select(&mut w));
+        w.fooled = None;
+        assert!(valid_target(&mut w, 1, 2));
+        assert!(tracker.select(&mut w));
+        assert_eq!(tracker.fresh_target(&w), Some(2));
     }
 
     #[test]

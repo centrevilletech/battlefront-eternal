@@ -1131,6 +1131,26 @@ fn a_player_who_changes_sides_does_not_still_see_his_old_sides_vehicles() {
 }
 
 #[test]
+fn the_radar_uses_the_disguise_only_for_the_opposing_army() {
+    let mut hud = hud();
+    hud.unit_defs[1] = hud.unit_defs[0];
+    hud.unit_defs[1][U::TEXTURE] = 42.;
+    let mut receiver = client(false);
+    receiver.control_family = Swbf2;
+    let mut row = [0.; r::STRIDE];
+    (row[r::KIND], row[r::ID], row[r::GENERATION], row[r::TEAM], row[r::HEALTH]) = (k::SOLDIER.into(), 3., 1., 2., 80.);
+    receiver.set_test_row(1, row);
+    receiver.set_test_disguise(3, 1, 1);
+    let mut x = vec![0.; hud_model::INPUT_LEN];
+    for (viewer, expected) in [(1, (1., 42.)), (2, (2., 0.)), (0, (2., 0.))] {
+        receiver.own.team = viewer;
+        hud.publish_units(&mut x, &receiver);
+        let shown = &x[hud_model::UNITS..];
+        assert_eq!((shown[U::TEAM], shown[U::TEXTURE]), expected);
+    }
+}
+
+#[test]
 fn a_2005_battle_and_a_turret_keep_their_own_look() {
     let hud = hud();
     let mut receiver = client(false);

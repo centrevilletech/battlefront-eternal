@@ -218,6 +218,45 @@ impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> World<'_,'_,C,M,S> {
             crate::ai::combat::weapons_ai::settle_end_of_tick(frame, combat.enhanced.as_mut(), &clusters, full);
         });
     }
+    /// A bot that sees the uniform change still knows the wearer. Test the
+    /// five closest candidates in the normal vision cone, once per change.
+    pub(super) fn notice_disguises(&mut self) {
+        use crate::ai::combat::perception::{clear_shot, cone_distance_sq, los_point};
+        use crate::combat::powers::LifeKey;
+        use crate::units::infantry::disguise::WITNESSES;
+        use super::entities::Entity;
+        for i in 0..self.rows.w.units.disguises.len() {
+            let active = &self.rows.w.units.disguises[i];
+            if active.witnesses.is_some() { continue; }
+            let wearer = active.wearer;
+            let Some(target) = self.rows.state.entities.find(Entity::Unit(wearer.reference())) else { continue };
+            let seen = self.combat(|frame, _| {
+                let team = CombatWorld::unit_scalars(frame, target).team;
+                let mut closest = [None; WITNESSES];
+                for &bot in CombatWorld::living(frame).iter() {
+                    let body = CombatWorld::unit_scalars(frame, bot);
+                    if !body.alive || body.human || body.team != 3. - team || CombatWorld::unit_controller(frame, bot).is_none() {
+                        continue;
+                    }
+                    let Some(Entity::Unit(r)) = frame.rows.state.entities.get(bot) else { continue };
+                    let distance = cone_distance_sq(frame, bot, target);
+                    if distance < 0. { continue; }
+                    let at = closest.partition_point(|entry: &Option<(f64, _, _)>| entry.is_some_and(|(d, _, _)| d <= distance));
+                    if at < WITNESSES {
+                        closest[at..].rotate_right(1);
+                        closest[at] = Some((distance, bot, r));
+                    }
+                }
+                let point = los_point(frame, target);
+                closest.map(|entry| {
+                    let (_, bot, r) = entry?;
+                    if !clear_shot(frame, bot, &point, Some(target)) { return None; }
+                    Some(LifeKey::of(r, frame.rows.w.sim.store.unit.get(r)?))
+                })
+            });
+            self.rows.w.units.disguises[i].witnesses = Some(seen);
+        }
+    }
     /// Advance the 2005 aim-error sphere for every living human-controlled unit
     /// (bots update theirs in `CombatAi::update_aim`).
     pub(super) fn step_human_aim_miss(&mut self, dt: f64) {

@@ -354,6 +354,13 @@ fn install_buffs(rows: &mut Vec<(u32, u8)>, id: u32, payload: &[u8]) -> Result<(
     }
     Ok(())
 }
+fn install_uniform(rows: &mut [(u32, Option<u32>)], tick: u32, id: u32, life: u32, bytes: &[u8]) {
+    let Some(slot) = id.checked_sub(100000) else { return };
+    let Some(row) = rows.get_mut(slot as usize).filter(|row| row.0 <= tick) else { return };
+    let active = super::replicas::presented::disguised(slot, bytes);
+    *row = (tick, active.then_some(life));
+}
+
 /// `switched_on` hears each life whose field this page shows on and the page
 /// before it did not. A hit or a fade changes the level of a field that stays on.
 fn install_cloak(rows: &mut Vec<(u32, u8, u8)>, id: u32, payload: &[u8], mut switched_on: impl FnMut((u32, u32))) -> Result<(), &'static str> {
@@ -472,6 +479,8 @@ pub struct Receiver {
     swbf2_buffs: Vec<(u32, u8)>,
     /// (Life, quantized invisibility 0..=255, flags) by unit slot.
     swbf2_cloak: Vec<(u32, u8, u8)>,
+    /// Last schema 6 tick and the disguised life, by body slot.
+    uniforms: Vec<(u32, Option<u32>)>,
     /// A full shared snapshot has established the battle's initial cloak state.
     cloak_ready: bool,
     /// Latest `0x0205` hero combat display (`MeleePose`, `choked`, `tumble`) by unit slot.
@@ -632,6 +641,7 @@ impl Receiver {
             swbf2_displays: std::collections::HashMap::with_capacity(64),
             swbf2_buffs: Vec::new(),
             swbf2_cloak: Vec::new(),
+            uniforms: vec![(0, None); l::SLOTS],
             cloak_ready: false,
             swbf2_combat_displays: std::collections::HashMap::with_capacity(l::SLOTS),
             combat_changed: vec![0; l::SLOTS],
@@ -1182,6 +1192,7 @@ impl Receiver {
             self.swbf2_displays.clear();
             self.swbf2_buffs.clear();
             self.swbf2_cloak.clear();
+            self.uniforms.fill((0, None));
             self.cloak_ready = false;
             self.swbf2_combat_displays.clear();
             self.combat_changed.fill(0);
@@ -1275,6 +1286,9 @@ impl Receiver {
                             self.fault = Some(error);
                             return;
                         }
+                    }
+                    if shared_snapshot && kind == k::SUMMARY && row[r::SCHEMA] == 6. {
+                        install_uniform(&mut self.uniforms, tick as u32, id, row[r::GENERATION] as u32, bytes);
                     }
                     if shared_snapshot && kind == k::SUMMARY && row[r::SCHEMA] == bfe_sim::wire::melee::SCHEMA {
                         let slot = row[r::ID] - bfe_sim::wire::melee::ID_BASE;
@@ -1728,12 +1742,15 @@ impl Receiver {
                 plan.of(COMBAT_DISPLAY) == Use::Revision(melee::REVISION)
             });
             if let Some(world) = owner.recorded_snapshot().filter(|world| {
-                readable && self.combat_complete.is_none_or(|checked| world.tick() > checked)
+                self.combat_complete.is_none_or(|checked| world.tick() > checked)
             }) {
                 let at = world.tick();
                 self.swbf2_combat_displays.retain(|slot, _| self.combat_changed[*slot as usize] >= at);
                 for (id, schema, life, bytes) in world.fields() {
-                    if schema != melee::SCHEMA as u16 { continue; }
+                    if schema == 6 {
+                        install_uniform(&mut self.uniforms, at, id, life, bytes);
+                    }
+                    if !readable || schema != melee::SCHEMA as u16 { continue; }
                     let Some(slot) = id.checked_sub(melee::ID_BASE as u32) else { continue };
                     if self.combat_changed.get(slot as usize).is_some_and(|&changed| changed < at) {
                         if let Some(display) = melee::Display::decode(bytes) {
@@ -2256,6 +2273,44 @@ impl Receiver {
         }
         let journal = &mut self.publications;
         install_cloak(&mut self.swbf2_cloak, page, &payload, |id| journal.push_stealth_on(id)).unwrap();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_disguise(&mut self, slot: usize, life: u32, class: u16) {
+        let mut roster = bfe_sim::wire::mission::Roster::default();
+        roster.teams[0].classes.push(class);
+        self.mission = Some(Box::new(super::mission::Mission::new(&roster, |id| Some(id.to_string()))));
+        self.uniforms[slot] = (1, Some(life));
+    }
+
+    /// Everyone sees the same uniform, including the wearer and spectators.
+    pub(crate) fn uniform(&self, row: &[f64; r::STRIDE]) -> Option<usize> {
+        if self.control_family != bfe_family::GameFamily::Swbf2 || row[r::KIND] != f64::from(k::SOLDIER)
+            || !super::mission::snapshot_body_alive(row) || row[r::HEALTH] <= 0. || row[r::SEAT_PRESENT] != 0.
+            || self.uniforms.get(row[r::ID] as usize)?.1 != Some(row[r::GENERATION] as u32)
+        {
+            return None;
+        }
+        let other = match row[r::TEAM] { 1. => 1, 2. => 0, _ => return None };
+        if let Some(mission) = &self.mission {
+            return mission.uniforms[other].map(usize::from);
+        }
+        // Instant Action supplies the same script roster by name, without
+        // the online registry packet.
+        let name = self.mission_view.as_ref()?.admission.teams[other].classes.first()?;
+        let ids = self.expected.get("classes")?.as_array()?;
+        let class = ids.iter().find(|entry| entry[1].as_str() == Some(name.as_ref()))?;
+        usize::try_from(class[0].as_u64()?).ok()
+    }
+
+    /// Allies still recognize their own soldier. Enemies see one of their
+    /// own army, including the class and affiliation used by the HUD.
+    pub(crate) fn apparent(&self, row: &[f64; r::STRIDE]) -> (u8, usize) {
+        let team = row[r::TEAM] as u8;
+        if matches!(team, 1 | 2) && self.own.team == 3 - team {
+            if let Some(class) = self.uniform(row) { return (self.own.team, class); }
+        }
+        (team, row[r::CLASS_ID] as usize)
     }
 
     /// Replicated stealth-field state for `(slot, life)`: `(level 0..=1, stealthed, active)`.
@@ -3051,6 +3106,67 @@ mod tests {
         assert_eq!(receiver.swbf2_buff_mask((0, 65538)), Some(7));
         install_buffs(&mut receiver.swbf2_buffs, 0, &buffs::REVISION.to_le_bytes()).unwrap();
         assert_eq!(receiver.swbf2_buffed_lives().count(), 0);
+    }
+
+    #[test]
+    fn disguise_snapshots_keep_the_real_class_and_team_but_show_the_opposing_uniform() {
+        use crate::local::mission_view::{Admission, Observation};
+        use bfe_sim::battle::script::MissionScore;
+        use bfe_sim::gen::{WireField, WireSnapshot};
+        use bfe_sim::wire::{buffered::Encoder, mission::Roster, presentation, revisions as rev};
+        for (online, spectator) in [(false, false), (true, false), (true, true)] {
+            let mut receiver = Receiver::new(serde_json::json!({"classes": [[11,"a"], [12,"b"], [21,"c"], [22,"d"]]}));
+            receiver.control_family = bfe_family::GameFamily::Swbf2;
+            (receiver.registry, receiver.welcomed, receiver.spectator) = (true, true, spectator);
+            if online {
+                receiver.network.borrow_mut().admit_swbf2();
+                receiver.swbf2_plan = Some(rev::plan(&rev::Table::of(rev::WRITES), &rev::Supports::of(rev::SUPPORTS)).unwrap());
+                let mut roster = Roster::default();
+                roster.teams[0].classes = vec![11, 12];
+                roster.teams[1].classes = vec![21, 22];
+                receiver.mission = Some(Box::new(crate::online::mission::Mission::new(&roster, |id| Some(id.to_string()))));
+            } else {
+                let mut admission = Admission { teams: Default::default() };
+                admission.teams[1].classes = vec!["c".into(), "d".into()];
+                let score = MissionScore { script_tick: 0, teams: [0; 2], target: None, outcome: None,
+                    over: false, game_over: false, finished: false, faulted: false };
+                receiver.mission_view = Some(Box::new(Observation::new(std::sync::Arc::new(admission), score, 4)));
+            }
+            let mut row = [0.; r::STRIDE];
+            row[r::KIND] = f64::from(k::SOLDIER);
+            row[r::ID] = 7.;
+            row[r::TEAM] = 1.;
+            row[r::CLASS_ID] = 12.;
+            row[r::HEALTH] = 100.;
+            for (tick, epoch, on, expected) in [(3., 1., true, true), (9., 1., false, false), (6., 1., true, false),
+                (12., 1., true, true), (3., 2., false, false)]
+            {
+                let mut words = [0.; presentation::UNIT_HEADER];
+                words[0] = 7.;
+                words[1] = if on { 16. } else { 0. };
+                let mut strings = bfe_sim::store::Strings::default();
+                strings.intern(&[]);
+                let payload = presentation::unit_payload(&words, &strings).unwrap();
+                let field = WireField { id: 100007., schema: 6., generation: 2., payload };
+                let world = if epoch == 1. { vec![field] } else { vec![] };
+                let snapshot = WireSnapshot { tick, epoch, slots: vec![], world };
+                for part in Encoder::new(8).encode(&snapshot, None, 3., PositionBounds::LEGACY.width()).unwrap() {
+                    receiver.message(false, part, receiver.packets as f64 * 50.);
+                }
+                assert_eq!(receiver.fault, None);
+                row[r::GENERATION] = 2.;
+                for viewer in [0, 1, 2] {
+                    receiver.own.team = viewer;
+                    assert_eq!(receiver.uniform(&row), expected.then_some(21));
+                    assert_eq!(receiver.apparent(&row), if expected && viewer == 2 { (2, 21) } else { (1, 12) });
+                }
+                row[r::DEAD] = 1.;
+                assert_eq!(receiver.uniform(&row), None);
+                row[r::DEAD] = 0.;
+                row[r::GENERATION] = 3.;
+                assert_eq!(receiver.uniform(&row), None);
+            }
+        }
     }
 
     #[test]

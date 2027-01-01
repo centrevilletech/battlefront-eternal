@@ -286,7 +286,7 @@ pub fn valid_target<W: World + ?Sized>(w: &mut W, unit: Obj, target: Obj) -> boo
     if !t.alive || target == unit {
         return false;
     }
-    if t.targetable_false {
+    if t.targetable_false || w.fooled_by_disguise(unit, target) {
         return false;
     }
     let max = if !t.combat_max_health.is_nullish() {
@@ -486,8 +486,9 @@ impl Default for DeferredLos {
 
 /// The candidate a controller's perception holds, while it lives.
 fn candidate_of<W: World + ?Sized>(w: &W, controller: Obj) -> Option<Obj> {
-    let c = w.ctl(controller).perception.as_ref()?.candidate;
-    resolve(w, c)
+    let actor = w.ctl(controller);
+    let target = resolve(w, actor.perception.as_ref()?.candidate)?;
+    (!actor.unit.is_some_and(|unit| w.fooled_by_disguise(unit, target))).then_some(target)
 }
 
 /// `requestLive(req)`. A request can outlive its bot: one left over from the tick before still waits when a player
@@ -538,7 +539,7 @@ impl DeferredLos {
                 continue;
             }
             let target = resolve(w, req.target).expect("a live request's target");
-            if w.uses_swbf2() && w.cloaked(target) {
+            if (w.uses_swbf2() && w.cloaked(target)) || w.ctl(controller).unit.is_some_and(|u| w.fooled_by_disguise(u, target)) {
                 continue;
             }
             tests += 1.0;
@@ -782,7 +783,7 @@ impl TargetTracker {
         let mut current = before;
         if let (Some(cur), Some(u)) = (current, unit) {
             let (a, b) = (w.unit_scalars(u).team, w.unit_scalars(cur).team);
-            if w.relation(a, b) >= 0.0 || (w.uses_swbf2() && w.cloaked(cur)) {
+            if w.relation(a, b) >= 0.0 || (w.uses_swbf2() && w.cloaked(cur)) || w.fooled_by_disguise(u, cur) {
                 self.reset(w, candidate);
                 current = self.target(w);
             }
@@ -973,6 +974,7 @@ pub fn broadcast_acoustic_with<W:World+?Sized>(w:&mut W,source:Obj,notify:&mut i
     let mut notified = 0.0;
     for &recipient in heard.iter().take(SCAN_CAPACITY) {
         let Some(controller) = w.unit_controller(recipient) else { continue };
+        if w.fooled_by_disguise(recipient, source) { continue; }
         let p = w.unit_scalars(recipient).position;
         let dx = f(at.x - p.x);
         let dy = f(at.y - p.y);
@@ -1225,7 +1227,7 @@ pub fn alert_response<W: World + ?Sized>(w: &mut W, cx: &mut CombatAi, controlle
     let unit = w.ctl(controller).unit;
     let src = source_unit(w, shot.source);
     let (Some(unit), Some(src)) = (unit, src) else { return None };
-    if w.uses_swbf2() && w.cloaked(src) {
+    if (w.uses_swbf2() && w.cloaked(src)) || w.fooled_by_disguise(unit, src) {
         return None;
     }
     let point = w.unit_scalars(src).position;
@@ -1289,7 +1291,7 @@ pub fn acoustic_response<W: World + ?Sized>(w: &mut W, cx: &mut CombatAi, contro
     let list:crate::ai::owned::scratch::Inline<Ref,20>=w.ctl(controller).acoustic.iter().copied().collect();
     for r in list {
         let Some(src) = resolve(w, Some(r)) else { continue };
-        if w.uses_swbf2() && w.cloaked(src) {
+        if (w.uses_swbf2() && w.cloaked(src)) || w.fooled_by_disguise(unit, src) {
             continue;
         }
         if !weapon_gate(w, controller) {

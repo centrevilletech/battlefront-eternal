@@ -931,6 +931,7 @@ pub fn f3_step_in(world_ctx: &mut crate::world::owner::World, count: u32, dt: f6
     let result = (world_ctx.battle.soldier_phase)(world_ctx, count, dt, level, tick);
     if result != 0 && world_ctx.units.infantry.is_some() {
         super::infantry::cloak_pass(world_ctx, dt);
+        super::infantry::disguise::pass(world_ctx, dt);
         super::target_lock::pass(world_ctx);
         super::infantry::powers_pass(world_ctx);
         super::infantry::contact::finish_tick(world_ctx, tick as u32);
