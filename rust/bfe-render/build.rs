@@ -1,13 +1,7 @@
 //! Validate optional dictionaries at build time so opening the picker never parses them all.
-use std::{collections::BTreeMap, env, fs, path::PathBuf};
-
-type Dictionary = BTreeMap<String, String>;
-
-fn fields(text: &str) -> Vec<&str> {
-    let mut names: Vec<_> = text.split('{').skip(1).filter_map(|s| s.split_once('}').map(|p| p.0)).collect();
-    names.sort_unstable();
-    names
-}
+mod catalogue_check;
+use catalogue_check::Dictionary;
+use std::{env, fs, path::PathBuf};
 
 fn main() {
     let dir = PathBuf::from("../bfe-client/src/app");
@@ -27,14 +21,7 @@ fn main() {
         ("zh-Hans", "简体中文"), ("zh-Hant", "繁體中文"),
     ].into_iter().enumerate() {
         let map = read(code);
-        let complete = code == "en" || map.as_ref().is_some_and(|dict| {
-            !reference.is_empty()
-                && reference.keys().all(|key| {
-                    // Count categories depend on the language. A pipe within a caption is literal.
-                    matches!(key.rsplit_once('|'), Some((_, "one" | "few" | "many"))) || dict.contains_key(key)
-                })
-                && dict.iter().all(|(k, v)| !v.trim().is_empty() && fields(k) == fields(v))
-        });
+        let complete = code == "en" || map.as_ref().is_some_and(|dict| catalogue_check::complete(code, &reference, dict));
         let labels = ["TEXT LANGUAGE", "ACCEPT AND CONTINUE", "BACK"].map(|key| {
             map.as_ref().and_then(|dict| dict.get(key)).map_or(key, String::as_str)
         });
