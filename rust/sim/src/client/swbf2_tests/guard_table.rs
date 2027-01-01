@@ -35,7 +35,69 @@ const MIN: usize = 40;
 /// block press from 20 combo frames on, or on a Reload press.
 fn machine() -> ComboMachine {
     ComboMachine::from_json_value(
-        &crate::test_json(r#"{"nameHash":"5d1e7a20","states":[{"name":"IDLE","children":[{"key":"Duration","values":[0.0]},{"key":"Transition","values":["DEFLECT"],"children":[{"key":"If","children":[{"key":"Break"},{"key":"Posture","values":["Stand","Crouch"]},{"key":"Energy","values":[">=",2.5]},{"key":"Button","values":["FireSecondary","Press"]}]}]},{"key":"Transition","values":["ATTACK1"],"children":[{"key":"If","children":[{"key":"Break"},{"key":"Posture","values":["Stand","Crouch"]},{"key":"Button","values":["Fire","Press"]}]}]}]},{"name":"DEFLECT","children":[{"key":"Animation","values":["stand_block_idle"],"children":[{"key":"Loop"}]},{"key":"Duration","values":[0.0]},{"key":"EnergyRestoreRate","values":[-10.0]},{"key":"Deflect","children":[{"key":"DeflectAngle","values":[-110.0,110.0]}]},{"key":"Transition","values":["ATTACK1"],"children":[{"key":"If","children":[{"key":"Break"},{"key":"Button","values":["Fire","Press"]}]}]},{"key":"Transition","values":["DEFLECT_CROUCH"],"children":[{"key":"If","children":[{"key":"Break"},{"key":"Button","values":["Crouch","Press"]}]}]},{"key":"Transition","values":["DEFLECT_JUMP"],"children":[{"key":"If","children":[{"key":"Break"},{"key":"Button","values":["Jump","Press"]}]}]},{"key":"Transition","values":["DEFLECT_SPRINT"],"children":[{"key":"If","children":[{"key":"Break"},{"key":"Button","values":["Sprint","Down"]}]}]},{"key":"Transition","values":["IDLE"],"children":[{"key":"If","children":[{"key":"Break"},{"key":"Energy","values":["<=",0.0]}]},{"key":"Or","children":[{"key":"Break"},{"key":"Posture","values":["Sprint"]}]},{"key":"Or","children":[{"key":"Break","values":[20.0,"Frames"]},{"key":"Button","values":["FireSecondary","Press"]}]},{"key":"Or","children":[{"key":"Break"},{"key":"Button","values":["Reload","Press"]}]}]}]},{"name":"ATTACK1","children":[{"key":"Animation","values":["stand_attack1a"]},{"key":"Transition","values":["IDLE"]}]},{"name":"DEFLECT_CROUCH","children":[{"key":"MustShowOneFrame"},{"key":"Transition","values":["IDLE"],"children":[{"key":"If","children":[{"key":"Break","values":[1.0,"Frames"]}]}]}]},{"name":"DEFLECT_JUMP","children":[{"key":"MustShowOneFrame"},{"key":"Transition","values":["IDLE"],"children":[{"key":"If","children":[{"key":"Break","values":[1.0,"Frames"]}]}]}]},{"name":"DEFLECT_SPRINT","children":[{"key":"MustShowOneFrame"},{"key":"Transition","values":["IDLE"],"children":[{"key":"If","children":[{"key":"Break","values":[1.0,"Frames"]}]}]}]}]}"#),
+        &crate::test_json(r#"{
+            "nameHash": "5d1e7a20",
+            "states": [
+                {"name": "IDLE", "children": [
+                    {"key": "Duration", "values": [0.0]},
+                    {"key": "Transition", "values": ["DEFLECT"], "children": [
+                        {"key": "If", "children": [
+                            {"key": "Break"},
+                            {"key": "Posture", "values": ["Stand", "Crouch"]},
+                            {"key": "Energy", "values": [">=", 2.5]},
+                            {"key": "Button", "values": ["FireSecondary", "Press"]}
+                        ]}
+                    ]},
+                    {"key": "Transition", "values": ["ATTACK1"], "children": [
+                        {"key": "If", "children": [
+                            {"key": "Break"},
+                            {"key": "Posture", "values": ["Stand", "Crouch"]},
+                            {"key": "Button", "values": ["Fire", "Press"]}
+                        ]}
+                    ]}
+                ]},
+                {"name": "DEFLECT", "children": [
+                    {"key": "Animation", "values": ["stand_block_idle"], "children": [{"key": "Loop"}]},
+                    {"key": "Duration", "values": [0.0]},
+                    {"key": "EnergyRestoreRate", "values": [-10.0]},
+                    {"key": "Deflect", "children": [{"key": "DeflectAngle", "values": [-110.0, 110.0]}]},
+                    {"key": "Transition", "values": ["ATTACK1"], "children": [
+                        {"key": "If", "children": [{"key": "Break"}, {"key": "Button", "values": ["Fire", "Press"]}]}
+                    ]},
+                    {"key": "Transition", "values": ["DEFLECT_CROUCH"], "children": [
+                        {"key": "If", "children": [{"key": "Break"}, {"key": "Button", "values": ["Crouch", "Press"]}]}
+                    ]},
+                    {"key": "Transition", "values": ["DEFLECT_JUMP"], "children": [
+                        {"key": "If", "children": [{"key": "Break"}, {"key": "Button", "values": ["Jump", "Press"]}]}
+                    ]},
+                    {"key": "Transition", "values": ["DEFLECT_SPRINT"], "children": [
+                        {"key": "If", "children": [{"key": "Break"}, {"key": "Button", "values": ["Sprint", "Down"]}]}
+                    ]},
+                    {"key": "Transition", "values": ["IDLE"], "children": [
+                        {"key": "If", "children": [{"key": "Break"}, {"key": "Energy", "values": ["<=", 0.0]}]},
+                        {"key": "Or", "children": [{"key": "Break"}, {"key": "Posture", "values": ["Sprint"]}]},
+                        {"key": "Or", "children": [
+                            {"key": "Break", "values": [20.0, "Frames"]},
+                            {"key": "Button", "values": ["FireSecondary", "Press"]}
+                        ]},
+                        {"key": "Or", "children": [{"key": "Break"}, {"key": "Button", "values": ["Reload", "Press"]}]}
+                    ]}
+                ]},
+                {"name": "ATTACK1", "children": [{"key": "Animation", "values": ["stand_attack1a"]}, {"key": "Transition", "values": ["IDLE"]}]},
+                {"name": "DEFLECT_CROUCH", "children": [
+                    {"key": "MustShowOneFrame"},
+                    {"key": "Transition", "values": ["IDLE"], "children": [{"key": "If", "children": [{"key": "Break", "values": [1.0, "Frames"]}]}]}
+                ]},
+                {"name": "DEFLECT_JUMP", "children": [
+                    {"key": "MustShowOneFrame"},
+                    {"key": "Transition", "values": ["IDLE"], "children": [{"key": "If", "children": [{"key": "Break", "values": [1.0, "Frames"]}]}]}
+                ]},
+                {"name": "DEFLECT_SPRINT", "children": [
+                    {"key": "MustShowOneFrame"},
+                    {"key": "Transition", "values": ["IDLE"], "children": [{"key": "If", "children": [{"key": "Break", "values": [1.0, "Frames"]}]}]}
+                ]}
+            ]
+        }"#),
         &WeaponMeleeSpec::default(),
         COMBO_ANIM_FPS,
         |name| match name {
@@ -675,7 +737,67 @@ fn cells(delays: &[usize], channels: &[Channel], phases: &[usize], late: &[usize
 /// carries over from the IDLE it ended in, as every stock 2005 combo's chain windows do.
 fn attack_machine() -> ComboMachine {
     ComboMachine::from_json_value(
-        &crate::test_json(r#"{"nameHash":"5d1e7a21","states":[{"name":"IDLE","children":[{"key":"Duration","values":[0.0]},{"key":"Transition","values":["ATTACK1"],"children":[{"key":"If","children":[{"key":"Break"},{"key":"Posture","values":["Stand","Crouch"]},{"key":"Button","values":["Fire","Press"]}]}]},{"key":"Transition","values":["JUMPATTACK_FALL"],"children":[{"key":"If","children":[{"key":"Break"},{"key":"Posture","values":["Jump"]},{"key":"Button","values":["Fire","Press"]}]}]}]},{"name":"ATTACK1","children":[{"key":"Animation","values":["stand_attack1a"]},{"key":"Transition","values":["ATTACK2"],"children":[{"key":"If","children":[{"key":"Break","values":[8.0,"Frames"]},{"key":"Button","values":["Fire","Press"]}]}]},{"key":"Transition","values":["IDLE"]}]},{"name":"ATTACK2","children":[{"key":"Animation","values":["stand_attack1b"]},{"key":"Duration","values":[18.0,"Frames"]},{"key":"Transition","values":["ATTACK3"],"children":[{"key":"If","children":[{"key":"TimeStart","values":[8.0,"Frames"]},{"key":"TimeEnd","values":[24.0,"Frames"]},{"key":"Button","values":["Fire","Press"]}]}]},{"key":"Transition","values":["IDLE"]}]},{"name":"ATTACK3","children":[{"key":"Animation","values":["stand_attack1c"]},{"key":"Transition","values":["IDLE"]}]},{"name":"JUMPATTACK_FALL","children":[{"key":"Duration","values":[0.0]},{"key":"Posture","values":["Jump"]},{"key":"Gravity","values":[2.3]},{"key":"GravityVelocityTarget","values":[-17.5]},{"key":"AnimatedMove","children":[]},{"key":"InputLock","values":["Jump","Sprint","Crouch"]},{"key":"Transition","values":["JUMPATTACK_LAND"],"children":[{"key":"If","children":[{"key":"Break"},{"key":"Posture","values":["Stand"]}]}]}]},{"name":"JUMPATTACK_LAND","children":[{"key":"Posture","values":["Stand"]},{"key":"Duration","values":[0.35]},{"key":"AnimatedMove","children":[]},{"key":"InputLock","values":["Jump","Sprint"]},{"key":"Transition","values":["IDLE"]}]}]}"#),
+        &crate::test_json(r#"{
+            "nameHash": "5d1e7a21",
+            "states": [
+                {"name": "IDLE", "children": [
+                    {"key": "Duration", "values": [0.0]},
+                    {"key": "Transition", "values": ["ATTACK1"], "children": [
+                        {"key": "If", "children": [
+                            {"key": "Break"},
+                            {"key": "Posture", "values": ["Stand", "Crouch"]},
+                            {"key": "Button", "values": ["Fire", "Press"]}
+                        ]}
+                    ]},
+                    {"key": "Transition", "values": ["JUMPATTACK_FALL"], "children": [
+                        {"key": "If", "children": [
+                            {"key": "Break"},
+                            {"key": "Posture", "values": ["Jump"]},
+                            {"key": "Button", "values": ["Fire", "Press"]}
+                        ]}
+                    ]}
+                ]},
+                {"name": "ATTACK1", "children": [
+                    {"key": "Animation", "values": ["stand_attack1a"]},
+                    {"key": "Transition", "values": ["ATTACK2"], "children": [
+                        {"key": "If", "children": [
+                            {"key": "Break", "values": [8.0, "Frames"]},
+                            {"key": "Button", "values": ["Fire", "Press"]}
+                        ]}
+                    ]},
+                    {"key": "Transition", "values": ["IDLE"]}
+                ]},
+                {"name": "ATTACK2", "children": [
+                    {"key": "Animation", "values": ["stand_attack1b"]},
+                    {"key": "Duration", "values": [18.0, "Frames"]},
+                    {"key": "Transition", "values": ["ATTACK3"], "children": [
+                        {"key": "If", "children": [
+                            {"key": "TimeStart", "values": [8.0, "Frames"]},
+                            {"key": "TimeEnd", "values": [24.0, "Frames"]},
+                            {"key": "Button", "values": ["Fire", "Press"]}
+                        ]}
+                    ]},
+                    {"key": "Transition", "values": ["IDLE"]}
+                ]},
+                {"name": "ATTACK3", "children": [{"key": "Animation", "values": ["stand_attack1c"]}, {"key": "Transition", "values": ["IDLE"]}]},
+                {"name": "JUMPATTACK_FALL", "children": [
+                    {"key": "Duration", "values": [0.0]},
+                    {"key": "Posture", "values": ["Jump"]},
+                    {"key": "Gravity", "values": [2.3]},
+                    {"key": "GravityVelocityTarget", "values": [-17.5]},
+                    {"key": "AnimatedMove", "children": []},
+                    {"key": "InputLock", "values": ["Jump", "Sprint", "Crouch"]},
+                    {"key": "Transition", "values": ["JUMPATTACK_LAND"], "children": [{"key": "If", "children": [{"key": "Break"}, {"key": "Posture", "values": ["Stand"]}]}]}
+                ]},
+                {"name": "JUMPATTACK_LAND", "children": [
+                    {"key": "Posture", "values": ["Stand"]},
+                    {"key": "Duration", "values": [0.35]},
+                    {"key": "AnimatedMove", "children": []},
+                    {"key": "InputLock", "values": ["Jump", "Sprint"]},
+                    {"key": "Transition", "values": ["IDLE"]}
+                ]}
+            ]
+        }"#),
         &WeaponMeleeSpec::default(),
         COMBO_ANIM_FPS,
         |name| match name {
@@ -879,7 +1001,34 @@ fn a_late_press_waiting_in_a_chain_window_is_drawn_as_the_server_takes_it() {
 /// ended carries over from the IDLE it ended in.
 fn carry_over_machine() -> ComboMachine {
     ComboMachine::from_json_value(
-        &crate::test_json(r#"{"nameHash":"5d1e7a22","states":[{"name":"IDLE","children":[{"key":"Duration","values":[0.0]},{"key":"Transition","values":["ATTACK1"],"children":[{"key":"If","children":[{"key":"Break"},{"key":"Button","values":["Fire","Press"]}]}]}]},{"name":"ATTACK1","children":[{"key":"Animation","values":["swing1"]},{"key":"Duration","values":[15.0,"Frames"]},{"key":"Transition","values":["ATTACK2"],"children":[{"key":"If","children":[{"key":"TimeStart","values":[8.0,"Frames"]},{"key":"TimeEnd","values":[20.0,"Frames"]},{"key":"Button","values":["Fire","Press"]}]}]},{"key":"Transition","values":["IDLE"]}]},{"name":"ATTACK2","children":[{"key":"Animation","values":["swing2"]},{"key":"Duration","values":[15.0,"Frames"]},{"key":"Transition","values":["IDLE"]}]}]}"#),
+        &crate::test_json(r#"{
+            "nameHash": "5d1e7a22",
+            "states": [
+                {"name": "IDLE", "children": [
+                    {"key": "Duration", "values": [0.0]},
+                    {"key": "Transition", "values": ["ATTACK1"], "children": [
+                        {"key": "If", "children": [{"key": "Break"}, {"key": "Button", "values": ["Fire", "Press"]}]}
+                    ]}
+                ]},
+                {"name": "ATTACK1", "children": [
+                    {"key": "Animation", "values": ["swing1"]},
+                    {"key": "Duration", "values": [15.0, "Frames"]},
+                    {"key": "Transition", "values": ["ATTACK2"], "children": [
+                        {"key": "If", "children": [
+                            {"key": "TimeStart", "values": [8.0, "Frames"]},
+                            {"key": "TimeEnd", "values": [20.0, "Frames"]},
+                            {"key": "Button", "values": ["Fire", "Press"]}
+                        ]}
+                    ]},
+                    {"key": "Transition", "values": ["IDLE"]}
+                ]},
+                {"name": "ATTACK2", "children": [
+                    {"key": "Animation", "values": ["swing2"]},
+                    {"key": "Duration", "values": [15.0, "Frames"]},
+                    {"key": "Transition", "values": ["IDLE"]}
+                ]}
+            ]
+        }"#),
         &WeaponMeleeSpec::default(),
         COMBO_ANIM_FPS,
         |_| Some(0.5),
@@ -892,7 +1041,34 @@ fn carry_over_machine() -> ComboMachine {
 /// ended yet, to the last bit.
 fn last_tick_machine() -> ComboMachine {
     ComboMachine::from_json_value(
-        &crate::test_json(r#"{"nameHash":"5d1e7a24","states":[{"name":"IDLE","children":[{"key":"Duration","values":[0.0]},{"key":"Transition","values":["ATTACK1"],"children":[{"key":"If","children":[{"key":"Break"},{"key":"Button","values":["Fire","Press"]}]}]}]},{"name":"ATTACK1","children":[{"key":"Animation","values":["swing1"]},{"key":"Duration","values":[18.0,"Frames"]},{"key":"Transition","values":["ATTACK2"],"children":[{"key":"If","children":[{"key":"TimeStart","values":[4.0,"Frames"]},{"key":"TimeEnd","values":[18.0,"Frames"]},{"key":"Button","values":["Fire","Press"]}]}]},{"key":"Transition","values":["IDLE"]}]},{"name":"ATTACK2","children":[{"key":"Animation","values":["swing2"]},{"key":"Duration","values":[18.0,"Frames"]},{"key":"Transition","values":["IDLE"]}]}]}"#),
+        &crate::test_json(r#"{
+            "nameHash": "5d1e7a24",
+            "states": [
+                {"name": "IDLE", "children": [
+                    {"key": "Duration", "values": [0.0]},
+                    {"key": "Transition", "values": ["ATTACK1"], "children": [
+                        {"key": "If", "children": [{"key": "Break"}, {"key": "Button", "values": ["Fire", "Press"]}]}
+                    ]}
+                ]},
+                {"name": "ATTACK1", "children": [
+                    {"key": "Animation", "values": ["swing1"]},
+                    {"key": "Duration", "values": [18.0, "Frames"]},
+                    {"key": "Transition", "values": ["ATTACK2"], "children": [
+                        {"key": "If", "children": [
+                            {"key": "TimeStart", "values": [4.0, "Frames"]},
+                            {"key": "TimeEnd", "values": [18.0, "Frames"]},
+                            {"key": "Button", "values": ["Fire", "Press"]}
+                        ]}
+                    ]},
+                    {"key": "Transition", "values": ["IDLE"]}
+                ]},
+                {"name": "ATTACK2", "children": [
+                    {"key": "Animation", "values": ["swing2"]},
+                    {"key": "Duration", "values": [18.0, "Frames"]},
+                    {"key": "Transition", "values": ["IDLE"]}
+                ]}
+            ]
+        }"#),
         &WeaponMeleeSpec::default(),
         COMBO_ANIM_FPS,
         |_| Some(0.6),
