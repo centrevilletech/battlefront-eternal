@@ -93,8 +93,13 @@ pub(crate) fn table_words<'a>(catalog: &'a Catalog, key: &str) -> Option<&'a str
 fn binding_keys_in(lang: language::Language, keys: &str) -> String {
     if lang.code() == "en" { return keys.to_owned(); }
     keys.split(", ").map(|key| {
-        let plain = match key { "PAGEUP" => "PAGE UP", "PAGEDOWN" => "PAGE DOWN", "RETURN" | "KP_ENTER" => "ENTER", other => other };
+        let plain = match key { "PAGEUP" => "PAGE UP", "PAGEDOWN" => "PAGE DOWN", "RETURN" => "ENTER", other => other };
         let name = |key: &str| lang.lookup(&format!("KEY: {key}")).map(str::to_owned);
+        // Keep the same keypad marker as KP_1 to KP_9 so Return and
+        // keypad Enter never acquire the same name in the controls list.
+        if key == "KP_ENTER" {
+            return name("ENTER").map_or_else(|| key.to_owned(), |enter| format!("KP_{enter}"));
+        }
         // The two of a pair: "LEFT ALT".
         let side = |start: &str, both: &str| {
             let key = name(plain.strip_prefix(start)?)?;
@@ -150,6 +155,13 @@ mod tests {
                 assert_ne!(translated(index, text), text, "missing translation for {text}");
             }
         }
+    }
+
+    #[test]
+    fn keypad_enter_must_not_look_like_return() {
+        let de = language::ALL[2];
+        assert_ne!(binding_keys_in(de, "RETURN"), binding_keys_in(de, "KP_ENTER"));
+        assert!(binding_keys_in(de, "KP_ENTER").contains("EINGABE"));
     }
 
     #[test]
