@@ -328,6 +328,12 @@ mod tests {
         if let Some(dir) = std::env::var_os("BFE_TEST_LANGUAGE_DIR") {
             init_language_preference(Path::new(&dir));
             let expected = std::env::var("BFE_TEST_LANGUAGE_BEFORE").unwrap();
+            // A player without a saved choice keeps English. Only the question asks the system.
+            if !Path::new(&dir).join("text-language").exists() {
+                assert_eq!(message_locale().as_deref(), Some("en"));
+                crate::hud_model2::language::suggest_system_language();
+                assert!(!Path::new(&dir).join("text-language").exists());
+            }
             assert_eq!(message_locale().as_deref(), Some(expected.as_str()));
             let after = std::env::var("BFE_TEST_LANGUAGE_AFTER").unwrap();
             use crate::hud_model2::language;
@@ -345,6 +351,7 @@ mod tests {
             let result = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", TEST])
                 .env("LANGUAGE", "zz:de_AT.UTF-8:fr")
+                .env_remove("LC_ALL").env_remove("LC_MESSAGES").env("LANG", "es_ES.UTF-8")
                 .env("BFE_TEST_LANGUAGE_DIR", &dir)
                 .env("BFE_TEST_LANGUAGE_BEFORE", before)
                 .env("BFE_TEST_LANGUAGE_AFTER", after)

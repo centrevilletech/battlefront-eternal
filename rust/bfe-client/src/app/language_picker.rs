@@ -6,7 +6,23 @@ use bfe_ui::{GameUi, LanguageModel, Theme};
 use slint::{ComponentHandle, SharedString, VecModel};
 use std::{env, path::Path, rc::Rc};
 
+/// Kept until the question is answered: the first start saves its graphics settings before that,
+/// and a player who closes the window there is still asked at the next start.
+const UNANSWERED: &str = "text-language-unanswered";
+
+pub(super) fn begin_question(user_data: &Path) {
+    language::suggest_system_language();
+    if let Err(error) = std::fs::create_dir_all(user_data).and_then(|()| std::fs::write(user_data.join(UNANSWERED), "")) {
+        eprintln!("Language question not noted: {error}");
+    }
+}
+
+fn unanswered(user_data: &Path) -> bool {
+    user_data.join(UNANSWERED).exists() && !user_data.join("text-language").exists()
+}
+
 pub(super) fn first_start(paths: &DesktopPaths, explicit: Option<&Path>) -> bool {
+    if unanswered(&paths.user_data_dir) { return true; }
     if bfe_online::default_identity_path().is_some_and(|p| p.exists())
         || bfe_online::default_consent_path().is_some_and(|p| p.exists()) {
         return false;
@@ -96,10 +112,9 @@ pub(super) fn sync(root: &GameUi, shell: &ShellHost) {
         return;
     }
     // Preview this page only. Cancelling never changes the game or the saved preference.
-    let [heading, confirm, back] = picker.choices[picker.selected].picker_labels();
+    let [heading, back] = picker.choices[picker.selected].picker_labels();
     model.set_selected(picker.selected as i32);
     model.set_heading(heading.into());
-    model.set_confirm(confirm.into());
     model.set_back(back.into());
     model.set_visible(true);
 }
@@ -126,6 +141,8 @@ impl StandaloneWindowApp {
                 if let Err(error) = language::save(choice) {
                     eprintln!("Text language could not be saved: {error}");
                     language::preview(choice);
+                } else {
+                    let _ = std::fs::remove_file(self.settings.paths.user_data_dir.join(UNANSWERED));
                 }
                 shell.language_picker = None;
                 if let Some(root) = &shell.controls_content_root {
@@ -166,6 +183,14 @@ mod tests {
             std::fs::remove_file(file).unwrap();
         }
         assert!(ask());
+
+        // Closed at the question: the graphics settings are saved by then, the answer is not.
+        begin_question(&paths.user_data_dir);
+        std::fs::create_dir_all(paths.player_settings_file.parent().unwrap()).unwrap();
+        std::fs::write(&paths.player_settings_file, "{}").unwrap();
+        assert!(first_start(&paths, None));
+        std::fs::write(paths.user_data_dir.join("text-language"), "en").unwrap();
+        assert!(!unanswered(&paths.user_data_dir) && !ask());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

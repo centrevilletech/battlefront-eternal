@@ -413,6 +413,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
     bfe_render::hud_model2::catalog::init_language_preference(&paths.user_data_dir);
     let ask_language = opts.script.is_none() && std::env::var_os("BFE_BENCH").is_none()
         && language_picker::first_start(&paths, opts.content_dir.as_deref());
+    if ask_language { language_picker::begin_question(&paths.user_data_dir); }
     let mut settings = AppSettingsStore::load(paths);
     if let Some(fullscreen) = opts.fullscreen_override(std::env::var_os("BFE_BENCH").is_some()) {
         settings.interface.override_value("fullscreen", fullscreen);
