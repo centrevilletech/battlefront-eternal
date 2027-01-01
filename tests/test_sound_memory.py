@@ -561,9 +561,11 @@ class SoundImportTests(unittest.TestCase):
     def test_workers_reuse_the_run_cache_without_writing_beside_the_tools(self, _methods):
         import prepare
         with tempfile.TemporaryDirectory() as directory:
-            tools = Path(directory) / "tools"
+            # macOS gives a linked temporary folder, and the cache keys on the real path of the current one.
+            directory = Path(directory).resolve()
+            tools = directory / "tools"
             tools.mkdir()
-            cache = Path(directory) / ".locks" / "pycache"
+            cache = directory / ".locks" / "pycache"
             (tools / "enhance_audio.py").write_text("def load_libraries():\n    import worker_library\n")
             (tools / "worker_library.py").write_text("ready = True\n")
             with mock.patch.object(prepare, "TOOLS", tools), mock.patch.dict(os.environ, PYTHONPYCACHEPREFIX=str(cache)):
