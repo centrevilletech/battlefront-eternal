@@ -160,16 +160,24 @@ const SPOKEN: [&str; 17] = ["games", "relay", "button", "reason", "message", "st
 const NUMBERS: [&str; 6] = ["n", "total", "players", "minutes", "hours", "percent"];
 
 /// English singulars of counted messages that another part of the program writes.
-const ONE: [(&str, &str); 2] = [
+const ONE: [(&str, &str); 5] = [
     ("{n} BATTLE", "{n} BATTLES"),
     ("{n} BATTLE, {games}", "{n} BATTLES, {games}"),
+    ("Account age of at least {n} day.", "Account age of at least {n} days."),
+    ("Good standing of at least {n} day.", "Good standing of at least {n} days."),
+    ("Left out {n} program file: Battlefront Eternal never runs programs from a mod.", "Left out {n} program files: Battlefront Eternal never runs programs from a mod."),
 ];
+
+/// How the archive readers begin to say what is wrong inside a file. Players read one text.
+pub const DAMAGED: [&str; 3] = ["Archive ", "Damaged 7z archive", "End of central directory"];
+pub const DAMAGED_TEXT: &str = "This file is damaged or incomplete: copy or download it again.";
 
 /// The named values a sentence holds.
 type Fields<'a> = Vec<(&'a str, &'a str)>;
 
 fn recognised(lang: Language, text: &str, depth: usize) -> Option<String> {
     if let Some(known) = lang.lookup(text) { return Some(known.to_owned()); }
+    if DAMAGED.iter().any(|start| text.starts_with(start)) { return lang.lookup(DAMAGED_TEXT).map(str::to_owned); }
     let mut best: Option<(usize, &str, Fields)> = None;
     let patterns = patterns(lang).iter().map(|(key, letters)| (key.as_str(), key.as_str(), *letters));
     for (pattern, key, letters) in patterns.chain(ONE.iter().map(|(one, key)| (*one, *key, one.len()))) {

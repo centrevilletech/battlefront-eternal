@@ -82,6 +82,9 @@ fn binding_keys_in(lang: language::Language, keys: &str) -> String {
 }
 
 #[cfg(test)]
+mod coverage;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -142,18 +145,6 @@ mod tests {
             assert!(help.contains("2004 ONLY"), "{help}");
             for (index, text) in [0, 1].into_iter().flat_map(|index| [(index, help.as_str()), (index, "ON-FOOT CAMERA")]) {
                 assert_ne!(translated(index, text), text, "missing translation for {text}");
-            }
-        }
-    }
-
-    // The Host page is left out: most of its own help has no translation yet.
-    #[test]
-    fn every_battle_setting_help_line_is_translated_in_both_catalogues() {
-        use bfe_shell::screens::match_pages::{Page, CONTROLS};
-        for raw in [include_str!("catalogue-de.json"), include_str!("catalogue-fr.json")] {
-            let map: Dictionary = serde_json::from_str(raw).unwrap();
-            for control in CONTROLS.iter().filter(|control| control.page != Page::Host) {
-                assert!(map.get(control.help).is_some_and(|v| !v.is_empty()), "missing translation for {}", control.help);
             }
         }
     }

@@ -1483,7 +1483,7 @@ impl ModContext {
             }
             GameFamily::Swbf2 => (swbf2_tree::identify_install(game)?.root, self.swbf2_library()?),
         };
-        self.check_room(self.prepare_needs(&record), 0.0, "choose PREPARE")?;
+        self.check_room(self.prepare_needs(&record), 0.0, "choose PREPARE again")?;
         let generation = self.current_generation(family);
         let prepared_root = mod_dir.join("prepared");
         let finished = prepared_root.join(generation.to_string());

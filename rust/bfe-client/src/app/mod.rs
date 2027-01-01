@@ -1806,8 +1806,10 @@ impl StandaloneWindowApp {
                                 mgr.confirm = None;
                                 mgr.start_verify();
                                 mgr.notice = Some(if changed > 0 {
-                                    format!(
-                                        "Updated {changed} Battlefront II file(s) in place to match the current format. No game copy was needed."
+                                    counted!(
+                                        "Updated {n} Battlefront II files in place to match the current format. No game copy was needed.",
+                                        "Updated {n} Battlefront II file in place to match the current format. No game copy was needed.",
+                                        changed
                                     )
                                 } else {
                                     "Battlefront II files already match the current format.".into()

@@ -3679,7 +3679,7 @@ mod tests {
         // Turning on the mod turns on what carries what it needs, before it.
         let era_row = row_of(&manager, "era-pack");
         manager.toggle_row(era_row);
-        assert_eq!(manager.status.as_ref().map(|(text, _)| text.as_str()), Some("Era Pack is on, with Big Package it needs."));
+        assert_eq!(manager.status.as_ref().map(|(text, _)| text.as_str()), Some("Era Pack is on, with Big Package, which it needs."));
         let wants = catalogue_entry(r#"{"id":"dune-pack","game":"swbf2","name":"Dune Pack","requires":["base-patch"],"page_url":"https://mods.example.org/dune","file_names":["Dune.7z"]}"#);
         assert!(manager.missing_requirements(&wants).is_empty(), "an installed mod carrying it meets it");
         // Removing what it needs asks with its name.
