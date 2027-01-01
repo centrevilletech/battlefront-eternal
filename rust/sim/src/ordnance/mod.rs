@@ -677,13 +677,14 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         if end[1] < FLOOR || end[0].abs() > LIMIT || end[2].abs() > LIMIT {
             return false;
         }
-        let segment = sub(self.w.water_crossing(start, end).unwrap_or(end), start);
+        let wet = self.w.water_crossing(start, end);
+        let segment = sub(wet.unwrap_or(end), start);
         let far = math::length(segment);
         if far <= 1e-6 {
             return false;
         }
         let direction = divide(segment, far);
-        let rider_far = far + js_max(life - dt, 0.0) * math::length(velocity);
+        let rider_far = if wet.is_some() { far } else { far + js_max(life - dt, 0.0) * math::length(velocity) };
         self.guard_hit(start, direction, far, rider_far, owner, ignore, None)
             .is_some_and(|hit| self.w.redirect_projectile(GuardProjectile::Bullet(r), hit))
     }
@@ -740,8 +741,7 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             self.remove_round(r);
             return;
         }
-        // Water stops every round coming down through it, but only at the waterline: the step is swept
-        // that far first, for a bullet crosses a room in one step and what stands before the water is hit.
+        // A fast round can cross a room in one step. Test the part above water before ending it there.
         let wet = self.w.water_crossing(previous, position);
         // Curved rounds test all geometry; straight rounds test moving
         // bodies over each segment in addition to their cached static impact.
@@ -763,7 +763,14 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
                 match self.cast_units(previous, ray, hit.map_or(length, |h| h.distance), owner, None, ignore_body, None, true) {
                     Some(u) => Some(u),
                     None => {
-                        let far = if kind == RoundKind::Bullet { length + js_max(life, 0.0) * math::length(velocity) } else { f64::INFINITY };
+                        // Looking through a mount can extend beyond this step, but never through water.
+                        let far = if wet.is_some() {
+                            length
+                        } else if kind == RoundKind::Bullet {
+                            length + js_max(life, 0.0) * math::length(velocity)
+                        } else {
+                            f64::INFINITY
+                        };
                         self.rider_behind(previous, ray, hit, far, owner, None, ignore_body, kind == RoundKind::Bullet)
                     }
                 }
@@ -1516,18 +1523,23 @@ mod beam_tests {
         fn store_mut(&mut self) -> &mut Store { &mut self.store }
         fn strings_mut(&mut self) -> &mut Strings { &mut self.strings }
         fn definitions(&self) -> &Defs { &self.defs }
-        fn cast(&mut self, _: Vec3, _: Vec3, far: f64, _: Out, _: Nullable<Ref<Body>>, _: Option<bool>) -> Option<Hit> {
+        fn cast(&mut self, _: Vec3, _: Vec3, far: f64, out: Out, _: Nullable<Ref<Body>>, fixed: Option<bool>) -> Option<Hit> {
             self.cast_far = Some(far);
-            self.static_hit.filter(|hit| hit.distance <= far)
+            self.static_hit.filter(|hit| hit.distance <= far && out == Out::Hit && !(fixed == Some(true) && self.hull.is_some()))
         }
-        fn cast_moving(&mut self, _: Vec3, _: Vec3, _: f64, _: Out, _: Nullable<Ref<Body>>) -> Option<Hit> { None }
+        fn cast_moving(&mut self, _: Vec3, _: Vec3, far: f64, out: Out, _: Nullable<Ref<Body>>) -> Option<Hit> {
+            self.static_hit.filter(|hit| self.hull.is_some() && hit.distance <= far && out == Out::Hit)
+        }
         fn raycast_units(&mut self, _: Vec3, _: Vec3, far: f64, _: OrdnanceOwner, _: Option<f64>, _: Option<Ref<Body>>, _: Option<Ref<Vehicle>>, _: bool) -> Option<UnitHit> {
             self.pierce_hits.first().copied().filter(|u| u.distance < far)
         }
         fn raycast_units_piercing(&mut self, _: Vec3, _: Vec3, far: f64, _: OrdnanceOwner, _: Option<f64>, _: Option<Ref<Body>>) -> Vec<UnitHit> {
             self.pierce_hits.iter().copied().filter(|u| u.distance <= far).collect()
         }
-        fn rider_mount(&mut self, _: Nullable<Ref<Body>>) -> Option<RiderMount> { None }
+        fn rider_mount(&mut self, body: Nullable<Ref<Body>>) -> Option<RiderMount> {
+            let Nullable::Value(_) = body else { return None };
+            Some(RiderMount { vehicle: self.hull?, bound_radius: 1.0, body })
+        }
         fn fat_query(&mut self, _: Vec3, _: f64, _: OrdnanceOwner, _: &RefSet<Unit>, _: Option<Ref<Body>>) -> Option<Vec<Ref<Unit>>> { None }
         fn unit_sphere(&mut self, _: Ref<Unit>) -> Option<(Vec3, f64)> { None }
         fn is_droid(&mut self, _: Ref<Unit>) -> bool { false }
@@ -1822,6 +1834,36 @@ mod beam_tests {
         assert_eq!(fired(3.0, None), (1, vec![2.8], None), "the soldier before the water is hit");
         assert_eq!(fired(3.0, Some(0)), (0, vec![], Some(1)), "his saber turns it away");
         assert_eq!(fired(25.0, None), (0, vec![20.0], None), "it ends in the water before the soldier behind it");
+    }
+
+    #[test]
+    fn the_waterline_limits_the_search_for_a_rider_through_a_mount() {
+        // The mount is 1 m away and the rider 1.5 m away. Move the water across the rider.
+        for (base, guard) in [("bullet", None), ("bullet", Some(0)), ("shell", None)] {
+            for level in [0.0, 0.75] {
+                let mut defs = Defs::default();
+                defs.ordnance.push(OrdnanceDef::read(|k| match k {
+                    "base" => Field::Str(base.into()),
+                    "Velocity" => Field::Num(180.0),
+                    "LifeSpan" => Field::Num(1.0),
+                    "Damage" => Field::Num(10.0),
+                    _ => Field::Undefined,
+                }));
+                let mount = Hit { distance: 1.0, point: [0., 1., 0.], normal: UP, terrain: false, body: Some(Ref::new(1, 1)) };
+                let rider = UnitHit { unit: Ref::new(1, 1), distance: 1.5, point: [0., 0.5, 0.], normal: UP, part: Nullable::Value(HitPart::Body) };
+                let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
+                    static_hit: Some(mount), pierce_hits: vec![rider], damaged: Vec::new(), turrets: Vec::new(),
+                    family: Some(bfe_family::GameFamily::Swbf2), hull: Some(Ref::new(1, 1)), building: None,
+                    water: Some([0., level, 0.]), blasts: Vec::new(), body_hits: Vec::new(), deflected: guard };
+                let mut cx = Cx::new(&mut world);
+                cx.fire_round(DefId(0), [0., 2., 0.], [0., -1., 0.], OrdnanceOwner::Player, None, None, BeamSource::Null, 0., None, None);
+                cx.update(1. / 60.);
+                let dry = level < rider.point[1];
+                assert_eq!(world.deflected, guard.map(|_| u32::from(dry)));
+                assert_eq!(world.damaged.len(), usize::from(dry && guard.is_none()), "{base} at {level}");
+                assert_eq!(world.body_hits.len(), usize::from(!dry));
+            }
+        }
     }
 
     /// The 2005 sticky class holds 1 cm off what it meets and sinks in water at 2 m/s; the 2004 game's

@@ -126,12 +126,11 @@ bots try to step around walls without climbing raised rims, and soldiers can
 jump ledges up to 1.25 m. This changes bot decisions on the host only. The wire layout is
 unchanged.
 
-**Fast rounds over water after Preview 508.** From `bfe-sim-71`, a round that
-flies past a soldier, vehicle or turret and into water within one step hits
-that target. Such a round used to end in the water without testing what stood
-before it. This applies to bullets, shells, rockets, missiles and fat rays in
-both games and changes battle results on the host only. The wire layout is
-unchanged.
+**Fast rounds over water after Preview 508.** From `bfe-sim-71`, the host
+checks for hits along the flight path up to the waterline. A round used to
+stop in the water even when it crossed a target earlier in the same step.
+This affects bullets, shells, rockets, missiles and fat rays in both games.
+Battle results can change. The wire layout is unchanged.
 
 **Capture the Flag region names after Preview 508.** In `bfe-sim-71`, in an
 Enhanced Battlefront II Capture the Flag or One Flag battle, a mission script
