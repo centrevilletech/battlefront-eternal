@@ -55,10 +55,7 @@ fn the_line_on_the_next_battle_fits_beside_its_button() {
                 stats.set_plan(feet(w as f32, h as f32));
                 let draw = |text: &str| {
                     board.set_score_next_status(text.into());
-                    let mut pixels = vec![Rgb8Pixel::default(); (w * h) as usize];
-                    window.request_redraw();
-                    assert!(window.draw_if_needed(|renderer| { renderer.render(&mut pixels, w as usize); }));
-                    pixels
+                    bfe_ui_test_support::render(&window, w, h)
                 };
                 for (language, label, lines) in WORDS {
                     for (at, line) in lines.into_iter().enumerate() {
@@ -71,7 +68,7 @@ fn the_line_on_the_next_battle_fits_beside_its_button() {
                         let clipped = draw(&format!("{}#", &line[..line.len() - 1]));
                         if full == clipped { wrong.push(format!("{case}: its end is cut off")); }
                         let changed = |a: &[Rgb8Pixel], b: &[Rgb8Pixel]| {
-                            a.iter().zip(b).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i as u32 % w).max().unwrap_or(0)
+                            bfe_ui_test_support::diff_bounds(a, b, w).map_or(0, |r| r.max_x)
                         };
                         // The 2004 board has CLASSIC VIEW in the middle, the 2005 one its right button.
                         let end = if second { feet(w as f32, h as f32).right_foot.x } else { w as f32 * 0.5 - (0.08 * w as f32).max(62.) };

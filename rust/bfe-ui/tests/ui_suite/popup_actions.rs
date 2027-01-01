@@ -15,12 +15,7 @@ fn advance(frames: usize) {
 }
 
 fn draw(window: &MinimalSoftwareWindow, w: usize, h: usize) -> Vec<Rgb8Pixel> {
-    let mut pixels = vec![Rgb8Pixel::default(); w * h];
-    window.request_redraw();
-    assert!(window.draw_if_needed(|renderer| {
-        renderer.render(&mut pixels, w);
-    }));
-    pixels
+    bfe_ui_test_support::render(window, w as u32, h as u32)
 }
 
 #[derive(Debug)]

@@ -23,14 +23,7 @@ fn touch_controls_draw_only_while_touch_is_used_and_take_no_click() {
     let theme = ui.global::<Theme>();
     theme.set_viewport_width(w as f32);
     theme.set_viewport_height(h as f32);
-    let render = || {
-        let mut pixels = vec![Rgb8Pixel::default(); (w * h) as usize];
-        window.request_redraw();
-        assert!(window.draw_if_needed(|renderer| {
-            renderer.render(&mut pixels, w as usize);
-        }));
-        pixels
-    };
+    let render = || bfe_ui_test_support::render(&window, w, h);
     let touch = ui.global::<TouchModel>();
     let fire = |held| {
         ModelRc::new(VecModel::from(vec![TouchButtonItem {

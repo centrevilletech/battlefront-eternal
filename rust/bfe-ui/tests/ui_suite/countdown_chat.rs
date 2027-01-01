@@ -81,14 +81,7 @@ fn start_notice_wave_and_chat_have_separate_rows() {
         battle.set_chat_lines(ModelRc::default());
         battle.set_chat_ink_width(0.);
         battle.set_chat_ink_height(0.);
-        let render = || {
-            let mut pixels = vec![Rgb8Pixel::default(); (w * h) as usize];
-            window.request_redraw();
-            assert!(window.draw_if_needed(|renderer| {
-                renderer.render(&mut pixels, w as usize);
-            }));
-            pixels
-        };
+        let render = || bfe_ui_test_support::render(&window, w, h);
 
         let panel = render();
         if ink {
@@ -199,14 +192,7 @@ fn start_notice_wave_and_chat_have_separate_rows() {
         assert_eq!(battle.get_spawn_chat(), second);
         battle.set_battle_notice(notice.into());
         assert!(battle.get_spawn_chat());
-        let draw = || {
-            let mut pixels = vec![Rgb8Pixel::default(); 800 * 600];
-            window.request_redraw();
-            assert!(window.draw_if_needed(|renderer| {
-                renderer.render(&mut pixels, 800);
-            }));
-            pixels
-        };
+        let draw = || bfe_ui_test_support::render(&window, 800, 600);
         let first = draw();
         battle.set_battle_notice("Battle starts in 11 seconds ...".into());
         save(&format!("spawn_{look}"), 800, 600, &first);

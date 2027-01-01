@@ -31,12 +31,7 @@ fn words<'a>(catalogue: &'a str, key: &str) -> Option<&'a str> {
 
 fn draw(window: &MinimalSoftwareWindow, (w, h): (u32, u32)) -> Vec<Rgb8Pixel> {
     advance(50);
-    let mut pixels = vec![Rgb8Pixel::default(); (w * h) as usize];
-    window.request_redraw();
-    assert!(window.draw_if_needed(|renderer| {
-        renderer.render(&mut pixels, w as usize);
-    }));
-    pixels
+    bfe_ui_test_support::render(window, w, h)
 }
 
 fn keep(name: &str, (w, h): (u32, u32), pixels: &[Rgb8Pixel]) {
@@ -48,9 +43,8 @@ fn keep(name: &str, (w, h): (u32, u32), pixels: &[Rgb8Pixel]) {
 
 /// The first and last line that differ, from line `start` on.
 fn changed_lines(a: &[Rgb8Pixel], b: &[Rgb8Pixel], w: u32, start: usize) -> Option<(usize, usize)> {
-    let lines = a.chunks_exact(w as usize).zip(b.chunks_exact(w as usize)).enumerate().skip(start)
-        .filter_map(|(y, (a, b))| (a != b).then_some(y));
-    lines.fold(None, |span, y| Some((span.map_or(y, |(first, _)| first), y)))
+    bfe_ui_test_support::diff_bounds_in(a, b, w, start as u32, u32::MAX)
+        .map(|r| (r.min_y as usize, r.max_y as usize))
 }
 
 fn click(window: &MinimalSoftwareWindow, x: f32, y: f32) {

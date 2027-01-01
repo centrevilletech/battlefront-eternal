@@ -65,14 +65,7 @@ fn vote_grid_keeps_clicks_and_results_separate_across_refresh_and_resize() {
         vote.set_recorded(1);
         vote.set_ballot(1);
         vote.set_scores(false);
-        let render = || {
-            let mut pixels = vec![Rgb8Pixel::default(); (w * h) as usize];
-            window.request_redraw();
-            assert!(window.draw_if_needed(|renderer| {
-                renderer.render(&mut pixels, w as usize);
-            }));
-            pixels
-        };
+        let render = || bfe_ui_test_support::render(&window, w, h);
         let original = render();
         vote.set_cursor(3);
         assert!(original != render(), "focus must move independently");
@@ -224,12 +217,7 @@ fn vote_text_is_never_cut_off_with_six_cards_and_five_controls() {
             // Flip the flags so every caption is read again.
             language.set(catalogue);
             theme.set_text_language(name.into());
-            let render = || {
-                let mut pixels = vec![Rgb8Pixel::default(); (w * h) as usize];
-                window.request_redraw();
-                assert!(window.draw_if_needed(|renderer| { renderer.render(&mut pixels, w as usize); }));
-                pixels
-            };
+            let render = || bfe_ui_test_support::render(&window, w, h);
             let (width, height) = (w as f32, h as f32);
             let columns = ui.get_vote_columns() as usize;
             let span = (width * 0.94).min(height * 1.85);

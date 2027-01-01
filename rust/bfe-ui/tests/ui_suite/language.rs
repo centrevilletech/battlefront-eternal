@@ -2,7 +2,7 @@
 use bfe_ui::{GameUi, LanguageModel, Theme};
 use i_slint_renderer_software::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{self, PointerEventButton, WindowEvent};
-use slint::{ComponentHandle, LogicalPosition, PhysicalSize, Rgb8Pixel, SharedString, VecModel};
+use slint::{ComponentHandle, LogicalPosition, PhysicalSize, SharedString, VecModel};
 use std::{cell::Cell, rc::Rc};
 
 // One test for each look, so they run side by side (Slint keeps its platform per thread).
@@ -48,10 +48,8 @@ fn targets(look: &str, selected: i32, heading: &str) {
             cancelled.set(false);
             model.set_names(Rc::new(VecModel::from(names[..count].iter().copied().map(SharedString::from).collect::<Vec<_>>())).into());
             model.set_columns(cols);
-            let mut pixels = vec![Rgb8Pixel::default(); (w * h) as usize];
             platform::update_timers_and_animations();
-            window.request_redraw();
-            assert!(window.draw_if_needed(|r| { r.render(&mut pixels, w as usize); }));
+            let pixels = bfe_ui_test_support::render(&window, w, h);
             if let Ok(dir) = std::env::var("BFE_LANGUAGE_SHOTS") {
                 let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
                 for p in pixels { ppm.extend([p.r, p.g, p.b]); }

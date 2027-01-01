@@ -4,7 +4,7 @@ use bfe_ui::{
 use i_slint_renderer_software::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{PointerEventButton, WindowEvent};
 use slint::{
-    Color, ComponentHandle, Image, LogicalPosition, ModelRc, PhysicalSize, Rgb8Pixel, Rgba8Pixel,
+    Color, ComponentHandle, Image, LogicalPosition, ModelRc, PhysicalSize, Rgba8Pixel,
     SharedPixelBuffer, VecModel,
 };
 use std::cell::Cell;
@@ -73,14 +73,7 @@ fn deploy_chat_clears_the_roster_and_leaves_the_class_and_preview_clickable() {
         battle.set_can_spawn(true);
         battle.set_spawn_x(left);
         battle.set_spawn_y(height - 60.);
-        let render = || {
-            let mut pixels = vec![Rgb8Pixel::default(); (w * h) as usize];
-            window.request_redraw();
-            assert!(window.draw_if_needed(|renderer| {
-                renderer.render(&mut pixels, w as usize);
-            }));
-            pixels
-        };
+        let render = || bfe_ui_test_support::render(&window, w, h);
         // First deployment, then the same page reopening with another class picked.
         for index in [0, 1] {
             battle.set_spawn_visible(true);
@@ -241,11 +234,7 @@ fn deploy_chat_clears_the_roster_and_leaves_the_class_and_preview_clickable() {
     assert!((90.0..91.0).contains(&width));
     battle.set_chat_ink_width(width);
     battle.set_chat_ink_height(121.);
-    let mut pixels = vec![Rgb8Pixel::default(); 640 * 480];
-    window.request_redraw();
-    assert!(window.draw_if_needed(|renderer| {
-        renderer.render(&mut pixels, 640);
-    }));
+    let pixels = bfe_ui_test_support::render(&window, 640, 480);
     let mut yellow = 0;
     for (i, p) in pixels.iter().enumerate() {
         if p.r > 200 && p.g > 200 && p.b < 100 {

@@ -65,12 +65,7 @@ impl Page {
 
     fn render(&self) -> Vec<Rgb8Pixel> {
         let [w, h] = self.size;
-        let mut pixels = vec![Rgb8Pixel::default(); (w * h) as usize];
-        self.window.request_redraw();
-        assert!(self.window.draw_if_needed(|renderer| {
-            renderer.render(&mut pixels, w as usize);
-        }));
-        pixels
+        bfe_ui_test_support::render(&self.window, w, h)
     }
 
     fn click(&self, physical: (u32, u32)) {

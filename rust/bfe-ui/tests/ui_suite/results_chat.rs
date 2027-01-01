@@ -61,15 +61,7 @@ fn results_chat_keeps_the_title_tabs_and_scores_clear() {
         board.set_chat_open(false);
         board.set_chat_draft("a long draft ".repeat(18).into());
         board.set_chat_lines(ModelRc::default());
-        let render = || {
-            // Keep the tabs' theme animation at the same frame for both draws.
-            let mut pixels = vec![Rgb8Pixel::default(); (w * h) as usize];
-            window.request_redraw();
-            assert!(window.draw_if_needed(|renderer| {
-                renderer.render(&mut pixels, w as usize);
-            }));
-            pixels
-        };
+        let render = || bfe_ui_test_support::render(&window, w, h);
         *title.borrow_mut() = " ";
         theme.set_text_language("en".into());
         theme.set_text_language("fr".into());
@@ -78,11 +70,7 @@ fn results_chat_keeps_the_title_tabs_and_scores_clear() {
         theme.set_text_language("en".into());
         theme.set_text_language("fr".into());
         let empty = render();
-        let covered = empty.iter().zip(&untitled).enumerate().filter(|(_, (p, old))| p != old);
-        let (left, right) = covered.fold((w, 0), |(left, right), (i, _)| {
-            let x = i as u32 % w;
-            (left.min(x), right.max(x))
-        });
+        let (left, right) = bfe_ui_test_support::diff_bounds(&empty, &untitled, w).map_or((w, 0), |r| (r.min_x, r.max_x));
         assert_eq!(left > right, classic, "title on {page} at {w}x{h}");
         assert!(classic || right - left > h / 20, "title on {page} at {w}x{h}");
         let message = |prefix: &str, text: &str| {
