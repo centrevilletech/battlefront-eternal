@@ -384,15 +384,22 @@ class WorkflowKeysTest(unittest.TestCase):
     """The CI app jobs read the compiled release dependencies that only the release workflow writes,
     under exact keys: for each platform they share, both must ask for the same key."""
 
-    def restores(self, name):
+    def restores(self, name, action="restore-release-deps", writers=False):
+        """For each cache name, the (runner, target, environment) of the jobs that restore it, or
+        with writers only of those that also save it."""
         found = {}
         top = workflow(name)
         for job in top["jobs"].values():
-            for step in job.get("steps") or []:
-                if step.get("uses") == "./.github/actions/restore-release-deps":
+            steps = job.get("steps") or []
+            saves = any(str(step.get("uses", "")).startswith("./.github/actions/save-") for step in steps)
+            for step in steps:
+                if step.get("uses") == f"./.github/actions/{action}" and (saves or not writers):
                     environment = {**(top.get("env") or {}), **(job.get("env") or {}), **(step.get("env") or {})}
-                    found.setdefault(step["with"]["name"], []).append((job["runs-on"], step["with"]["target"],
-                                                                      environment))
+                    with_ = step.get("with") or {}
+                    use = (job["runs-on"], with_.get("target"), environment)
+                    found.setdefault(with_["name"], []).append(use)
+                    if with_.get("fallback") and not writers:
+                        found.setdefault(with_["fallback"], []).append(use)
         return found
 
     def key(self, runner, target, environment):
@@ -412,6 +419,18 @@ class WorkflowKeysTest(unittest.TestCase):
             wanted = {self.key(*writer) for writer in writers[name]}
             for reader in uses:
                 self.assertEqual(reader[:2], writers[name][0][:2], f"{name}: runner and target")
+                self.assertEqual({self.key(*reader)}, wanted, f"{name}: compiled key")
+
+    def test_each_ci_cache_reader_asks_for_its_writers_key(self):
+        """Including a fallback to another job's cache, whose digest must be the reader's too."""
+        readers = self.restores("ci.yml", "restore-cargo-deps")
+        writers = self.restores("ci.yml", "restore-cargo-deps", writers=True)
+        self.assertIn("linux-x64-lint", readers)
+        for name, uses in readers.items():
+            self.assertTrue(writers.get(name), f"{name}: a job saves it")
+            wanted = {self.key(*writer) for writer in writers[name]}
+            self.assertEqual(len(wanted), 1, f"{name}: its writers agree")
+            for reader in uses:
                 self.assertEqual({self.key(*reader)}, wanted, f"{name}: compiled key")
 
     def test_only_the_release_workflow_writes_release_dependencies(self):
