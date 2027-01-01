@@ -16,6 +16,7 @@ import argparse
 from concurrent.futures import ProcessPoolExecutor
 import importlib.util
 import io
+import multiprocessing
 import os
 import sys
 import time
@@ -125,10 +126,12 @@ def main() -> int:
             continue
         stems.append(path.stem)
     started = time.monotonic()
-    # Each module in a process of its own, the slowest first (recorded in SLOW), so that no module
-    # sees another's imports or changes and the cores stay busy to the end.
+    # Each module in a process of its own, never one an earlier module ran in, so that no module sees
+    # another's imports or changes (such as the game family a test selects). The slowest start first
+    # (recorded in SLOW), so that the cores stay busy to the end.
     order = sorted(stems, key=lambda stem: -SLOW.get(stem, 0))
-    with ProcessPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+    with ProcessPoolExecutor(max_workers=max(1, args.jobs), max_tasks_per_child=1,
+                             mp_context=multiprocessing.get_context("spawn")) as pool:
         results = {found[0]: found for found in pool.map(run_module, order, [windows] * len(order))}
     total = left_out = skipped = expected = unexpected = 0
     failed = []
