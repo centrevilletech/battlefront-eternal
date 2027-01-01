@@ -68,7 +68,7 @@ pub struct Spawn<'a> {
 impl Default for Summaries {
     fn default() -> Self { Self { payload: Bytes::new(900), entry: Bytes::new(4096),
         roster: Vec::with_capacity(2400), roster_length: None,
-        roster_slots: Vec::new(), roster_overflow: Vec::new() } }
+        roster_slots: vec![(0, 0); DIRECT_ROSTER_SLOTS], roster_overflow: Vec::with_capacity(2400) } }
 }
 impl Summaries {
     // The enclosing producer stages its fields and can fail after these
@@ -149,10 +149,6 @@ impl Summaries {
         self.roster_overflow.clear();
         self.roster.clear();
         self.roster.extend_from_slice(&store.battle.characters);
-        let max_direct = self.roster.iter()
-            .filter_map(|r| ((r.slot as usize) < DIRECT_ROSTER_SLOTS).then_some(r.slot as usize + 1))
-            .max().unwrap_or(0);
-        if self.roster_slots.len() < max_direct { self.roster_slots.resize(max_direct, (0, 0)); }
         for (i, &r) in self.roster.iter().enumerate() {
             if let Some(entry) = self.roster_slots.get_mut(r.slot as usize) {
                 if entry.1 == 0 {
@@ -281,7 +277,7 @@ impl Summaries {
                 // The wire stores a roster index, never a transient native slab index.
                 let count_at = self.entry.value.len();
                 self.entry.u8(0.)?;
-                let mut victims = 0usize;
+                let mut victims = 0u8;
                 for (r, n) in slot.victims.iter() {
                     let Some(victim) = self.victim(r) else { continue };
                     self.entry.u16(victim as f64)?;
@@ -289,7 +285,7 @@ impl Summaries {
                     victims += 1;
                     if victims == 255 { break; }
                 }
-                self.entry.value[count_at] = victims as u8;
+                self.entry.value[count_at] = victims;
             }
             // captureRecordSummaries skips an entry too large for a chunk.
             // Flush a previous nonempty chunk only when the next valid entry needs it.
@@ -335,6 +331,25 @@ mod tests {
         assert_eq!(flag_byte(&mut summaries, &mut stagger, false, true), 0);
         assert_eq!(flag_byte(&mut summaries, &mut stagger, true, false), 1);
         assert_eq!(flag_byte(&mut summaries, &mut stagger, true, true), 3);
+    }
+
+    #[test]
+    fn roster_growth_after_warmup_does_not_allocate() {
+        use crate::ai::owned::tests::phase::{ALLOCATIONS, COUNTING};
+
+        let mut summaries = Summaries::default();
+        let mut store = Store::default();
+        store.battle.characters = vec![Ref::new(1, 1)];
+        summaries.prepare_roster(&store).unwrap();
+        for first in [DIRECT_ROSTER_SLOTS as u32 - 2400, DIRECT_ROSTER_SLOTS as u32] {
+            store.battle.characters = (first..first + 2400).rev().map(|slot| Ref::new(slot, 1)).collect();
+            ALLOCATIONS.with(|n| n.set(0));
+            COUNTING.with(|b| b.set(true));
+            let result = summaries.prepare_roster(&store);
+            COUNTING.with(|b| b.set(false));
+            result.unwrap();
+            assert_eq!(ALLOCATIONS.with(|n| n.get()), 0);
+        }
     }
 
     #[test]
