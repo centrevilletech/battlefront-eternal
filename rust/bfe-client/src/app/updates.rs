@@ -616,7 +616,7 @@ impl UpdateUi {
         let checked = match s.checked {
             Some(at) => ago(at.elapsed()),
             None if s.phase == Phase::Checking => "NOW".to_string(),
-            None => "NOT YET".to_string(),
+            None => super::text_language::caption_in("LAST CHECKED", "NOT YET"),
         };
         rows.push(OptionRow::info("checked", "LAST CHECKED", &checked));
         if s.phase == Phase::Ready {

@@ -455,7 +455,7 @@ fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut As
 pub(super) fn mod_badge(map: &picker::PickMap) -> String {
     let Some(name) = &map.mod_name else { return String::new() };
     let name = bfe_online::text::display_text(name, 80);
-    if name.is_empty() { "MOD".to_string() } else { name }
+    if name.is_empty() { super::text_language::caption("MOD").to_owned() } else { name }
 }
 
 /// Both pickers show the same map labels. Preserve unchanged delegates across frames,
@@ -471,7 +471,7 @@ pub(super) fn sync_map_rows(
         let label_color = map.label_color.map(|[r, g, b]| slint::Color::from_rgb_u8(r, g, b)).unwrap_or_default();
         let mut cells = vec![browser_label(&map.name)];
         if !map.any_playable() {
-            cells.push("NOT YET".into());
+            cells.push(super::text_language::caption("NOT YET").into());
         }
         if model.row_data(row).is_some_and(|entry| {
             entry.badge.as_str() == badge && entry.label_color == label_color && entry.cells.iter().eq(cells.iter().cloned())
