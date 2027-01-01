@@ -308,10 +308,10 @@ export component MultiplayerScreen inherits Rectangle {
     property <length> head-pad-x: 1.1 * Theme.vw;
     property <length> col-gap: 1.0 * Theme.vw;
     property <length> avail-w: max(1px, root.inner-w - 2 * root.head-pad-x - 6 * root.col-gap);
-    property <length> w-name: root.avail-w * ((Theme.french-text ? 2.85 : 3.35) / 10.7);
+    property <length> w-name: root.avail-w * ((Theme.text-language == "fr" ? 2.85 : 3.35) / 10.7);
     property <length> w-players: root.avail-w * (0.95 / 10.7);
     property <length> w-map: root.avail-w * (1.65 / 10.7);
-    property <length> w-mode: root.avail-w * ((Theme.french-text ? 1.5 : 1.0) / 10.7);
+    property <length> w-mode: root.avail-w * ((Theme.text-language == "fr" ? 1.5 : 1.0) / 10.7);
     property <length> w-era: root.avail-w * (1.55 / 10.7);
     property <length> w-ping: root.avail-w * (0.85 / 10.7);
     property <length> w-loc: root.avail-w * (1.35 / 10.7);

@@ -316,7 +316,7 @@ export component MatchSetup inherits Rectangle {
         height: root.page-h;
         min-btn-width: 0px;
         variant: ButtonVariant.small;
-        label: Theme.french-text && (page.to-uppercase() == "CAPTURE DU DRAPEAU" || page.to-uppercase() == "CAPTURE THE FLAG" || page.to-uppercase() == "CTF") ? "DRAPEAU" : page;
+        label: Theme.text-language == "fr" && (page.to-uppercase() == "CAPTURE DU DRAPEAU" || page.to-uppercase() == "CAPTURE THE FLAG" || page.to-uppercase() == "CTF") ? "DRAPEAU" : page;
         focus-on-hover: false;
         highlighted: root.page-index == i;
         activated => { root.page-chosen(i); }

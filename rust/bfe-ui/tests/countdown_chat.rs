@@ -79,8 +79,7 @@ fn start_notice_wave_and_chat_have_separate_rows() {
         theme.set_viewport_height(height);
         theme.set_scale_factor(scale);
         theme.set_menu_theme(look.into());
-        theme.set_german_text(lang == 1);
-        theme.set_french_text(lang == 2);
+        theme.set_text_language(["en", "de", "fr"][lang as usize].into());
         ui.global::<Stats2Model>().set_active(second);
         battle.set_deploy_due_caption(labels[lang].0.into());
         battle.set_deploy_due_note(labels[lang].1.into());
