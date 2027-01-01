@@ -317,11 +317,13 @@ impl Catalog {
         self.languages[..self.preferred].iter().find_map(|t| t.get(&id).map(String::as_str))
     }
 
-    pub fn localized(&self, key: &str) -> Option<&str> {
+    pub fn localized(&self, key: &str) -> Option<&str> { self.localized_in(super::language::active(), key) }
+
+    fn localized_in(&self, lang: super::language::Language, key: &str) -> Option<&str> {
         let id = text_id(key);
         let (i, label) = self.languages.iter().enumerate().find_map(|(i, table)| Some((i, table.get(&id)?.as_str())))?;
-        if i >= self.preferred && self.selected == super::language::active().code() {
-            Some(super::captions::caption(label))
+        if i >= self.preferred && self.selected == lang.code() {
+            Some(super::captions::caption_in(lang, label))
         } else {
             Some(label)
         }
@@ -473,6 +475,29 @@ mod tests {
             assert_eq!(catalog.localized("unit"), Some(unit));
             assert_eq!(catalog.localized("mission"), Some("A long mission description."));
             assert_eq!(catalog.preferred("mission").is_some(), code == "en");
+        }
+    }
+
+    /// The game's files write "Tank Buster" where the catalogues have the scoreboard's capitals. A
+    /// language the files do not have takes the catalogue's words, one they have keeps theirs.
+    #[test]
+    fn a_language_the_games_files_lack_takes_the_catalogues_words() {
+        use crate::hud_model2::language;
+        let awards = ["Tank Buster", "Killing Spree", "Camper", "Survivalist", "Traitor", "Public Enemy", "Bantha Fodder", "Dead Eye"];
+        for lang in language::available().filter(|lang| lang.code() != "en") {
+            let english = awards.iter().chain(&["Capture all the Command Posts"]).map(|text| (text_id(text), text.to_string())).collect();
+            let mut catalog = Catalog {
+                languages: vec![english, [(text_id("Camper"), "The files' own word".into())].into()],
+                table_names: vec!["english".into(), "german".into()],
+                ..Default::default()
+            };
+            catalog.select_language(lang.code());
+            for text in awards {
+                let shown = catalog.localized_in(lang, text).unwrap();
+                if lang.code() == "de" && text == "Camper" { assert_eq!(shown, "The files' own word"); continue; }
+                assert_eq!(bfe_family::casing::uppercase(shown, lang.code()), lang.lookup(&text.to_uppercase()).unwrap().to_uppercase(), "{}", lang.code());
+            }
+            assert_ne!(catalog.localized_in(lang, "Capture all the Command Posts"), Some("Capture all the Command Posts"), "{}", lang.code());
         }
     }
 

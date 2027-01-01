@@ -5,9 +5,10 @@
 //! toggleable user scripts and skin flag packs that are detected automatically
 //! from the unpacked files (never by running any program from the mod).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use bfe_content::mods::{
     ModConditionalOverlay, ModFileAction, ModFileSubstitution, ModOptionChoice, ModOptionGroup,
@@ -475,6 +476,55 @@ fn battle_toggle_group(
     }
 }
 
+/// The `load_save` tags with a consumer, in lower case.
+const BATTLE_SETTINGS: [&str; 5] = ["aihero", "herovo", "customcolor", "awardeffects", "awardweapons"];
+
+fn battle_setting_group(tag: &str, default_on: bool) -> Option<ModOptionGroup> {
+    // Known friendly metadata; defaults always come from `load_save`.
+    // `awardEffects` stays PlayerChoice because `ff_CommandRemoveAwardEffects` modifies
+    // only the three visual aura particle properties (`BuffHealthEffect`,
+    // `BuffOffenseEffect`, `BuffDefenseEffect`), never combat values.
+    Some(match tag {
+        "aihero" => battle_toggle_group(
+            "ai-heroes",
+            "AI heroes",
+            "Allow AI teammates and enemies to play as heroes. Server decides online.",
+            ModOptionScope::ServerChoice,
+            default_on,
+        ),
+        "herovo" => battle_toggle_group(
+            "hero-voice-over",
+            "Hero voice-over",
+            "Play hero voice lines during battle.",
+            ModOptionScope::PlayerChoice,
+            default_on,
+        ),
+        "customcolor" => battle_toggle_group(
+            "custom-map-color",
+            "Custom map list colours",
+            "Use each add-on's map name colours in Instant Action and Host a Server.",
+            ModOptionScope::PlayerChoice,
+            default_on,
+        ),
+        "awardeffects" => battle_toggle_group(
+            "award-effects",
+            "Award and buff effects",
+            "Show the visual aura particle effects of award buffs.",
+            ModOptionScope::PlayerChoice,
+            default_on,
+        ),
+        "awardweapons" => battle_toggle_group(
+            "award-weapons",
+            "Award weapons",
+            "Allow earning award weapons during battle. Server decides online.",
+            ModOptionScope::ServerChoice,
+            default_on,
+        ),
+        // A new load_save tag needs a consumer before it can be offered.
+        _ => return None,
+    })
+}
+
 fn detect_battle_settings(
     source_dir: &Path,
     all_files: &BTreeMap<String, String>,
@@ -512,50 +562,9 @@ fn detect_battle_settings(
             // 2005 shell menu persistence only; Battlefront Eternal handles menus natively.
             continue;
         }
-        // Known friendly metadata; defaults always come from `load_save`.
-        // `awardEffects` stays PlayerChoice because `ff_CommandRemoveAwardEffects` modifies
-        // only the three visual aura particle properties (`BuffHealthEffect`,
-        // `BuffOffenseEffect`, `BuffDefenseEffect`), never combat values.
-        let group = match lower.as_str() {
-            "aihero" => battle_toggle_group(
-                "ai-heroes",
-                "AI heroes",
-                "Allow AI teammates and enemies to play as heroes. Server decides online.",
-                ModOptionScope::ServerChoice,
-                setting.default_on,
-            ),
-            "herovo" => battle_toggle_group(
-                "hero-voice-over",
-                "Hero voice-over",
-                "Play hero voice lines during battle.",
-                ModOptionScope::PlayerChoice,
-                setting.default_on,
-            ),
-            "customcolor" => battle_toggle_group(
-                "custom-map-color",
-                "Custom map list colours",
-                "Use each add-on's map name colours in Instant Action and Host a Server.",
-                ModOptionScope::PlayerChoice,
-                setting.default_on,
-            ),
-            "awardeffects" => battle_toggle_group(
-                "award-effects",
-                "Award and buff effects",
-                "Show the visual aura particle effects of award buffs.",
-                ModOptionScope::PlayerChoice,
-                setting.default_on,
-            ),
-            "awardweapons" => battle_toggle_group(
-                "award-weapons",
-                "Award weapons",
-                "Allow earning award weapons during battle. Server decides online.",
-                ModOptionScope::ServerChoice,
-                setting.default_on,
-            ),
-            // A new load_save tag needs a consumer before it can be offered.
-            _ => continue,
-        };
-        groups.push(group);
+        if let Some(group) = battle_setting_group(&lower, setting.default_on) {
+            groups.push(group);
+        }
     }
     groups
 }
@@ -746,9 +755,11 @@ impl DiscoveredFlag {
     }
 }
 
+const SERVER_NOTE: &str = " Server decides online.";
+
 fn with_server_note(base: &str, scope: ModOptionScope) -> String {
     if scope == ModOptionScope::ServerChoice && !base.to_ascii_lowercase().contains("server") {
-        format!("{base} Server decides online.")
+        format!("{base}{SERVER_NOTE}")
     } else {
         base.to_string()
     }
@@ -1143,12 +1154,9 @@ fn build_unknown_flag_group(
         flag.key.as_str()
     };
     let label = humanize_flag_key(display_stem);
-    let id = format!("skin-flag-{}", slugify_flag_id(display_stem));
-    let description = if scope == ModOptionScope::PlayerChoice {
-        format!("Toggle the {label} visual skin flag.")
-    } else {
-        format!("Toggle the {label} skin flag. Server decides online.")
-    };
+    let id = format!("{UNKNOWN_FLAG}{}", slugify_flag_id(display_stem));
+    let sentence = if scope == ModOptionScope::PlayerChoice { LOOK_FLAG } else { SERVER_FLAG };
+    let description = sentence.replace("{name}", &label);
 
     if inverted_disable {
         let default = if flag.shipped_present == Some(true) {
@@ -1191,6 +1199,294 @@ fn build_unknown_flag_group(
     }
 }
 
+/// One entry of the friendly grouping and labels of skin flags.
+enum SkinGroup {
+    Faction(FactionGroupSpec<'static>),
+    Hero { id: &'static str, label: &'static str, description: &'static str, skins: &'static [(&'static str, &'static str, &'static str)] },
+    Toggle { id: &'static str, label: &'static str, description: &'static str, flag_key: &'static str },
+    Vehicle { id: &'static str, label: &'static str, description: &'static str, flag_key: &'static str },
+}
+
+/// Only flags found in the mod's `user_script_9.lvl` or `side/Skinchanger/*.txt` markers are offered.
+static SKIN_GROUPS: &[SkinGroup] = &[
+    SkinGroup::Faction(FactionGroupSpec {
+        id: "republic-skins",
+        label: "Republic skins",
+        description: "Choose a Republic clone legion across maps, or keep automatic map matching.",
+        auto_disable_flag: "Auto-Legions-REP-Disable",
+        skins: &[
+            ("no-legion", "No Legion", "NoLegion"),
+            ("shinies", "Shinies", "Shinies"),
+            ("og-roster", "Original 2005 Legions", "OGRosterRep"),
+            ("phase-1", "Phase I Armour", "PhaseI"),
+            ("phase-2", "Phase II Armour", "PhaseII"),
+            ("332nd", "332nd Legion (Ahsoka)", "Ahsokatroopers"),
+            ("shocktroopers", "Shock Troopers (Red)", "Shocktroopers"),
+            ("shadow", "Shadow Trooper (Black)", "Shadow"),
+            ("187th", "187th Legion (Purple)", "Purple"),
+            ("5th-fleet", "5th Fleet (Blue)", "5thfleet"),
+            ("7th", "7th Legion (Brown)", "7th"),
+            ("41st", "41st Legion (Camo)", "41st"),
+            ("41st-white", "41st Elite Corps (White)", "41stWhite"),
+            ("91st", "91st Legion (Recon)", "91st"),
+            ("104th", "104th Legion (Wolfpack)", "104th"),
+            ("212th", "212th Legion (Orange)", "212th"),
+            ("327th", "327th Legion (Yellow)", "327th"),
+            ("442nd", "442nd Battalion (Green)", "442nd"),
+            ("501st", "501st Legion (Blue)", "501st"),
+            ("marines", "Galactic Marines", "Marines"),
+            ("snow-marines", "Snow Marines", "MarinesSnow"),
+            ("senate-troopers", "Senate Troopers", "SenateTroopers"),
+            ("senate-guard", "Senate Guard", "SenateCommando"),
+        ],
+        aliases: &[("Shock", "Shocktroopers")],
+    }),
+    SkinGroup::Toggle {
+        id: "republic-campaign-501st",
+        label: "501st only in campaign",
+        description: "Use the 501st Legion on campaign missions when Republic skins are set to automatic. A manual choice takes priority.",
+        flag_key: "501stOnlyCampaign",
+    },
+    SkinGroup::Faction(FactionGroupSpec {
+        id: "cis-skins",
+        label: "CIS skins",
+        description: "Choose a Separatist droid appearance across maps, or keep automatic map matching.",
+        auto_disable_flag: "Auto-Legions-CIS-Disable",
+        skins: &[
+            ("unpacked", "Unpacked B1 Droids", "CISUnpackedDroids"),
+            ("unmarked", "Unmarked B1 Droids", "CISUnmarkedDroids"),
+            ("aquadroids", "Aquadroids", "CISAquadroids"),
+            ("comms-packs", "Comms-packs", "CISComsDroids"),
+            ("desert", "Desert Camo", "CISDesertDroids"),
+            ("geonosis", "Geonosis", "CISGeoDroids"),
+            ("grey", "Grey Camo", "CISGreyDroids"),
+            ("jungle", "Jungle Camo", "CISJungleDroids"),
+            ("backpacks", "Backpacks", "CISPackedDroids"),
+            ("snow", "Snow Camo", "CISSnowDroids"),
+        ],
+        aliases: &[],
+    }),
+    SkinGroup::Toggle {
+        id: "cis-commando-sniper",
+        label: "CIS Commando Sniper",
+        description: "Give the Separatist sniper a Commando Droid appearance.",
+        flag_key: "droidcommandosniper",
+    },
+    SkinGroup::Faction(FactionGroupSpec {
+        id: "empire-skins",
+        label: "Empire skins",
+        description: "Choose an Imperial trooper appearance across maps, or keep automatic map matching.",
+        auto_disable_flag: "Auto-Legions-IMP-Disable",
+        skins: &[
+            ("camotroopers", "Camotroopers", "ImpCamoTroopers"),
+            ("deathtroopers", "Deathtroopers", "ImpDeathtroopers"),
+            ("magmatroopers", "Magmatroopers", "ImpMagmatroopers"),
+            ("officers", "Imperial Officers", "ImpOfficers"),
+            ("phase-3", "Phase III Dark Trooper", "ImpPhase3"),
+            ("phase-3-tfu", "Phase III Dark Trooper (TFU)", "ImpPhase3-TFU"),
+            ("phase-3-tfu-501st", "Phase III Dark Trooper (TFU 501st)", "ImpPhase3-TFU-501st"),
+            ("purgetroopers", "Purgetroopers", "ImpPurgetroopers"),
+            ("sandtrooper", "Sandtrooper", "ImpSandtroopers"),
+            ("scouts", "Scout Troopers", "ImpScouts"),
+            ("shadowtroopers", "Shadow Troopers", "ImpShadowtroopers"),
+            ("shocktroopers", "Imperial Shock Trooper", "ImpShocktroopers"),
+            ("blue-shocktroopers", "Imperial Shock Trooper (Blue)", "ImpBlueShocktroopers"),
+            ("shoretroopers", "Shoretroopers", "ImpShoreTroopers"),
+            ("snowtrooper", "Snowtrooper", "ImpSnowTroopers"),
+            ("spacetroopers", "Spacetroopers", "ImpSpacetroopers"),
+            ("swamptroopers", "Swamptroopers", "ImpSwamptroopers"),
+        ],
+        aliases: &[],
+    }),
+    SkinGroup::Toggle {
+        id: "empire-og-engineers",
+        label: "Original Imperial Engineers",
+        description: "Use the classic Imperial Engineer look.",
+        flag_key: "ImpengineerOG",
+    },
+    SkinGroup::Toggle {
+        id: "empire-scout-sniper",
+        label: "Imperial Scout Sniper",
+        description: "Use the Scout Trooper look for the Imperial sniper.",
+        flag_key: "ImpSniperScout",
+    },
+    SkinGroup::Faction(FactionGroupSpec {
+        id: "rebels-skins",
+        label: "Rebel skins",
+        description: "Choose a Rebel Alliance appearance across maps, or keep automatic map matching.",
+        auto_disable_flag: "Auto-Legions-ALL-Disable",
+        skins: &[
+            ("standard", "Standard", "StandardRebels"),
+            ("desert", "Desert", "DesertRebels"),
+            ("fleet", "Rebel Fleet", "FleetRebels"),
+            ("jungle", "Jungle", "JungleRebels"),
+            ("kotas-militia", "Kota's Militia", "KotasMilitia"),
+            ("snow", "Snow", "SnowRebels"),
+            ("urban", "Urban", "UrbanRebels"),
+        ],
+        aliases: &[],
+    }),
+    SkinGroup::Hero {
+        id: "anakin-skin",
+        label: "Anakin Skywalker",
+        description: "Choose an alternate visual appearance for Anakin Skywalker.",
+        skins: &[
+            ("ep2", "Episode II", "Anakin_EPII"),
+            ("cloaked", "Cloaked", "Anakin_Cloaked"),
+            ("tcw", "Clone Wars", "Anakin_TCW"),
+        ],
+    },
+    SkinGroup::Hero {
+        id: "obiwan-skin",
+        label: "Obi-Wan Kenobi",
+        description: "Choose an alternate visual appearance for Obi-Wan Kenobi.",
+        skins: &[
+            ("ep1", "Episode I", "Obiwan_EpisodeI"),
+            ("ep2", "Episode II", "Obiwan_EpisodeII"),
+            ("cloaked", "Cloaked", "Obiwan_Cloaked"),
+            ("2003-armor", "2003 Armour", "Obiwan_2003Armor"),
+            ("tcw", "Clone Wars", "Obiwan_TCW"),
+            ("mando", "Mandalorian Disguise", "Obiwan_MandoDisguise"),
+            ("ben-kenobi", "Ben Kenobi", "Obiwan_BenKenobi"),
+            ("anakin-ep3", "Episode III Anakin", "Obiwan_AnakinEPIII"),
+        ],
+    },
+    SkinGroup::Hero {
+        id: "vader-skin",
+        label: "Darth Vader",
+        description: "Choose an alternate visual appearance for Darth Vader.",
+        skins: &[("damaged", "Battle Damaged", "DamagedVader")],
+    },
+    SkinGroup::Hero {
+        id: "luke-skin",
+        label: "Luke Skywalker",
+        description: "Choose an alternate visual appearance for Luke Skywalker.",
+        skins: &[
+            ("pilot", "Pilot", "PilotLuke"),
+            ("tatooine", "Tatooine", "TatooineLuke"),
+            ("stormtrooper", "Stormtrooper", "StormtrooperLuke"),
+            ("yavin-4", "Yavin 4", "Yavin4Luke"),
+            ("bespin", "Bespin", "BespinLuke"),
+        ],
+    },
+    SkinGroup::Hero {
+        id: "leia-skin",
+        label: "Princess Leia",
+        description: "Choose an alternate appearance for Princess Leia.",
+        skins: &[
+            ("hoth", "Hoth", "HothLeia"),
+            ("endor", "Endor", "EndorLeia"),
+        ],
+    },
+    SkinGroup::Hero {
+        id: "han-skin",
+        label: "Han Solo",
+        description: "Choose an alternate visual appearance for Han Solo.",
+        skins: &[
+            ("bespin", "Bespin", "BespinHan"),
+            ("stormtrooper", "Stormtrooper", "StormtrooperHan"),
+        ],
+    },
+    SkinGroup::Hero {
+        id: "chewbacca-skin",
+        label: "Chewbacca",
+        description: "Choose an alternate appearance for Chewbacca.",
+        skins: &[("bespin", "Bespin", "BespinChewie")],
+    },
+    SkinGroup::Vehicle {
+        id: "rep-interceptor-model",
+        label: "Jedi Interceptor",
+        description: "Keep the mod's Jedi Interceptor or restore the original 2005 model and landing height.",
+        flag_key: "Restore_REP_Interceptor",
+    },
+    SkinGroup::Vehicle {
+        id: "rep-vwing-model",
+        label: "V-Wing Bomber",
+        description: "Keep the mod's V-Wing Bomber or restore the original 2005 model and landing height.",
+        flag_key: "Restore_REP_VWing",
+    },
+];
+
+/// The entries of [`SKIN_GROUPS`] whose flags are in `discovered`.
+fn known_skin_groups(
+    requires_option: Option<&(String, String)>,
+    discovered: &BTreeMap<String, DiscoveredFlag>,
+    consumed: &mut BTreeSet<String>,
+) -> Vec<ModOptionGroup> {
+    let req = || requires_option.cloned();
+    SKIN_GROUPS
+        .iter()
+        .filter_map(|group| match group {
+            SkinGroup::Faction(spec) => build_faction_group(spec, req(), discovered, consumed),
+            SkinGroup::Hero { id, label, description, skins } => {
+                build_hero_group(id, label, description, req(), skins, discovered, consumed)
+            }
+            SkinGroup::Toggle { id, label, description, flag_key } => {
+                build_known_skin_toggle(id, label, description, flag_key, req(), discovered, consumed)
+            }
+            SkinGroup::Vehicle { id, label, description, flag_key } => {
+                build_vehicle_group(id, label, description, flag_key, req(), discovered, consumed)
+            }
+        })
+        .collect()
+}
+
+/// Every group this module can write, for [`built_in_text`].
+fn built_in_groups() -> Vec<ModOptionGroup> {
+    let files = |names: &[&str]| names.iter().map(|name| (name.to_string(), name.to_string())).collect::<BTreeMap<_, _>>();
+    let lvl_pc = files(&["sound/common.bnk", "sound/gal.lvl", "sound/global.lvl", "sound/myg.lvl", "user_script_9.lvl"]);
+    let all = files(&["hud_16x09.lvl", "hud_16x10.lvl", "hud_04x03.lvl", crate::mods::prepare::SHADER_PATCH_SETTINGS]);
+    let flags = SKIN_GROUPS.iter().flat_map(|group| match group {
+        SkinGroup::Faction(FactionGroupSpec { skins, .. }) | SkinGroup::Hero { skins, .. } => skins.iter().map(|skin| skin.2).collect(),
+        SkinGroup::Toggle { flag_key, .. } | SkinGroup::Vehicle { flag_key, .. } => vec![*flag_key],
+    });
+    let discovered = flags
+        .map(|key| (key.to_ascii_lowercase(), DiscoveredFlag { key: key.into(), shipped_present: None, script: None }))
+        .collect();
+    let found = [
+        detect_sound_effects(&lvl_pc, true),
+        detect_voice_over(&lvl_pc, true),
+        detect_hud_layout(&all),
+        detect_shader_patch_look(&all),
+        detect_user_script_9(&lvl_pc),
+    ];
+    let mut groups: Vec<_> = found.into_iter().flatten().collect();
+    groups.extend(BATTLE_SETTINGS.iter().filter_map(|tag| battle_setting_group(tag, true)));
+    groups.extend(known_skin_groups(None, &discovered, &mut BTreeSet::new()));
+    groups
+}
+
+/// The id every group for a flag without a friendly name starts with.
+const UNKNOWN_FLAG: &str = "skin-flag-";
+
+/// Whether `text`, a label, section or description of the group `id`, was written by this program:
+/// the same words from a mod's own manifest under another id are its author's.
+pub fn built_in_text(id: &str, text: &str) -> bool {
+    static TEXTS: OnceLock<HashMap<String, HashSet<String>>> = OnceLock::new();
+    if id.starts_with(UNKNOWN_FLAG) {
+        return ["Skins", "On", "Off"].contains(&text);
+    }
+    let texts = TEXTS.get_or_init(|| {
+        let texts_of = |group: ModOptionGroup| {
+            let choices = group.choices.into_iter().flat_map(|choice| [choice.label, choice.description]);
+            let plain = group.description.strip_suffix(SERVER_NOTE).map(str::to_owned);
+            (group.id, [group.label, group.section, group.description].into_iter().chain(plain).chain(choices).collect())
+        };
+        built_in_groups().into_iter().map(texts_of).collect()
+    });
+    texts.get(id).is_some_and(|texts| texts.contains(text))
+}
+
+const LOOK_FLAG: &str = "Toggle the {name} visual skin flag.";
+const SERVER_FLAG: &str = "Toggle the {name} skin flag. Server decides online.";
+
+/// The sentence this program wrote as the description of a flag without a friendly name, with
+/// `{name}` for the group's label, which is the mod's own name for the flag.
+pub fn flag_description(group: &ModOptionGroup) -> Option<&'static str> {
+    let known = |sentence: &&str| group.description == sentence.replace("{name}", &group.label);
+    [LOOK_FLAG, SERVER_FLAG].into_iter().find(known).filter(|_| group.id.starts_with(UNKNOWN_FLAG))
+}
+
 fn detect_skinchanger_options(
     source_dir: &Path,
     lvl_pc_files: &BTreeMap<String, String>,
@@ -1203,299 +1499,7 @@ fn detect_skinchanger_options(
 
     let req = has_script9.then(|| ("user-script-9".to_string(), "on".to_string()));
     let mut consumed: BTreeSet<String> = BTreeSet::new();
-    let mut groups = Vec::new();
-
-    // Friendly grouping/labels table: only keys actually discovered in the mod's
-    // `user_script_9.lvl` or `side/Skinchanger/*.txt` markers are emitted.
-    if let Some(g) = build_faction_group(
-        &FactionGroupSpec {
-            id: "republic-skins",
-            label: "Republic skins",
-            description: "Choose a Republic clone legion across maps, or keep automatic map matching.",
-            auto_disable_flag: "Auto-Legions-REP-Disable",
-            skins: &[
-                ("no-legion", "No Legion", "NoLegion"),
-                ("shinies", "Shinies", "Shinies"),
-                ("og-roster", "Original 2005 Legions", "OGRosterRep"),
-                ("phase-1", "Phase I Armour", "PhaseI"),
-                ("phase-2", "Phase II Armour", "PhaseII"),
-                ("332nd", "332nd Legion (Ahsoka)", "Ahsokatroopers"),
-                ("shocktroopers", "Shock Troopers (Red)", "Shocktroopers"),
-                ("shadow", "Shadow Trooper (Black)", "Shadow"),
-                ("187th", "187th Legion (Purple)", "Purple"),
-                ("5th-fleet", "5th Fleet (Blue)", "5thfleet"),
-                ("7th", "7th Legion (Brown)", "7th"),
-                ("41st", "41st Legion (Camo)", "41st"),
-                ("41st-white", "41st Elite Corps (White)", "41stWhite"),
-                ("91st", "91st Legion (Recon)", "91st"),
-                ("104th", "104th Legion (Wolfpack)", "104th"),
-                ("212th", "212th Legion (Orange)", "212th"),
-                ("327th", "327th Legion (Yellow)", "327th"),
-                ("442nd", "442nd Battalion (Green)", "442nd"),
-                ("501st", "501st Legion (Blue)", "501st"),
-                ("marines", "Galactic Marines", "Marines"),
-                ("snow-marines", "Snow Marines", "MarinesSnow"),
-                ("senate-troopers", "Senate Troopers", "SenateTroopers"),
-                ("senate-guard", "Senate Guard", "SenateCommando"),
-            ],
-            aliases: &[("Shock", "Shocktroopers")],
-        },
-        req.clone(),
-        &discovered,
-        &mut consumed,
-    ) {
-        groups.push(g);
-    }
-    if let Some(g) = build_known_skin_toggle(
-        "republic-campaign-501st",
-        "501st only in campaign",
-        "Use the 501st Legion on campaign missions when Republic skins are set to automatic. A manual choice takes priority.",
-        "501stOnlyCampaign",
-        req.clone(),
-        &discovered,
-        &mut consumed,
-    ) {
-        groups.push(g);
-    }
-    if let Some(g) = build_faction_group(
-        &FactionGroupSpec {
-            id: "cis-skins",
-            label: "CIS skins",
-            description: "Choose a Separatist droid appearance across maps, or keep automatic map matching.",
-            auto_disable_flag: "Auto-Legions-CIS-Disable",
-            skins: &[
-                ("unpacked", "Unpacked B1 Droids", "CISUnpackedDroids"),
-                ("unmarked", "Unmarked B1 Droids", "CISUnmarkedDroids"),
-                ("aquadroids", "Aquadroids", "CISAquadroids"),
-                ("comms-packs", "Comms-packs", "CISComsDroids"),
-                ("desert", "Desert Camo", "CISDesertDroids"),
-                ("geonosis", "Geonosis", "CISGeoDroids"),
-                ("grey", "Grey Camo", "CISGreyDroids"),
-                ("jungle", "Jungle Camo", "CISJungleDroids"),
-                ("backpacks", "Backpacks", "CISPackedDroids"),
-                ("snow", "Snow Camo", "CISSnowDroids"),
-            ],
-            aliases: &[],
-        },
-        req.clone(),
-        &discovered,
-        &mut consumed,
-    ) {
-        groups.push(g);
-    }
-    if let Some(g) = build_known_skin_toggle(
-        "cis-commando-sniper",
-        "CIS Commando Sniper",
-        "Give the Separatist sniper a Commando Droid appearance.",
-        "droidcommandosniper",
-        req.clone(),
-        &discovered,
-        &mut consumed,
-    ) {
-        groups.push(g);
-    }
-    if let Some(g) = build_faction_group(
-        &FactionGroupSpec {
-            id: "empire-skins",
-            label: "Empire skins",
-            description: "Choose an Imperial trooper appearance across maps, or keep automatic map matching.",
-            auto_disable_flag: "Auto-Legions-IMP-Disable",
-            skins: &[
-                ("camotroopers", "Camotroopers", "ImpCamoTroopers"),
-                ("deathtroopers", "Deathtroopers", "ImpDeathtroopers"),
-                ("magmatroopers", "Magmatroopers", "ImpMagmatroopers"),
-                ("officers", "Imperial Officers", "ImpOfficers"),
-                ("phase-3", "Phase III Dark Trooper", "ImpPhase3"),
-                ("phase-3-tfu", "Phase III Dark Trooper (TFU)", "ImpPhase3-TFU"),
-                ("phase-3-tfu-501st", "Phase III Dark Trooper (TFU 501st)", "ImpPhase3-TFU-501st"),
-                ("purgetroopers", "Purgetroopers", "ImpPurgetroopers"),
-                ("sandtrooper", "Sandtrooper", "ImpSandtroopers"),
-                ("scouts", "Scout Troopers", "ImpScouts"),
-                ("shadowtroopers", "Shadow Troopers", "ImpShadowtroopers"),
-                ("shocktroopers", "Imperial Shock Trooper", "ImpShocktroopers"),
-                ("blue-shocktroopers", "Imperial Shock Trooper (Blue)", "ImpBlueShocktroopers"),
-                ("shoretroopers", "Shoretroopers", "ImpShoreTroopers"),
-                ("snowtrooper", "Snowtrooper", "ImpSnowTroopers"),
-                ("spacetroopers", "Spacetroopers", "ImpSpacetroopers"),
-                ("swamptroopers", "Swamptroopers", "ImpSwamptroopers"),
-            ],
-            aliases: &[],
-        },
-        req.clone(),
-        &discovered,
-        &mut consumed,
-    ) {
-        groups.push(g);
-    }
-    if let Some(g) = build_known_skin_toggle(
-        "empire-og-engineers",
-        "Original Imperial Engineers",
-        "Use the classic Imperial Engineer look.",
-        "ImpengineerOG",
-        req.clone(),
-        &discovered,
-        &mut consumed,
-    ) {
-        groups.push(g);
-    }
-    if let Some(g) = build_known_skin_toggle(
-        "empire-scout-sniper",
-        "Imperial Scout Sniper",
-        "Use the Scout Trooper look for the Imperial sniper.",
-        "ImpSniperScout",
-        req.clone(),
-        &discovered,
-        &mut consumed,
-    ) {
-        groups.push(g);
-    }
-    if let Some(g) = build_faction_group(
-        &FactionGroupSpec {
-            id: "rebels-skins",
-            label: "Rebel skins",
-            description: "Choose a Rebel Alliance appearance across maps, or keep automatic map matching.",
-            auto_disable_flag: "Auto-Legions-ALL-Disable",
-            skins: &[
-                ("standard", "Standard", "StandardRebels"),
-                ("desert", "Desert", "DesertRebels"),
-                ("fleet", "Rebel Fleet", "FleetRebels"),
-                ("jungle", "Jungle", "JungleRebels"),
-                ("kotas-militia", "Kota's Militia", "KotasMilitia"),
-                ("snow", "Snow", "SnowRebels"),
-                ("urban", "Urban", "UrbanRebels"),
-            ],
-            aliases: &[],
-        },
-        req.clone(),
-        &discovered,
-        &mut consumed,
-    ) {
-        groups.push(g);
-    }
-    if let Some(g) = build_hero_group(
-        "anakin-skin",
-        "Anakin Skywalker",
-        "Choose an alternate visual appearance for Anakin Skywalker.",
-        req.clone(),
-        &[
-            ("ep2", "Episode II", "Anakin_EPII"),
-            ("cloaked", "Cloaked", "Anakin_Cloaked"),
-            ("tcw", "Clone Wars", "Anakin_TCW"),
-        ],
-        &discovered,
-        &mut consumed,
-    ) {
-        groups.push(g);
-    }
-    if let Some(g) = build_hero_group(
-        "obiwan-skin",
-        "Obi-Wan Kenobi",
-        "Choose an alternate visual appearance for Obi-Wan Kenobi.",
-        req.clone(),
-        &[
-            ("ep1", "Episode I", "Obiwan_EpisodeI"),
-            ("ep2", "Episode II", "Obiwan_EpisodeII"),
-            ("cloaked", "Cloaked", "Obiwan_Cloaked"),
-            ("2003-armor", "2003 Armour", "Obiwan_2003Armor"),
-            ("tcw", "Clone Wars", "Obiwan_TCW"),
-            ("mando", "Mandalorian Disguise", "Obiwan_MandoDisguise"),
-            ("ben-kenobi", "Ben Kenobi", "Obiwan_BenKenobi"),
-            ("anakin-ep3", "Episode III Anakin", "Obiwan_AnakinEPIII"),
-        ],
-        &discovered,
-        &mut consumed,
-    ) {
-        groups.push(g);
-    }
-    if let Some(g) = build_hero_group(
-        "vader-skin",
-        "Darth Vader",
-        "Choose an alternate visual appearance for Darth Vader.",
-        req.clone(),
-        &[("damaged", "Battle Damaged", "DamagedVader")],
-        &discovered,
-        &mut consumed,
-    ) {
-        groups.push(g);
-    }
-    if let Some(g) = build_hero_group(
-        "luke-skin",
-        "Luke Skywalker",
-        "Choose an alternate visual appearance for Luke Skywalker.",
-        req.clone(),
-        &[
-            ("pilot", "Pilot", "PilotLuke"),
-            ("tatooine", "Tatooine", "TatooineLuke"),
-            ("stormtrooper", "Stormtrooper", "StormtrooperLuke"),
-            ("yavin-4", "Yavin 4", "Yavin4Luke"),
-            ("bespin", "Bespin", "BespinLuke"),
-        ],
-        &discovered,
-        &mut consumed,
-    ) {
-        groups.push(g);
-    }
-    if let Some(g) = build_hero_group(
-        "leia-skin",
-        "Princess Leia",
-        "Choose an alternate appearance for Princess Leia.",
-        req.clone(),
-        &[
-            ("hoth", "Hoth", "HothLeia"),
-            ("endor", "Endor", "EndorLeia"),
-        ],
-        &discovered,
-        &mut consumed,
-    ) {
-        groups.push(g);
-    }
-    if let Some(g) = build_hero_group(
-        "han-skin",
-        "Han Solo",
-        "Choose an alternate visual appearance for Han Solo.",
-        req.clone(),
-        &[
-            ("bespin", "Bespin", "BespinHan"),
-            ("stormtrooper", "Stormtrooper", "StormtrooperHan"),
-        ],
-        &discovered,
-        &mut consumed,
-    ) {
-        groups.push(g);
-    }
-    if let Some(g) = build_hero_group(
-        "chewbacca-skin",
-        "Chewbacca",
-        "Choose an alternate appearance for Chewbacca.",
-        req.clone(),
-        &[("bespin", "Bespin", "BespinChewie")],
-        &discovered,
-        &mut consumed,
-    ) {
-        groups.push(g);
-    }
-    if let Some(g) = build_vehicle_group(
-        "rep-interceptor-model",
-        "Jedi Interceptor",
-        "Keep the mod's Jedi Interceptor or restore the original 2005 model and landing height.",
-        "Restore_REP_Interceptor",
-        req.clone(),
-        &discovered,
-        &mut consumed,
-    ) {
-        groups.push(g);
-    }
-    if let Some(g) = build_vehicle_group(
-        "rep-vwing-model",
-        "V-Wing Bomber",
-        "Keep the mod's V-Wing Bomber or restore the original 2005 model and landing height.",
-        "Restore_REP_VWing",
-        req.clone(),
-        &discovered,
-        &mut consumed,
-    ) {
-        groups.push(g);
-    }
+    let mut groups = known_skin_groups(req.as_ref(), &discovered, &mut consumed);
 
     // Any flag key not listed in the friendly table becomes a plain On/Off entry.
     for (lower, flag) in &discovered {
@@ -1604,6 +1608,29 @@ pub(crate) fn apply_prepared_options(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_words_of_this_program_count_as_its_own() {
+        for group in built_in_groups() {
+            let choices = group.choices.iter().flat_map(|choice| [&choice.label, &choice.description]);
+            for text in [&group.label, &group.section, &group.description].into_iter().chain(choices) {
+                assert!(built_in_text(&group.id, text), "{}: {text}", group.id);
+            }
+        }
+        assert_eq!(SKIN_GROUPS.len() + BATTLE_SETTINGS.len() + 5, built_in_groups().len());
+        // A group is saved with the server's note or without it.
+        assert!(built_in_text("anakin-skin", "Choose an alternate visual appearance for Anakin Skywalker."));
+        assert!(!built_in_text("battles", "SPACE"));
+        assert!(!built_in_text("battles", "Sound effects"));
+        assert!(!built_in_text("sound-effects", "Archive is truncated."));
+
+        let flag = DiscoveredFlag { key: "NewHero".into(), shipped_present: None, script: None };
+        let mut group = build_unknown_flag_group("newhero", &flag, None);
+        assert_eq!(flag_description(&group), Some(SERVER_FLAG));
+        assert!(built_in_text(&group.id, "On") && !built_in_text(&group.id, &group.label));
+        group.id = "battles".into();
+        assert_eq!(flag_description(&group), None);
+    }
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(

@@ -1,8 +1,45 @@
 //! Display-only battle text. Never interpret a substituted value as another field.
-use super::language::active;
+use super::language::{active, Language};
 
-pub fn caption(english: &str) -> &str {
-    active().lookup(english.trim()).unwrap_or(english)
+pub fn caption(english: &str) -> &str { caption_in(active(), english) }
+
+pub(super) fn caption_in(lang: Language, english: &str) -> &str {
+    let text = english.trim();
+    lang.lookup(text).or_else(|| objective(lang, text)).unwrap_or(english)
+}
+
+/// The 2005 game's objectives of a mode, map by map, and our own line of the same meaning. They
+/// stand here for a language its files do not have; a campaign's or a mod's stay as written.
+const OBJECTIVES: [(&str, &str); 22] = [
+    ("Capture all the Command Posts", "Capture enemy command posts"),
+    ("Capture all the Enemy CPs", "Capture enemy command posts"),
+    ("Capture the other team's CPs", "Capture enemy command posts"),
+    ("Capture the enemies flag and return it to your base!", "Capture the enemy flag"),
+    ("Eliminate the Geonosians", "Eliminate all enemy forces"),
+    ("Eliminate the Republic Snipers", "Eliminate all enemy forces"),
+    ("Destroy All Ewoks!", "Eliminate all enemy forces"),
+    ("Kill all of the Wookiees", "Eliminate all enemy forces"),
+    ("Survive", "Avoid elimination"),
+    ("Destroy Imperial critical systems", CRITICAL),
+    ("Destroy Rebel critical systems", CRITICAL),
+    ("Destroy Republic critical systems", CRITICAL),
+    ("Destroy Separatist critical systems", CRITICAL),
+    ("Destroy the Imperial Frigates", FRIGATES),
+    ("Destroy the Rebel frigates", FRIGATES),
+    ("Destroy the Republic frigates", FRIGATES),
+    ("Destroy the Separatist frigates", FRIGATES),
+    ("- Command Bridge", "Command Bridge"),
+    ("- Comms Array", "Communications Array"),
+    ("- Engines", "Engines"),
+    ("- Life Support", "Life Support"),
+    ("- Sensor Relay", "Sensor Relay"),
+];
+const CRITICAL: &str = "Destroy the enemy's critical systems";
+const FRIGATES: &str = "Destroy the enemy frigates";
+
+fn objective(lang: Language, text: &str) -> Option<&'static str> {
+    let (_, ours) = OBJECTIVES.iter().find(|(said, _)| said.eq_ignore_ascii_case(text))?;
+    lang.lookup(ours)
 }
 
 /// Generated names use a number, while named posts retain the map's wording.
@@ -26,6 +63,20 @@ pub const KILL: [&str; 5] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_common_objectives_have_a_line_in_every_language() {
+        use crate::hud_model2::language::available;
+        for lang in available().filter(|lang| lang.code() != "en") {
+            let own = ["Capture the Enemy Flag", "Eliminate all Enemy Forces", "Avoid Elimination"];
+            for text in own.into_iter().chain(OBJECTIVES.iter().map(|(said, _)| *said)) {
+                for text in [text.to_owned(), text.to_uppercase()] {
+                    assert!(lang.lookup(&text).or_else(|| objective(lang, &text)).is_some(), "{}: {text}", lang.code());
+                }
+            }
+            assert!(objective(lang, "Escort the senator").is_none());
+        }
+    }
 
     #[test]
     fn player_names_are_not_messages_or_format_strings() {

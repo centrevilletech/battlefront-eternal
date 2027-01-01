@@ -4020,5 +4020,22 @@
   "{victim} KILLED HIMSELF": "{victim} ปลิดชีพตัวเอง",
   "{wanted} UNAVAILABLE. USING {renderer} FOR THIS SESSION": "ไม่สามารถใช้ {wanted} ได้ จะใช้ {renderer} ในรอบนี้",
   "{what}: {percent}%": "{what}: {percent}%",
-  "◀ {letter} ▶    ↑↓ Group    {a} Type    {x} Delete    {actions}": "◀ {letter} ▶    ↑↓ กลุ่ม    {a} พิมพ์    {x} ลบ    {actions}"
+  "◀ {letter} ▶    ↑↓ Group    {a} Type    {x} Delete    {actions}": "◀ {letter} ▶    ↑↓ กลุ่ม    {a} พิมพ์    {x} ลบ    {actions}",
+  "Capture the enemy flag": "ยึดธงของศัตรู",
+  "Eliminate all enemy forces": "กำจัดกองกำลังศัตรูทั้งหมด",
+  "Avoid elimination": "เอาชีวิตรอดจากการถูกกำจัด",
+  "Destroy the enemy's critical systems": "ทำลายระบบสำคัญของศัตรู",
+  "Destroy the enemy frigates": "ทำลายยานฟริเกตของศัตรู",
+  "Tips and Tricks:": "เคล็ดลับและเทคนิค:",
+  "Concussion Missile": "มิสไซล์คลื่นกระแทก",
+  "Beam Cannons": "ปืนใหญ่ลำแสง",
+  "Homing Laser": "เลเซอร์ติดตามเป้า",
+  "Projectile Cannon": "ปืนใหญ่ยิงกระสุน",
+  "Alliance Commander AAC-2": "รถถังบัญชาการ AAC-2 ฝ่ายพันธมิตร",
+  "Interior Auto-Turret": "ป้อมปืนอัตโนมัติภายใน",
+  "LA-AT/i Gunship": "ยานปืนใหญ่ LA-AT/i",
+  "LAAT Gunship": "ยานปืนใหญ่ LAAT",
+  "Machinery Repair Droid": "ดรอยด์ซ่อมเครื่องจักร",
+  "Naboo Guard": "ทหารองครักษ์นาบู",
+  "Republic Assault Ship": "ยานจู่โจมสาธารณรัฐ"
 }

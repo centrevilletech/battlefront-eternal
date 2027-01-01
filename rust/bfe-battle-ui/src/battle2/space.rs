@@ -147,16 +147,41 @@ fn strip(p: &mut Painter<'_>, opacity: f32, text: std::fmt::Arguments<'_>) {
             p.glyph_limit = labels;
             return;
         }
+        // A translation too long even so gets a taller box, upwards, with its lines centred in it.
+        let english = bfe_render::hud_model2::language::active().code() == "en";
+        if !english && w.word_break && w.text_box[0] > 0. && !super::paint::native_caption(p, w, None, text, Some(w.text_box[0])) {
+            let (setting, rows, rect) = grown(p, w, strip.rect, text);
+            p.bordered(&bfe_render::hud_model2::Widget { rect, ..strip.clone() }, background);
+            p.set_wrapped(setting, rows, color, text);
+            p.glyph_limit = labels;
+            return;
+        }
         p.bordered(strip, background);
         // Only the standard bordered strip reserves this much vertical space.
         // Standalone or custom text widgets keep their authored font and layout.
-        if super::paint::native_caption(p, w, color, text, Some(w.text_box[0])) {
+        if super::paint::native_caption(p, w, Some(color), text, Some(w.text_box[0])) {
             p.glyph_limit = labels;
             return;
         }
     }
     p.game_text(w, w.at, color, text);
     p.glyph_limit = labels;
+}
+
+/// The lines of a hint in the strip's own font, and `rect` made tall enough for them.
+fn grown<'a>(
+    p: &mut Painter<'_>, w: &'a bfe_render::hud_model2::Widget, rect: [f64; 4], text: std::fmt::Arguments<'_>,
+) -> (super::paint::Setting<'a>, super::paint::Rows, [f64; 4]) {
+    use super::paint::{Rows, Setting, TEXT_SPACING};
+    let setting = Setting { font: &w.font, align: w.align, valign: 0, shadow: w.shadow, scale: 1., spacing: TEXT_SPACING };
+    let step = p.line_height(&w.font);
+    let mut rows = Rows { at: w.at, width: w.text_box[0], step, count: 8 };
+    rows.count = p.wrapped_rows(setting, rows, text).max(1);
+    let [x, y, width, height] = rect;
+    let tall = height.max(rows.count as f64 * step);
+    let top = y + height - tall;
+    rows.at[1] = top + (tall - rows.count as f64 * step) * 0.5;
+    (setting, rows, [x, top, width, tall])
 }
 
 /// The desktop strip contains tall transparent margins. Lay out the
@@ -210,8 +235,8 @@ fn headset_hint(
     p.set_wrapped(setting, rows, color, text);
 }
 
-/// The most glyphs of one hint: the game's longest break onto a second line in the strip.
-const TOOLTIP_GLYPHS: usize = 160;
+/// The most glyphs of one hint: a translation with four long key names needs more than the game's own longest.
+const TOOLTIP_GLYPHS: usize = super::paint::CAPTION_GLYPHS;
 
 /// Colour of a critical system's mark by the health left (red, yellow, green), as the 2005
 /// game ramps it; black once destroyed.
@@ -371,6 +396,28 @@ const MARK: f64 = 0.15;
 mod tests {
     use super::*;
     use super::super::Sample;
+
+    #[test]
+    fn a_hint_of_many_lines_makes_its_box_taller_upwards() {
+        let layout = bfe_render::hud_model2::Layout::read(
+            br#"{"file":"1playerhud","entries":[{"name":"text","values":["hint"],"children":[
+                {"name":"position","values":[200,600]},{"name":"TextBox","values":[0.3,0.05]},
+                {"name":"EventText","values":["player1.tooltips"]}]}]}"#.as_slice(),
+            br#"{"file":"hudtransforms","entries":[]}"#.as_slice(),
+        ).unwrap();
+        let w = layout.binding("text", "player1.tooltips").unwrap();
+        let mut surface = crate::OwnedUiSurface::default();
+        let catalog = bfe_render::hud_model2::catalog::Catalog::default();
+        let mut p = Painter::new(&mut surface, &catalog, [1024., 768.]);
+        let strip = [200., 600., w.text_box[0], 40.];
+        let (_, rows, same) = grown(&mut p, w, strip, format_args!("Fire"));
+        assert_eq!((rows.count, same), (1, strip));
+        let long = "[BUTTON ONE OF THE MOUSE] or [BUTTON TWO OF THE MOUSE] to fire ".repeat(3);
+        let (_, rows, tall) = grown(&mut p, w, strip, format_args!("{long}"));
+        assert!(rows.count > 2 && tall[3] > strip[3], "{rows:?} {tall:?}");
+        assert!((tall[1] + tall[3] - 640.).abs() < 1e-9, "the box keeps its lower edge");
+        assert!(rows.at[1] >= tall[1] - 1e-9 && rows.at[1] + rows.count as f64 * rows.step <= 640. + 1e-9);
+    }
 
     #[test]
     fn headset_prompts_balance_lines_and_keep_a_button_together() {

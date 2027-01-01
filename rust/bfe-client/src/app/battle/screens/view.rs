@@ -248,6 +248,11 @@ pub(super) fn apply_scores(port: &mut bfe_battle_ui::scoreboard::WorldScoreboard
     }
 }
 
+/// A hand weapon's name in the chosen language, as the spawn screen has it.
+fn weapon_name(slot: &mission::Slot) -> Caption<'_> {
+    Caption::Literal(bfe_render::hud_model2::captions::caption(slot.name.as_str()))
+}
+
 /// Choose each slot's icon key from the observed weapon (`HUDTag`/`HUDModel`/class),
 /// falling back to its 3D `GeometryName`/`IconTexture` when the primary key does not
 /// resolve to an admitted HUD icon texture.
@@ -465,7 +470,7 @@ pub(super) fn observed<R>(
                     };
                     Slot {
                         kind,
-                        name: Caption::Literal(s.name.as_str()),
+                        name: weapon_name(s),
                         icon: slot_icons[i],
                         rounds: s.rounds,
                         reserve: s.reserve,
@@ -650,7 +655,7 @@ pub(super) fn observed<R>(
             System {
                 subject: Subject { id: s.state.index.into(), generation: 0 },
                 team: s.state.team,
-                name: Caption::Literal(s.name.as_str()),
+                name: Caption::Literal(bfe_render::hud_model2::captions::caption(s.name.as_str())),
                 icon,
                 hull: gauge(health, health, most),
                 shield: s.state.shield.map(|[charge, capacity]| gauge(charge, charge, capacity)),
@@ -997,7 +1002,7 @@ pub(super) fn space_target<'a>(
             let placed = bfe_sim::wire::mission::Placed::Building(u16::try_from(building).ok()?);
             let system = systems.iter().find(|s| s.state.placed == placed);
             let label = names.buildings.get(building).map(String::as_str).filter(|name| !name.is_empty())
-                .or_else(|| system.map(|s| s.name.as_str()))?;
+                .or_else(|| system.map(|s| bfe_render::hud_model2::captions::caption(s.name.as_str())))?;
             let shown = hud.building_target(frame, building, system.map(|s| &s.state))
                 .or_else(|| hud.gun_target(receiver, building).filter(|_| system.is_none()))?;
             Some(Target {
@@ -1544,6 +1549,24 @@ mod tests {
         assert_eq!(aa(1.0, 2.0).refire.map(|g| g.value.current), Some(0.5), "halfway through the four seconds");
         assert!(aa(0.5, 0.0).heat.is_none(), "the cannon has no heat bar");
         assert_eq!(aa(0.5, 0.0).rounds, None, "its endless reserve shows the unlimited disc");
+    }
+
+    #[test]
+    fn a_weapon_in_hand_has_its_name_in_the_chosen_language() {
+        use crate::local::mission_view::label;
+        let test = concat!(module_path!(), "::a_weapon_in_hand_has_its_name_in_the_chosen_language");
+        crate::app::text_language::in_language("pt", test, || {
+            for name in ["Thermal Detonator", "Blaster Rifle"] {
+                let slot = mission::Slot {
+                    id: 1, name: label(name), base: label("grenade"), power: false, icon: label(""), icon_fallback: label(""),
+                    reticle: label(""), rounds: None, reserve: None, charge: None, changed: 0, ready: None, clip: None,
+                    heat: None, overheated: false, refire: None,
+                };
+                let Caption::Literal(shown) = weapon_name(&slot) else { panic!("a name, not a key") };
+                assert_eq!(Some(shown), bfe_render::hud_model2::language::active().lookup(name));
+                assert_ne!(shown, name);
+            }
+        });
     }
 
     #[test]

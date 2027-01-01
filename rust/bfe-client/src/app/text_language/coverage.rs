@@ -182,13 +182,38 @@ fn statement(source: &str, at: usize) -> &str {
     source[start..at].trim_start()
 }
 
+/// The name of the element whose braces surround a place of a page file.
+fn element(source: &str, at: usize) -> &str {
+    let mut depth = 0;
+    let open = source[..at].bytes().rposition(|byte| {
+        match byte { b'}' => depth += 1, b'{' if depth > 0 => depth -= 1, b'{' => return true, _ => {} }
+        false
+    });
+    let before = source[..open.unwrap_or(0)].trim_end();
+    &before[before.rfind(|c: char| !c.is_alphanumeric() && c != '-').map_or(0, |end| end + 1)..]
+}
+
+/// The texts a component is given and draws as they come, as "PanelHead.label". Whoever uses
+/// the component has to look them up.
+fn given_texts(source: &str, out: &mut HashSet<String>) {
+    for part in source.split("component ").skip(1) {
+        let name = part.split(|c: char| !c.is_alphanumeric()).next().unwrap();
+        for given in part.split("property <string> ").skip(1) {
+            let given = given.split(|c: char| !c.is_alphanumeric() && c != '-').next().unwrap();
+            let inside = ["localized(root.", "localized(self.", "localized(parent."].iter().any(|call| part.contains(&format!("{call}{given})")));
+            if !inside { out.insert(format!("{name}.{given}")); }
+        }
+    }
+}
+
 /// Is this literal of a page file drawn without a look into the catalogue?
-fn drawn_raw(statement: &str) -> bool {
+fn drawn_raw(statement: &str, element: &str, given: &HashSet<String>) -> bool {
     let looked_up = ["localized", "format-label"].iter().filter_map(|call| statement.rfind(call)).any(|call| {
         let inside = &statement[call..];
         inside.matches('(').count() > inside.matches(')').count()
     });
-    statement.starts_with("text:") && !looked_up
+    let property = statement.split(':').next().unwrap();
+    (property == "text" || given.contains(&format!("{element}.{property}"))) && !looked_up
 }
 
 /// A text with its values unnamed, since the other crates name them their own way.
@@ -236,6 +261,12 @@ fn every_text_the_menus_show_is_in_each_complete_catalogue() {
         let line = source[..at].matches('\n').count() + 1;
         shown.push((text, format!("{}:{line}", path.strip_prefix(&root).unwrap().display())));
     };
+    let mut given = HashSet::new();
+    for dir in ["bfe-client/ui", "bfe-ui/ui"] {
+        let mut paths = Vec::new();
+        files(&root.join(dir), "slint", &mut paths);
+        for path in paths { given_texts(&shipped(&path), &mut given); }
+    }
     for (dir, extension) in [("bfe-client/src", "rs"), ("bfe-client/ui", "slint"), ("bfe-ui/ui", "slint")] {
         let mut paths = Vec::new();
         files(&root.join(dir), extension, &mut paths);
@@ -268,7 +299,7 @@ fn every_text_the_menus_show_is_in_each_complete_catalogue() {
                     let statement = statement(&source, at);
                     let compared = call.ends_with(['=']) && !call.ends_with(" =") || source[at + 1 + text.len()..].starts_with("\" ==");
                     if !words || compared || statement.starts_with("export") || statement.starts_with("import") || AS_IS.contains(&text.as_str()) { continue; }
-                    if drawn_raw(statement) { raw.push(format!("{}: {text:?}", path.display())); }
+                    if drawn_raw(statement, element(&source, at), &given) { raw.push(format!("{}: {text:?}", path.display())); }
                     add(&path, &source, at, text);
                     continue;
                 }
@@ -338,8 +369,14 @@ fn the_source_reader_sees_what_a_page_would_show() {
     let known = HashSet::from(["One.".to_owned(), "Two {}: three.".to_owned()]);
     assert!(sentences_known(&known, "{} One. Two {}: three.\n\nOne.") && !sentences_known(&known, "One. Two."));
     let page = "text: wide ? \"Yes\" : Theme.localized(\"No\");";
-    let raw: Vec<bool> = literals(page).iter().map(|(at, _)| drawn_raw(statement(page, *at))).collect();
+    let raw: Vec<bool> = literals(page).iter().map(|(at, _)| drawn_raw(statement(page, *at), "Text", &HashSet::new())).collect();
     assert_eq!(raw, [true, false]);
+    // A component that draws what it is given leaves the look into the catalogue to its user.
+    let mut given = HashSet::new();
+    given_texts("component Head { in property <string> label; text: root.label; }\ncomponent Knob { in property <string> label; text: Theme.localized(root.label); }", &mut given);
+    let page = "a := Head { width: 1px; label: \"MODE\"; } Knob { Rectangle { } label: \"BACK\"; } Head { label: Theme.localized(\"ERA\"); }";
+    let raw: Vec<bool> = literals(page).iter().map(|(at, _)| drawn_raw(statement(page, *at), element(page, *at), &given)).collect();
+    assert_eq!(raw, [true, false, false]);
     assert_eq!(unnamed("Part {n} of {}"), "Part {} of {}");
     assert!(on_a_page("{} is not set up.", false) && !on_a_page("options-controls", true) && on_a_page("SHOW MAP", true));
 }

@@ -8,6 +8,7 @@ pub mod catalog;
 pub mod captions;
 pub mod language;
 pub mod message;
+pub mod sentence;
 use serde::Deserialize;
 use serde_json::Value;
 use std::{collections::HashMap, io::Read};

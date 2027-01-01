@@ -901,6 +901,39 @@ fn host_mode_tick_row_elides_long_french_label() {
     assert!(failures.is_empty(), "Mode tick row failures:\n{}", failures.join("\n"));
 }
 
+// A long era name gives up letter spacing and size before it is cut: its last letter is drawn.
+#[test]
+fn a_long_era_name_is_drawn_to_its_last_letter() {
+    let stage = Stage::new();
+    stage.ui.set_shell_visible(true);
+    stage.ui.set_gameplay(false);
+    stage.ui.set_active_screen("host".into());
+    let mp = stage.ui.global::<MpModel>();
+    mp.set_host_active(true);
+    mp.set_host_page_index(-1);
+    mp.set_host_focus(6);
+    mp.set_host_pages(ModelRc::new(VecModel::from(vec![SharedString::from("GENERAL")])));
+    mp.set_host_maps(ModelRc::new(VecModel::from(vec![cells(&["Mos Eisley", ""])])));
+    mp.set_host_desc_title("Mos Eisley".into());
+    let mut failures = Vec::new();
+    for look in ["eternal", "bf2"] {
+        for (w, h) in [(1280, 720), (1920, 1080)] {
+            stage.set_env(w, h, look, 2);
+            let draw = |name: &str| {
+                mp.set_host_eras(ModelRc::new(VecModel::from(vec![PickTick { label: name.into(), ticked: true, playable: true }])));
+                stage.settle();
+                stage.render(w, h)
+            };
+            let (whole, other) = (draw("Guerra Civil Galáctica"), draw("Guerra Civil Galácticx"));
+            save_ppm(&format!("era_{look}_pt_{w}x{h}"), w, h, &whole);
+            if diff_bounds(&whole, &other, w).is_none() {
+                failures.push(format!("{look} {w}x{h}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "the era name's last letter is cut off: {failures:?}");
+}
+
 // Instant Action's SHUFFLE sits beside REMOVE and REMOVE ALL under the playlist: every
 // word of the three is drawn whole in each look and language at the smallest and a full
 // size, the button answers a click while the list can be mixed and not under two entries.

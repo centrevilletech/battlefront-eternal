@@ -609,7 +609,7 @@ export component MultiplayerScreen inherits Rectangle {
 
                 BrowserColHeader {
                     width: root.w-mode;
-                    label: "MODE";
+                    label: Theme.localized("MODE");
                     sorted: MpModel.sort-column == 3;
                     sort-dir: MpModel.sort-dir;
                     disabled: MpModel.modal-open;
@@ -627,7 +627,7 @@ export component MultiplayerScreen inherits Rectangle {
 
                 BrowserColHeader {
                     width: root.w-ping;
-                    label: "PING";
+                    label: Theme.localized("PING");
                     sorted: MpModel.sort-column == 5;
                     sort-dir: MpModel.sort-dir;
                     disabled: MpModel.modal-open;

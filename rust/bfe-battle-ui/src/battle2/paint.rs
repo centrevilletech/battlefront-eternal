@@ -876,7 +876,9 @@ mod line_tests {
 
 /// At 1080p one bitmap pixel of the original large face occupies one screen pixel.
 pub const CAPTION_SCALE: f64 = 768. / 1080.;
-const CAPTION_GLYPHS: usize = 160;
+pub(super) const CAPTION_GLYPHS: usize = 240;
+/// How far a translated hint may shrink to keep to its two lines.
+const HINT_SIZES: [f64; 5] = [1., 0.92, 0.84, 0.77, 0.7];
 
 fn hint_break(chars: &[u16], font: &bfe_render::interface::Font, scale: f64, spacing: f64, width: f64) -> Option<usize> {
     let total = font.width(chars, scale, spacing);
@@ -907,6 +909,36 @@ fn hint_break(chars: &[u16], font: &bfe_render::interface::Font, scale: f64, spa
     }
 }
 
+/// Space between the letters of a hint, in its bitmap pixels.
+const HINT_SPACING: f64 = 1.65;
+
+/// The first of `sizes` at which `chars` fit two lines of `width`: where they break, and the scale.
+fn hint_size(chars: &[u16], font: &bfe_render::interface::Font, scale: f64, width: f64, sizes: &[f64]) -> Option<(usize, f64)> {
+    sizes.iter().find_map(|size| {
+        let scale = scale * size;
+        hint_break(chars, font, scale, scale * HINT_SPACING, width).map(|split| (split, scale))
+    })
+}
+
+#[test]
+fn a_long_hint_shrinks_to_two_lines_and_english_keeps_its_size() {
+    use bfe_render::interface::{Font, Glyph};
+    let mut font = Font::default();
+    let text: Vec<_> = "[BOTÃO ESQ. DO MOUSE] ou [BOTÃO DIR.] para atirar".encode_utf16().collect();
+    for &code in &text {
+        font.glyphs.insert(code, Glyph { page: 0, advance: 1., bounds: [0.; 4], uv: [0.; 4] });
+    }
+    let whole = font.width(&text, 1., HINT_SPACING);
+    assert_eq!(hint_size(&text, &font, 1., whole, &HINT_SIZES), Some((text.len(), 1.)));
+    let narrow = whole * 0.47;
+    assert_eq!(hint_size(&text, &font, 1., narrow, &HINT_SIZES[..1]), None);
+    let (split, scale) = hint_size(&text, &font, 1., narrow, &HINT_SIZES).unwrap();
+    assert!((0.7..1.).contains(&scale));
+    for line in [&text[..split], &text[split + 1..]] {
+        assert!(font.width(line, scale, scale * HINT_SPACING) <= narrow + 1e-6);
+    }
+}
+
 #[test]
 fn control_hints_wrap_outside_bindings_or_fall_back() {
     use bfe_render::interface::{Font, Glyph};
@@ -926,8 +958,9 @@ fn control_hints_wrap_outside_bindings_or_fall_back() {
 /// Only a hint has a wrapping width. Never split a bracketed key name.
 /// Use the larger cut of the original game font for complete words instead of
 /// stretching four-pixel lowercase letters. Keep the authored layout as fallback.
+/// Without a colour it only tells whether the text fits.
 pub(super) fn native_caption(
-    p: &mut Painter<'_>, w: &Widget, color: Color, text: Arguments<'_>, wrap: Option<f64>,
+    p: &mut Painter<'_>, w: &Widget, color: Option<Color>, text: Arguments<'_>, wrap: Option<f64>,
 ) -> bool {
     if w.align != 2 || !w.shadow || font_role(&w.font) != crate::surface::FONT_TINY {
         return false;
@@ -956,10 +989,11 @@ pub(super) fn native_caption(
     if chars.len() > p.glyph_limit || (0..chars.len()).any(|i| !font.writes(chars, i)) || batch.count + chars.len() * 2 > p.limit {
         return false;
     }
-    let scale = p.unit * CAPTION_SCALE;
-    let spacing = scale * 1.65;
     let width = wrap.unwrap_or(f64::INFINITY) * p.unit;
-    let Some(split) = hint_break(chars, font, scale, spacing, width) else { return false };
+    let sizes = if bfe_render::hud_model2::language::active().code() == "en" { &HINT_SIZES[..1] } else { &HINT_SIZES[..] };
+    let Some((split, scale)) = hint_size(chars, font, p.unit * CAPTION_SCALE, width, sizes) else { return false };
+    let Some(color) = color else { return true };
+    let spacing = scale * HINT_SPACING;
     let step = (p.unit * 15.5).round();
     let rest = &chars[split..];
     let lines = [&chars[..split], rest.strip_prefix(&[u16::from(b' ')]).unwrap_or(rest)];

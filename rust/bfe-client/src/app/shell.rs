@@ -3250,7 +3250,7 @@ impl ShellHost {
             && matches!(self.app.current_screen(), ScreenId::Main | ScreenId::InstantAction)
         {
             if let Some(message) = self.mod_refresh.pending.take() {
-                self.app.popup = Some(PopupState::Notice { message });
+                self.app.popup = Some(PopupState::NamedNotice { message: String::new(), names: message });
             }
         }
     }

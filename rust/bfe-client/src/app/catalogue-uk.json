@@ -4121,5 +4121,22 @@
   "{victim} DIED": "{victim} ГИНЕ",
   "{victim} KILLED HIMSELF": "{victim} ГИНЕ З ВЛАСНОЇ ВИНИ",
   "{wanted} UNAVAILABLE. USING {renderer} FOR THIS SESSION": "{wanted}: НЕДОСТУПНО. У ЦЬОМУ СЕАНСІ ПРАЦЮЄ {renderer}",
-  "◀ {letter} ▶    ↑↓ Group    {a} Type    {x} Delete    {actions}": "◀ {letter} ▶    ↑↓ Група    {a} Увести    {x} Видалити    {actions}"
+  "◀ {letter} ▶    ↑↓ Group    {a} Type    {x} Delete    {actions}": "◀ {letter} ▶    ↑↓ Група    {a} Увести    {x} Видалити    {actions}",
+  "Capture the enemy flag": "Захопіть ворожий прапор",
+  "Eliminate all enemy forces": "Знищте всі сили ворога",
+  "Avoid elimination": "Не дайте себе знищити",
+  "Destroy the enemy's critical systems": "Знищте найважливіші системи ворога",
+  "Destroy the enemy frigates": "Знищте ворожі фрегати",
+  "Tips and Tricks:": "Поради та хитрощі:",
+  "Concussion Missile": "Ударна ракета",
+  "Beam Cannons": "Променеві гармати",
+  "Homing Laser": "Самонавідний лазер",
+  "Projectile Cannon": "Снарядна гармата",
+  "Alliance Commander AAC-2": "Командирський AAC-2 Альянсу",
+  "Interior Auto-Turret": "Внутрішня автотурель",
+  "LA-AT/i Gunship": "Канонерка LAAT/i",
+  "LAAT Gunship": "Канонерка LAAT",
+  "Machinery Repair Droid": "Дроїд для ремонту техніки",
+  "Naboo Guard": "Гвардієць Набу",
+  "Republic Assault Ship": "Десантний корабель Республіки"
 }

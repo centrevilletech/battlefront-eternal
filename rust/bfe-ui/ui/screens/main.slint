@@ -46,7 +46,7 @@ export component ThemePicker inherits Rectangle {
             width: max(178px, self.preferred-width);
             height: root.height;
             uppercase: false;
-            choices: ["Battlefront (2004)", "Battlefront II (2005)", "Eternal"];
+            choices: [Theme.localized("Battlefront (2004)"), Theme.localized("Battlefront II (2005)"), "Eternal"];
             current-index <=> root.current-index;
             open <=> root.open;
             selection-changed(idx) => { root.theme-selected(idx); }
@@ -264,7 +264,7 @@ export component DiscordOfferModal inherits Rectangle {
         transform-scale: root.closing ? 1 - 0.06 * Motion.popup-out : 0.94 + 0.06 * Motion.popup-in;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        eyebrow: "DISCORD";
+        eyebrow: Theme.localized("DISCORD");
         title: Theme.localized("SHOW DISCORD FRIENDS WHAT YOU PLAY?");
         paragraphs: [
             Theme.localized("Battlefront Eternal can show “Playing Battlefront Eternal” on your Discord profile while you play. With map and server, friends also see the battle you are in and the server's name."),
@@ -320,7 +320,7 @@ export component SteamOfferModal inherits Rectangle {
         transform-scale: root.closing ? 1 - 0.06 * Motion.popup-out : 0.94 + 0.06 * Motion.popup-in;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        eyebrow: "STEAM";
+        eyebrow: Theme.localized("STEAM");
         title: Theme.localized("SHOW STEAM FRIENDS WHEN YOU PLAY");
         paragraphs: root.paragraphs;
         status-text: root.status-text;

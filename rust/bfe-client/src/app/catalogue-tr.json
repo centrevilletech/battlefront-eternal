@@ -4067,5 +4067,22 @@
   "{victim} KILLED HIMSELF": "{victim} KENDİNİ ÖLDÜRDÜ",
   "{wanted} UNAVAILABLE. USING {renderer} FOR THIS SESSION": "{wanted} KULLANILAMIYOR. BU OTURUMDA {renderer} KULLANILIYOR",
   "{what}: {percent}%": "{what}: %{percent}",
-  "◀ {letter} ▶    ↑↓ Group    {a} Type    {x} Delete    {actions}": "◀ {letter} ▶    ↑↓ Grup    {a} Yaz    {x} Sil    {actions}"
+  "◀ {letter} ▶    ↑↓ Group    {a} Type    {x} Delete    {actions}": "◀ {letter} ▶    ↑↓ Grup    {a} Yaz    {x} Sil    {actions}",
+  "Capture the enemy flag": "Düşman bayrağını ele geçir",
+  "Eliminate all enemy forces": "Tüm düşman kuvvetlerini yok et",
+  "Avoid elimination": "Yok edilmekten kaçın",
+  "Destroy the enemy's critical systems": "Düşmanın kritik sistemlerini imha et",
+  "Destroy the enemy frigates": "Düşman firkateynlerini imha et",
+  "Tips and Tricks:": "İpuçları ve püf noktaları:",
+  "Concussion Missile": "Şok Füzesi",
+  "Beam Cannons": "Işın Topları",
+  "Homing Laser": "Güdümlü Lazer",
+  "Projectile Cannon": "Mermi Topu",
+  "Alliance Commander AAC-2": "İttifak Komutan AAC-2",
+  "Interior Auto-Turret": "İç Otomatik Taret",
+  "LA-AT/i Gunship": "LA-AT/i Savaş Gemisi",
+  "LAAT Gunship": "LAAT Savaş Gemisi",
+  "Machinery Repair Droid": "Makine Onarım Droidi",
+  "Naboo Guard": "Naboo Muhafızı",
+  "Republic Assault Ship": "Cumhuriyet Taarruz Gemisi"
 }
