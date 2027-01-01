@@ -1716,6 +1716,7 @@ impl ShellApp {
 
     /// Resets the player profile to `DEFAULT_PLAYER_NAME` (`"PLAYER 1"`).
     pub fn reset_profile(&mut self) {
+        self.profile.typed_default_name = false;
         self.profile.name = DEFAULT_PLAYER_NAME.to_string();
         self.rebuild_cached_rows();
     }
