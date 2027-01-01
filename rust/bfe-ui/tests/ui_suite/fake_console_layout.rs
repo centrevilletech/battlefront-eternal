@@ -64,7 +64,7 @@ fn click(window: &MinimalSoftwareWindow, x: f32, y: f32) {
 #[test]
 fn pause_and_fake_console_rows_fit_and_take_clicks_in_every_language() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    crate::platform::install(window.clone());
+    crate::platform::install(window.clone(), crate::platform::Clock::Manual);
     let ui = GameUi::new().unwrap();
     bfe_ui::configure(&ui, |_| {});
     ui.set_gameplay(true);

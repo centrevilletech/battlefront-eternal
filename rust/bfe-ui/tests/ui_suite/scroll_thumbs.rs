@@ -53,7 +53,7 @@ impl Menu {
     fn new(look: &str, size: [u32; 2], scale: f32) -> Self {
         // Never drawn: a pointer event lays out what it is tested against.
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        crate::platform::install(window.clone());
+        crate::platform::install(window.clone(), crate::platform::Clock::Manual);
         let root = GameUi::new().unwrap();
         bfe_ui::configure(&root, |_| {});
         root.global::<Theme>().set_menu_theme(look.into());

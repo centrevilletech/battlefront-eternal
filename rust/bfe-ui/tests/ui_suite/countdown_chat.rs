@@ -24,7 +24,7 @@ fn rows(a: &[Rgb8Pixel], b: &[Rgb8Pixel], width: u32) -> (usize, usize) {
 #[test]
 fn start_notice_wave_and_chat_have_separate_rows() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    crate::platform::install(window.clone());
+    crate::platform::install(window.clone(), crate::platform::Clock::Real);
     let ui = GameUi::new().unwrap();
     bfe_ui::configure(&ui, |_| {});
     ui.set_gameplay(true);

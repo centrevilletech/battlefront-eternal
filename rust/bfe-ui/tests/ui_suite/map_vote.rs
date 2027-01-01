@@ -6,7 +6,7 @@ use std::{cell::{Cell, RefCell}, rc::Rc};
 
 fn page() -> (GameUi, Rc<MinimalSoftwareWindow>) {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    crate::platform::install(window.clone());
+    crate::platform::install(window.clone(), crate::platform::Clock::Real);
     let ui = GameUi::new().unwrap();
     bfe_ui::configure(&ui, |_| {});
     (ui, window)

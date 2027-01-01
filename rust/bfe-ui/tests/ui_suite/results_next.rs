@@ -21,7 +21,7 @@ fn feet(w: f32, h: f32) -> BoardPlan {
 #[test]
 fn the_line_on_the_next_battle_fits_beside_its_button() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    crate::platform::install(window.clone());
+    crate::platform::install(window.clone(), crate::platform::Clock::Real);
     let ui = GameUi::new().unwrap();
     bfe_ui::configure(&ui, |_| {});
     ui.set_gameplay(true);

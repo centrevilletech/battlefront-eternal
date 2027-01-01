@@ -12,7 +12,7 @@ fn yellow(p: &Rgb8Pixel) -> bool {
 #[test]
 fn results_chat_keeps_the_title_tabs_and_scores_clear() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    crate::platform::install(window.clone());
+    crate::platform::install(window.clone(), crate::platform::Clock::Real);
     let ui = GameUi::new().unwrap();
     bfe_ui::configure(&ui, |_| {});
     ui.set_gameplay(true);

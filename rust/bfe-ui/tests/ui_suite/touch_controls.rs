@@ -14,7 +14,7 @@ const FIRE: [f32; 3] = [1000., 400., 60.];
 #[test]
 fn touch_controls_draw_only_while_touch_is_used_and_take_no_click() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    crate::platform::install(window.clone());
+    crate::platform::install(window.clone(), crate::platform::Clock::Real);
     let ui = GameUi::new().unwrap();
     bfe_ui::configure(&ui, |_| {});
     ui.set_gameplay(true);

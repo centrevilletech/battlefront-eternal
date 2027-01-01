@@ -108,7 +108,7 @@ fn translate(lang: u8, key: &str) -> &'static str {
 impl Stage {
     fn new() -> Self {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        crate::platform::install(window.clone());
+        crate::platform::install(window.clone(), crate::platform::Clock::Manual);
         let ui = GameUi::new().unwrap();
         bfe_ui::configure(&ui, |_| {});
         let lang = Rc::new(Cell::new(0u8));

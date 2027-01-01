@@ -17,7 +17,7 @@ fn language_targets_in_the_2005_look() { targets("bf2", 2, "TEXTSPRACHE"); }
 
 fn targets(look: &str, selected: i32, heading: &str) {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    crate::platform::install(window.clone());
+    crate::platform::install(window.clone(), crate::platform::Clock::Real);
     let ui = GameUi::new().unwrap();
     bfe_ui::configure(&ui, |_| {});
     let model = ui.global::<LanguageModel>();

@@ -56,7 +56,7 @@ fn highlight(pixels: &[Rgb8Pixel], w: usize) -> Bounds {
 #[test]
 fn popup_actions_fit_the_panel_and_click_in_order_after_resize() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    crate::platform::install(window.clone());
+    crate::platform::install(window.clone(), crate::platform::Clock::Manual);
     let ui = GameUi::new().unwrap();
     bfe_ui::configure(&ui, |_| {});
     ui.set_shell_visible(true);
@@ -208,7 +208,7 @@ fn a_short_window_keeps_pause_and_fake_console_rows_between_the_title_and_back()
     use slint::{ModelRc, VecModel};
 
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    crate::platform::install(window.clone());
+    crate::platform::install(window.clone(), crate::platform::Clock::Manual);
     let ui = GameUi::new().unwrap();
     bfe_ui::configure(&ui, |_| {});
     ui.set_gameplay(true);
