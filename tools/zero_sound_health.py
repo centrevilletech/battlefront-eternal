@@ -166,11 +166,11 @@ def note_bytes(root, place):
         return None
 
 
-def read_note(root, place):
-    """What the note `place` says: the record's name, that of the place the folder is moved to, and the move's id.
-    None when it cannot be read or says something else."""
+def note_says(data):
+    """What a note's bytes say: the record's name, that of the place the folder is moved to, and the move's id. None
+    when that is not what they are."""
     try:
-        note = json.loads(note_bytes(root, place))
+        note = json.loads(data)
         said = note["record"], note["target"], note["id"]
         return said if all(re.fullmatch(r"[0-9a-f]{64}", text) for text in said) else None
     except (ValueError, KeyError, TypeError):
@@ -182,8 +182,9 @@ def note_place(root):
     return next((place for place in NOTES if os.path.lexists(root / place)), None)
 
 
-# There is a note, and it gives the folder nothing (handoff).
-DOUBT = Handoff(None, None)
+# There is a note, and it gives the folder nothing (handoff): it was read and is not this folder's, or it could not
+# be read, and then it may well be.
+FOREIGN, UNREAD = Handoff(None, "foreign"), Handoff(None, "unread")
 
 
 def handoff(root):
@@ -195,17 +196,21 @@ def handoff(root):
     Otherwise it is of the library that was replaced, and so is always what encoders left beside it: this
     folder's encoders go on leaving theirs beside the record the note names.
 
-    DOUBT for a note that names another place, as in a copy of a library, that does not read, or that is behind a
-    link. The record it names is another library's and is left alone. Nor is the folder's own record known to be of
-    these files: a copy can have another file's size and time. So while the note is there no record is gone by and
-    none is saved (start_over)."""
+    FOREIGN for a note that names another place, as in a copy of a library, or that says nothing. The record it names
+    is another library's and is left alone. UNREAD for one that cannot be read now or is behind a link. The folder's
+    own record is not known to be of these files then: a copy can have another file's size and time. So while such a
+    note is there no record is gone by and none is saved. A FOREIGN one goes when load() starts over. What the note
+    is comes from one reading of it, and one not read is never removed."""
     place = note_place(root)
     if place is None:
         return None
-    path, note = record_path(root), read_note(root, place)
+    path, data = record_path(root), note_bytes(root, place)
+    if data is None:
+        return UNREAD
+    note = note_says(data)
     if note and note[0] == path.stem:
         return None
-    return Handoff(path.with_name(note[0] + ".json"), note[2]) if note and note[1] == path.stem else DOUBT
+    return Handoff(path.with_name(note[0] + ".json"), note[2]) if note and note[1] == path.stem else FOREIGN
 
 
 def read_record(path):
@@ -222,23 +227,32 @@ def read_record(path):
 
 def load(root):
     """The folder's record. Its "adopted" is the move that put the library in its place (handoff), also after the
-    note is gone: save() goes by it."""
+    note is gone: save() goes by it. A record that could not be read is not taken for none: the empty one given for
+    it has an id of no move, and save() refuses it."""
     path = record_path(root)
     with records_lock(path.parent, create=note_place(root) is not None) as held:  # Read also where nothing can be written.
         given = handoff(root)
         try:
-            if given != DOUBT:
+            if given not in (FOREIGN, UNREAD):
                 return current(root, given)
-        except OSError as error:  # It may read the next time. Until then nothing is known of the sound.
+        except OSError as error:
             print(f"Could not read the record of verified sound: {error}")
-            return {"version": VERSION, **({"adopted": given.id} if given else {})}
-        except ValueError as error:  # It never will.
+            return empty_record()
+        except ValueError as error:  # It never will be.
             print(f"The record of verified sound is damaged: {error}")
-        return start_over(root) if held else {"version": VERSION}
+        if given == UNREAD:
+            print(f"All sound is verified again: {root / note_place(root)} cannot be read or is behind a link, and says "
+                  "whose the record is")
+        return start_over(root, given) if held and given != UNREAD else empty_record()
+
+
+def empty_record():
+    """One with an id of its own, as of a move no other record is of."""
+    return {"version": VERSION, "adopted": uuid4().hex + uuid4().hex}
 
 
 def current(root, given):
-    """The record that `given`, not DOUBT, leaves the folder. Raises what read_record does."""
+    """The record that `given`, a move to this folder or None, leaves it. Raises what read_record does."""
     path = record_path(root)
     record = read_record(path)
     if given and record.get("adopted") != given.id:
@@ -250,18 +264,18 @@ def current(root, given):
     return {"version": VERSION, **({"adopted": record["adopted"]} if "adopted" in record else {})}
 
 
-def start_over(root):
-    """With the records held: a folder whose record is in doubt gets an empty one, as of a move of its own, so that
-    everything is verified and nothing read before is saved over it. Then what is beside the record goes, and last
-    the note, when it is a plain file of this folder that was read: a copy made here later brings another, and
-    starts over again. One that is behind a link or cannot be read stays, and with it the doubt."""
-    path, place = record_path(root), note_place(root)
-    record = {"version": VERSION, "adopted": uuid4().hex + uuid4().hex}
-    if place and note_bytes(root, place) is None:
-        print(f"All sound is verified again: {root / place} cannot be read or is behind a link, and says whose the record is")
-        return record
-    if write_record(path, record) and forget_encodes(fresh_files(path)) and place and (note := own_file(root, place)):
-        forget_encodes([note])
+def start_over(root, given):
+    """With the records held: a folder whose record is damaged or another library's gets an empty one, so that
+    everything is verified and nothing read before is saved over it. Of a move to this folder (`given`) it is that
+    move's record, and the next save finishes the move. Otherwise what is beside the record goes, and last a FOREIGN
+    note: a copy made here later brings another, and starts over again."""
+    path, record = record_path(root), empty_record()
+    if given and given.path:
+        record["adopted"] = given.id
+        write_record(path, record)
+    elif write_record(path, record) and forget_encodes(fresh_files(path)) and given == handoff(root) == FOREIGN:
+        # Looked at again: a library moved here meanwhile has a note of its own.
+        forget_encodes(filter(None, [own_file(root, note_place(root) or NOTES[0])]))
     return record
 
 
@@ -308,12 +322,12 @@ def save(root, record, taken=()):
             return False
         given = handoff(root)
         try:
-            # A folder in doubt has no move a record could be of, also where the record has none.
-            move = given.id if given else current(root, None).get("adopted")
+            # Read also when the note says which move it is: what is there and cannot be read is not written over.
+            known = given not in (FOREIGN, UNREAD) and record.get("adopted") == current(root, given).get("adopted")
         except (OSError, ValueError) as error:
             print(f"Could not remember sound verification: the record there cannot be read ({error})")
             return False
-        if given == DOUBT or record.get("adopted") != move:
+        if not known:
             print("The library was replaced while its sound was verified: the new one is verified on its own")
             return False
         if not write_record(path, record):
@@ -333,7 +347,7 @@ def settle(root, given):
     records held; only this move's note is removed, whatever is in its place by now."""
     if forget_encodes([given.path, *fresh_files(record_path(root))]) and not fresh_files(given.path):
         for place in NOTES:
-            note = read_note(root, place)
+            note = note_says(note_bytes(root, place))
             if note and note[2] == given.id and (path := own_file(root, place)):
                 forget_encodes([path])
 
@@ -363,7 +377,7 @@ def remember_encodes(root, verified):
 def fresh_owner(root):
     """The record that what this folder's encoders leave is beside (handoff)."""
     given = handoff(root)
-    return given.path if given and given != DOUBT else record_path(root)
+    return given.path if given and given.path else record_path(root)
 
 
 def fresh_files(path):
@@ -376,7 +390,7 @@ def remembered_encodes(root):
     into the record yet. None of a folder in doubt (handoff): they can be another library's."""
     found, read = {}, []
     with records_lock(record_path(root).parent, create=False):
-        parts = [] if handoff(root) == DOUBT else fresh_files(fresh_owner(root))
+        parts = [] if handoff(root) in (FOREIGN, UNREAD) else fresh_files(fresh_owner(root))
     for part in parts:
         try:
             data = json.loads(part.read_bytes())

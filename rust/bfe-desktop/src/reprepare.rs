@@ -2333,7 +2333,8 @@ mod tests {
         for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
             let other = if family == GameFamily::Swbf1 { GameFamily::Swbf2 } else { GameFamily::Swbf1 };
             let of_live = record(&live, family);
-            fs::write(&of_live, "the old library's").unwrap();
+            let old = r#"{"version":2,"whose":"the old library's"}"#;
+            fs::write(&of_live, old).unwrap();
             fs::write(record(&live, other), "the other game's").unwrap();
 
             // A rebuild that is refused leaves both records, until it is thrown away.
@@ -2342,7 +2343,7 @@ mod tests {
             let of_refused = record(&refused, family);
             fs::write(&of_refused, "a refused rebuild's").unwrap();
             assert!(commit(&refused, family).is_err());
-            assert_eq!(fs::read_to_string(&of_live).unwrap(), "the old library's");
+            assert_eq!(fs::read_to_string(&of_live).unwrap(), old);
             assert!(of_refused.is_file());
             assert!(discard_with_records(&refused, Some(&records)));
             assert!(!of_refused.exists() && of_live.is_file());

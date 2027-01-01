@@ -899,19 +899,101 @@ class SoundRecordTests(unittest.TestCase):
                     self.assertFalse(health.save(root, older, [left]))
                     if cannot:
                         found = health.load(root)
-                        self.assertEqual(found, self.BLANK)
+                        self.assertEqual({**found, "adopted": None}, {**self.BLANK, "adopted": None})
                         self.assertFalse(health.save(root, found, [left]))
                 self.assertEqual(files_of(theirs.parent), before)
                 if cannot:
+                    self.assertFalse(health.save(root, found, [left]), "nor when it reads again")
                     self.assertFalse(health.save(root, older, [left]))
                     self.assertEqual(own_record(root), {**self.NEW, "newer": True})
                 else:  # It never will be read again: the next to look starts over, and the older one is still refused.
                     with mock.patch.object(health, "_hold", return_value=False):
-                        self.assertEqual(health.load(root), self.BLANK)
+                        self.assertEqual(own_record(root), self.BLANK)
                     self.assertEqual(files_of(theirs.parent), before)
                     self.assertEqual(own_record(root), self.BLANK)
                     self.assertFalse(health.save(root, older))
                     self.assertTrue(health.save(root, health.load(root)))
+
+    def test_a_move_is_not_finished_over_a_record_that_cannot_be_read(self):
+        """The note says which move it is, and still the record there is not written over: it can be this library's
+        already, with more in it than the one it was made from."""
+        reading = Path.read_bytes
+        for own, cannot in itertools.product((True, False), (PermissionError(13, "held"), OSError(5, "input/output error"))):
+            with self.subTest(own=own, cannot=cannot), self.moved(self.NEW) as (root, theirs):
+                loaded = {**health.load(root), "newer": True}
+                self.assertTrue(health.save(root, loaded) if own else True)  # What the encoders left waits, and so does the note.
+                self.assertIsNotNone(health.handoff(root))
+                unreadable, taken = health.record_path(root) if own else theirs, health.remembered_encodes(root)[1]
+                if own:
+                    health.write_record(theirs, self.NEW)  # Could not be removed.
+
+                def read(file):
+                    if file == unreadable:
+                        raise cannot
+                    return reading(file)
+
+                before, tree = files_of(theirs.parent), files_of(root)
+                with mock.patch.object(Path, "read_bytes", read):
+                    found = health.load(root)
+                    self.assertNotIn("streams", found)
+                    for record in (found, loaded):
+                        self.assertFalse(health.save(root, record, taken))
+                self.assertFalse(health.save(root, found, taken), "nor when it reads again")
+                self.assertEqual((files_of(theirs.parent), files_of(root)), (before, tree))
+                self.assertEqual(own_record(root), {**self.NEW, "newer": True} if own else self.NEW)
+                self.assertTrue(health.save(root, health.load(root), taken))
+                self.assertIsNone(health.handoff(root))
+
+    def test_a_damaged_record_does_not_cost_the_library_its_own_note(self):
+        for own, text in itertools.product((True, False), (b"{", b"", b"[]", bytes(4))):
+            with self.subTest(own=own, text=text), self.moved(self.NEW) as (root, theirs):
+                loaded, tree = health.load(root), files_of(root)
+                (health.record_path(root) if own else theirs).write_bytes(text)
+                before = files_of(theirs.parent)
+                self.assertFalse(health.save(root, loaded))
+                self.assertEqual(files_of(theirs.parent), before)
+                self.assertEqual(own_record(root), self.BLANK)
+                self.assertEqual(files_of(root), tree)
+                found, taken = health.remembered_encodes(root)
+                self.assertEqual(found, {"streams/s/new.opus": [[1, 2]]})
+                self.assertTrue(health.save(root, {**health.load(root), "verified": True}, taken))
+                self.assertEqual(own_record(root), {**self.BLANK, "verified": True})
+                self.assertEqual(list(files_of(theirs.parent)), [health.record_path(root).name])
+                self.assertIsNone(health.handoff(root))
+
+    def test_a_note_that_reads_only_the_second_time_is_kept(self):
+        reading = Path.read_bytes
+        for failures in range(1, 4):
+            with self.subTest(failures=failures), self.moved(self.NEW) as (root, theirs):
+                before, tree, left = files_of(theirs.parent), files_of(root), [PermissionError(13, "held")] * failures
+
+                def read(file):
+                    if file.name == health.NOTE and left:
+                        raise left.pop()
+                    return reading(file)
+
+                for expected in [self.BLANK] * failures + [self.NEW]:
+                    with mock.patch.object(Path, "read_bytes", read):
+                        found = own_record(root)
+                    self.assertEqual(found, expected)
+                    self.assertEqual((files_of(theirs.parent), files_of(root)), (before, tree))
+                self.assertEqual(left, [])
+
+    def test_starting_over_keeps_the_note_of_a_library_moved_here_meanwhile(self):
+        with self.moved(self.NEW) as (root, theirs):
+            note = next(root / place for place in health.NOTES if (root / place).exists())
+            own, writing = note.read_bytes(), health.write_record
+            note.write_bytes(json.dumps({**json.loads(own), "target": "0" * 64}).encode())
+            self.assertEqual(health.handoff(root), health.FOREIGN)
+
+            def write(path, record):
+                note.write_bytes(own)
+                return writing(path, record)
+
+            with mock.patch.object(health, "write_record", write):
+                self.assertEqual(own_record(root), self.BLANK)
+            self.assertEqual(note.read_bytes(), own)
+            self.assertEqual(own_record(root), self.NEW)
 
     def test_a_note_that_cannot_be_read_now_is_kept(self):
         reading = Path.read_bytes

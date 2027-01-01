@@ -115,11 +115,12 @@ fn fresh(records: &Path, key: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The record at `path`. Empty when there is none or it does not read as one, an error when it is
-/// there and cannot be read now.
+/// The record at `path`, empty when there is none. An error when there is one that cannot be read, now
+/// or, being damaged (`InvalidData`), ever: it is not the same as none. The tools start a damaged one
+/// over (`zero_sound_health.start_over`).
 fn read(path: &Path) -> io::Result<Map<String, Value>> {
     match busy::retry(|| fs::read(path)) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Map::new()),
         Err(error) => Err(error),
     }
@@ -585,6 +586,33 @@ pub(crate) mod tests {
             swap.tools_save(true);
             assert_eq!(swap.finds(), (with_saved(expected.0), vec![]));
             assert_eq!(offered(&swap.live), None);
+        }
+    }
+
+    /// The record there, or the one it is made from, is damaged. Both stay as they are, and the note: what
+    /// was in them is not known. The tools start over and finish the move.
+    #[test]
+    fn a_damaged_record_is_not_taken_for_none() {
+        for text in ["{", "", "[]", "\0\0\0\0"] {
+            for staged_damaged in [true, false] {
+                let case = format!("{text:?}, staged {staged_damaged}");
+                let (staged, replaced) = if staged_damaged { (text, REPLACED) } else { (STAGED, text) };
+                let (swap, note) = Swap::new((Some(staged), true), (Some(replaced), true));
+                for name in [&swap.from, &swap.to] {
+                    let damaged = (*name == swap.from) == staged_damaged;
+                    let found = read(&record_file(&swap.records, name)).map_err(|error| error.kind());
+                    assert_eq!(found.err(), damaged.then_some(io::ErrorKind::InvalidData), "{case}");
+                }
+                let before = named(&swap.records);
+                accept(&swap.records, &swap.live, &note);
+                assert_eq!(named(&swap.records), before, "{case}");
+                assert_eq!(offered(&swap.live).as_ref(), Some(&note), "{case}");
+                assert_eq!(swap.finds(), (blank(), vec!["stage".to_string()]), "{case}");
+                assert_eq!(offered(&swap.live).as_ref(), Some(&note), "{case}: this library's own note");
+                swap.tools_save(true);
+                assert_eq!(swap.finds(), (with_saved(blank()), vec![]), "{case}");
+                assert_eq!((offered(&swap.live), named(&swap.records).len()), (None, 1), "{case}");
+            }
         }
     }
 
