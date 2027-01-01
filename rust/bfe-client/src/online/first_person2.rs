@@ -12,6 +12,7 @@
 //! rate with zero per-frame heap allocations once warm.
 
 use super::{checkpoint::Arsenal, receiver::Receiver};
+use crate::graphics::actors::sleeve::{self, ArmEnd, Cuff};
 use crate::render_bridge::Bridge;
 use bfe_content::{battle::SideFiles, Value as Source};
 use bfe_content_native::{
@@ -1358,7 +1359,12 @@ impl Prepared {
                 bridge.r.core.state.reset();
             }
             let mut parts = Vec::with_capacity(rig.parts.len());
+            let mut ends = Vec::new();
             for part in rig.parts {
+                if let Some((cuff, mesh)) = rig.bones.get(part.bone).and_then(|bone| Cuff::admit(&part.geometry, &bone.name)) {
+                    let (row, blended) = register_view_part(bridge, textures, mesh, part.material.clone(), Cuff::JOINTS)?;
+                    ends.push(ArmEnd::new(cuff, part.bone, row, blended));
+                }
                 let (row, blended) = register_view_part(bridge, textures, part.geometry, part.material, rig.bones.len())?;
                 if let Some(bone) = rig.bones.get(part.bone) {
                     bridge.actors.admit_arm(&bone.name, &row);
@@ -1369,7 +1375,12 @@ impl Prepared {
                     blended,
                 });
             }
+            let closes = sleeve::closes(parts.iter().filter_map(|part| {
+                Some((rig.bones.get(part.bone)?.name.as_str(), ends.iter().any(|end| end.at == part.bone)))
+            }));
             rigs.push(RigGpu {
+                ends,
+                closes,
                 bones: rig.bones,
                 root: rig.root,
                 hand: rig.hand,
@@ -1588,6 +1599,9 @@ struct GpuPart {
 }
 
 struct RigGpu {
+    /// What continues the open arm ends in a view wider than the game's own.
+    ends: Vec<ArmEnd>,
+    closes: bool,
     bones: Vec<Bone>,
     root: Option<usize>,
     hand: usize,
@@ -2512,6 +2526,16 @@ impl Views {
         self.classes.get(class)?.map(|binding| binding.fov)
     }
 
+    /// Whether the class's arms can be drawn wider than the game's own picture shows them.
+    pub(crate) fn arms_close(&self, class: usize) -> bool {
+        self.classes.get(class).copied().flatten().is_some_and(|binding| self.rigs[binding.rig].closes)
+    }
+
+    /// Whether the weapon in the hand is held like a launcher.
+    pub(crate) fn drawn_is_bazooka(&self) -> bool {
+        self.weapons.get(self.drawn_weapon).is_some_and(|weapon| weapon.set == SET_BAZOOKA)
+    }
+
     pub fn is_visible(&self) -> bool {
         self.enabled && self.rendered && self.active_class.is_some()
     }
@@ -3403,7 +3427,8 @@ impl Views {
     }
 
     /// Submit the active cockpit or infantry arms and weapon to the view pass.
-    pub fn append(&self, bridge: &mut Bridge) -> (usize, usize) {
+    /// `sleeves`: the view is not the game's own, so the arms' open ends are closed.
+    pub fn append(&self, bridge: &mut Bridge, sleeves: bool) -> (usize, usize) {
         let cockpit = self.cockpits.current();
         if cockpit.is_none() && !self.is_visible() {
             return (0, 0);
@@ -3414,14 +3439,14 @@ impl Views {
         let mut records = 0usize;
         let mut blended_idx = 0usize;
 
-        let bones = if let Some(rig) = rig.filter(|r| r.parts.iter().any(|p| p.row[draw::REC_BONES] != 0.)) {
+        let mut bones = if let Some(rig) = rig.filter(|r| r.parts.iter().any(|p| p.row[draw::REC_BONES] != 0.)) {
             for (i, m) in self.model_mat[..rig.bones.len()].iter().enumerate() {
                 bridge.r.core.bones[i * 16..(i + 1) * 16].copy_from_slice(&m.elements.map(|x| x as f32));
             }
             rig.bones.len()
         } else { 0 };
         let cloak_fade = self.cloak_fade;
-        let mut push_part = |template: &Row, blended: bool, matrix: &[f64; 16], part_id: usize| {
+        let mut push_part = |bridge: &mut Bridge, template: &Row, blended: bool, matrix: &[f64; 16], part_id: usize| {
             if records >= draw::MAX_RECORDS {
                 bridge.r.instances.overflow.note_record_drop(1);
                 return;
@@ -3448,7 +3473,7 @@ impl Views {
 
         if let Some(parts) = cockpit {
             for (i, (row, blend)) in parts.iter().enumerate() {
-                push_part(row, *blend, &self.cockpits.world.elements, i);
+                push_part(bridge, row, *blend, &self.cockpits.world.elements, i);
             }
             return (records, 0);
         }
@@ -3456,7 +3481,7 @@ impl Views {
         for (pi, part) in rig.parts.iter().enumerate() {
             if part.bone < self.world_mat.len() {
                 let world = if part.row[draw::REC_BONES] != 0. { &self.root_world } else { &self.world_mat[part.bone] };
-                push_part(&part.row, part.blended, &world.elements, pi);
+                push_part(bridge, &part.row, part.blended, &world.elements, pi);
             }
         }
 
@@ -3464,7 +3489,22 @@ impl Views {
         if let (Some(hand), Some(weapon)) = (self.hand_world, self.weapons.get(weapon_idx)) {
             let base_id = rig.parts.len();
             for (wi, (row, blended)) in weapon.parts.iter().enumerate() {
-                push_part(row, *blended, &hand, base_id + wi);
+                push_part(bridge, row, *blended, &hand, base_id + wi);
+            }
+        }
+
+        // A headset closes the ends itself, from its own tracked shoulders.
+        if sleeves && !bridge.actors.stereo() {
+            let base_id = rig.parts.len() + self.weapons.get(weapon_idx).map_or(0, |w| w.parts.len());
+            for (i, end) in rig.ends.iter().enumerate().filter(|(_, end)| end.at < self.world_mat.len()) {
+                if bones + Cuff::JOINTS > draw::MAX_BONES {
+                    bridge.r.instances.overflow.note_bone_drop(1);
+                    break;
+                }
+                let part = &self.world_mat[end.at].elements;
+                let row = end.place(part, &bridge.r.core.input, &mut bridge.r.core.bones, bones);
+                bones += Cuff::JOINTS;
+                push_part(bridge, &row, end.blended, part, base_id + i);
             }
         }
 

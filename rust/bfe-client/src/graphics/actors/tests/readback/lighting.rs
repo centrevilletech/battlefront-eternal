@@ -237,7 +237,7 @@ fn lamp_selections_allow_matching_world_and_first_person_indices() {
     arms[draw::REC_WORLD + 14] = -1.;
     arms[draw::REC_EXTRA + 16] = 1.;
     actors.pose(&input(&[body]), bones.as_flattened(), 0..1);
-    actors.append_view(&input(&[arms]), bones.as_flattened(), 1, 1.);
+    actors.append_view(&input(&[arms]), bones.as_flattened(), 1, Arms::OWN);
     let resident = world
         .prepare(&device, &queue, &pipeline, &mut actors)
         .unwrap();

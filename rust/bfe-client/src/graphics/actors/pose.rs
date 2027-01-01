@@ -1,6 +1,7 @@
 //! Per-frame pose conversion. The live instance bank already contains the
 //! animation, attachment, and network interpolation chosen by the game.
 use super::{fold_bone, frame, map::Lighting, skin, source::Source, Row, Vertex, ViewLens};
+use bfe_presentation::cameras::lens::Arms;
 use bfe_render::{instances as draw, math};
 
 pub(super) fn matrix(values: &[f64], at: usize) -> math::Mat4 {
@@ -94,7 +95,7 @@ impl Culling {
     fn cameras(
         input: &[f64],
         eyes: Option<&[Lens; 2]>,
-        arms: Option<f64>,
+        arms: Option<Arms>,
         distant: Option<[f64; 2]>,
         far: f64,
     ) -> Self {
@@ -120,16 +121,16 @@ impl Culling {
 
     pub fn new(
         input: &[f64],
-        arms_scale: Option<f64>,
+        arms: Option<Arms>,
         eyes: Option<&[Lens; 2]>,
         fade: Option<[f64; 2]>,
     ) -> Self {
-        let far = if arms_scale.is_some() {
+        let far = if arms.is_some() {
             ViewLens::FAR
         } else {
             fade.map_or(input[frame::FADE + 1], |range| range[1])
         };
-        Self::cameras(input, eyes, arms_scale, None, far)
+        Self::cameras(input, eyes, arms, None, far)
     }
 
     pub fn depth(&self, center: [f64; 3], radius: f64) -> Option<f64> {

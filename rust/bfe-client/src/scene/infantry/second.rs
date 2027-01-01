@@ -1,5 +1,6 @@
 use super::*;
 use crate::online::cameras::DrawnDeath;
+use bfe_presentation::cameras::lens::Arms;
 use three::Matrix4;
 
 pub(super) struct Second {
@@ -299,7 +300,7 @@ impl Scene {
                 resources.cameras.mounted_view(&resources.hulls, &resources.turrets)
             };
             if cockpit.is_some() {
-                resources.cameras.arms_scale = 1.;
+                resources.cameras.arms = Arms::OWN;
             }
             if let Some(state) = &mut self.infantry.second {
                 state.arms.select_cockpit(cockpit, &world, 1. / camera.snapshot().values[0], camera_dt);
