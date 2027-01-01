@@ -15,7 +15,7 @@ import time
 from uuid import uuid4
 
 from zero_paths import atomic_write, extended, file_lock, plain
-from zero_retry import unlink
+from zero_retry import retried, unlink
 
 VERSION = 2
 TEMPORARY_FAILURE = 75
@@ -102,11 +102,11 @@ def handoff(root):
     for place in NOTES:
         try:
             location = ordinary_path(root, place)
-            note = json.loads(location.read_bytes())
+            note = json.loads(retried(location.read_bytes))
             name, ident = note["record"], note["id"]
             if not (re.fullmatch(r"[0-9a-f]{64}", name) and re.fullmatch(r"[0-9a-f]{64}", ident)):
                 continue
-        except (OSError, ValueError, KeyError, TypeError):
+        except (FileNotFoundError, NotADirectoryError, ValueError, KeyError, TypeError):
             continue
         if name == path.stem:
             return None
@@ -119,8 +119,8 @@ def handoff(root):
 
 def read_record(path):
     try:
-        record = json.loads(path.read_bytes())
-    except (OSError, ValueError):
+        record = json.loads(retried(path.read_bytes))
+    except (FileNotFoundError, ValueError):
         return {}
     return record if isinstance(record, dict) else {}
 
@@ -136,21 +136,44 @@ def audio_id(root):
 
 class Record(dict):
     """A verification in progress belongs to the audio folder where it started."""
+    readable = True
+
+
+def copy_stamp(given):
+    """A second copy can bring the same note and file times to the same path. Keep the first copy's
+    verification only while its own note is still there. Never change the unreceipted note."""
+    info = given.note.lstat()
+    return [info.st_dev, info.st_ino, info.st_ctime_ns]
+
+
+def current(root, path, given):
+    """No lock on the common read path. A transient I/O error must reach the caller."""
+    record = read_record(path)
+    if given:
+        if not given.path and record.get("copiedNote") != copy_stamp(given):
+            return {}
+        if record.get("adopted") != given.id:
+            return read_record(given.path) if given.path else {}
+    elif not path.exists():
+        record = read_record(earlier_path(root))
+    return record
 
 
 def load(root):
     identity = audio_id(root)
-    path = record_path(root)
-    given = handoff(root)
-    record = read_record(path)
-    if given:
-        if record.get("adopted") != given.id:
-            record = read_record(given.path) if given.path else {}
-    elif not path.exists():
-        record = read_record(earlier_path(root))
-    record.pop("adopted", None)
+    try:
+        given = handoff(root)
+        record = current(root, record_path(root), given)
+    except OSError:
+        # A temporarily unavailable record might already contain newer verdicts.
+        result = Record(version=VERSION)
+        result.readable = False
+        return result
+    adopted = record.pop("adopted", None)
+    record.pop("copiedNote", None)
     result = Record(record if record.get("version") == VERSION else {"version": VERSION})
     result.identity = identity
+    result.move = given.id if given else adopted
     return result
 
 
@@ -165,7 +188,8 @@ def can_record(root):
         with tempfile.TemporaryFile(dir=folder) as probe:
             probe.write(b"1")
             probe.flush()
-        return True
+        with file_lock(folder.with_name("sound.lock"), blocking=False):
+            return True
     except OSError as error:
         print(f"Sound maintenance cannot save verification results in {folder}: {error}")
         return False
@@ -188,7 +212,7 @@ def save(root, record, taken=()):
     encoders left (remembered_encodes) that the record now has."""
     path = record_path(root)
     try:
-        with file_lock(path.parent.with_name("sound.lock")):
+        with file_lock(path.parent.with_name("sound.lock"), blocking=False):
             return save_locked(root, path, record, taken)
     except OSError as error:
         print(f"Could not remember sound verification: {error}")
@@ -196,10 +220,19 @@ def save(root, record, taken=()):
 
 
 def save_locked(root, path, record, taken):
-    if isinstance(record, Record) and audio_id(root) != record.identity:
+    if isinstance(record, Record) and (not record.readable or audio_id(root) != record.identity):
         return False
     given = handoff(root)
-    if not write_record(path, {**record, "adopted": given.id} if given else record):
+    # Check that the record can still be read before replacing it or consuming pending checks.
+    adopted = current(root, path, given).get("adopted")
+    move = given.id if given else adopted
+    if isinstance(record, Record) and record.move != move:
+        return False
+    if move:
+        record = {**record, "adopted": move}
+        if given and not given.path:
+            record["copiedNote"] = copy_stamp(given)
+    if not write_record(path, record):
         return False
     forget_encodes(taken)
     if given and given.path:
@@ -242,7 +275,10 @@ def remember_encodes(root, verified):
 
 def fresh_owner(root):
     """The record that what this folder's encoders leave is beside (handoff)."""
-    given = handoff(root)
+    try:
+        given = handoff(root)
+    except OSError:
+        return None
     if given and not given.path:
         # No local receipt. Ignore any encodes the previous folder left here.
         return None
@@ -403,18 +439,26 @@ def old_manifest_directory(rel):
     return re.fullmatch(r"audio/[^/]+/tmp[a-z0-9_]{8}", rel)
 
 
+def own_directory(root, folder):
+    """Only visit ordinary folders below the prepared root during cleanup."""
+    try:
+        return ordinary_path(root, folder.relative_to(root)).is_dir()
+    except (OSError, ValueError):
+        return False
+
+
 def clean_original_temporaries(audio):
     """Remove only staging files in the original banks, with the preparation lock held."""
-    if audio.is_symlink():
+    if not own_directory(audio.parent, audio):
         return
     for directory, children, files in os.walk(audio):
         folder = Path(directory)
         if folder == audio:
-            children[:] = [name for name in children if name != "enhanced"]
+            children[:] = [name for name in children if name != "enhanced" and own_directory(audio.parent, folder / name)]
         else:
             for name in children:
                 path = folder / name
-                if not old_manifest_directory(path.relative_to(audio.parent).as_posix()) or path.is_symlink():
+                if not old_manifest_directory(path.relative_to(audio.parent).as_posix()) or not own_directory(audio.parent, path):
                     continue
                 try:
                     entries = list(path.iterdir())
@@ -436,9 +480,11 @@ def clean_original_temporaries(audio):
 
 def clean_temporaries(enhanced):
     """Called under the preparation lock before starting any encoders."""
-    if enhanced.is_symlink():
+    root = enhanced.parent.parent
+    if not own_directory(root, enhanced):
         return
-    for directory, _, files in os.walk(enhanced):
+    for directory, children, files in os.walk(enhanced):
+        children[:] = [name for name in children if own_directory(root, Path(directory) / name)]
         for name in files:
             if (re.fullmatch(r"\.[0-9a-f]{32}\.(?:part|opus)", name)
                     or re.fullmatch(r"[^/]+\.json\.[a-z0-9_]{8}\.part", name)):
