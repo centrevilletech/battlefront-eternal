@@ -10,7 +10,7 @@ use bfe_transport::layout::SWBF2_INPUT_CODES;
 use std::fs;
 use std::path::PathBuf;
 
-mod common;
+use crate::common;
 
 fn temp_dir(prefix: &str) -> PathBuf {
     let bytes = bfe_transport::crypto::random::<8>().unwrap_or([0x11; 8]);

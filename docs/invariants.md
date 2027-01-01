@@ -157,7 +157,7 @@ validates them ([MULTIPLAYER.md](../MULTIPLAYER.md), "Netcode" and
   reject duplicates, stale lives and malformed payloads, and
   `rust/bfe-server/src/game_session.rs` limits each player to 75 inputs per
   second (burst 360).
-- `rust/bfe-server/tests/input_corpus.rs` (`released_input_decoder_corpus`)
+- `rust/bfe-server/tests/server_suite/input_corpus.rs` (`released_input_decoder_corpus`)
   checks that the 2004 decoder accepts, rejects and reads exactly what the
   released one did.
 - `rust/bfe-server/tests/inbound_limit.rs` exercises both games over real
@@ -220,7 +220,7 @@ instead of refusing at the door.
   `rust/sim/tests/sim_suite/wire_legacy_bytes.rs`,
   `rust/sim/tests/sim_suite/wire_released_receiver.rs`,
   `rust/bfe-client/tests/client_suite/released_discovery.rs` and
-  `rust/bfe-server/tests/input_corpus.rs`, all compared with output captured
+  `rust/bfe-server/tests/server_suite/input_corpus.rs`, all compared with output captured
   from the released build.
 - `prepare_checks_whether_prepared_content_matches_current_importer_versions`
   and `startup_content_resolves_menu_confirm_prepare_and_outdated_modes`
@@ -265,7 +265,7 @@ support must not cost them their game.
   and `a_released_player_settings_file_reads_and_saves_byte_for_byte`
   (`rust/bfe-client/tests/client_suite/family_golden.rs`),
   `every_2004_entry_keeps_the_released_query_menu_answer_and_admission`
-  (`rust/bfe-server/tests/family_golden.rs`),
+  (`rust/bfe-server/tests/server_suite/family_golden.rs`),
   `released_command_functions_keep_their_outputs`
   (`rust/sim/tests/sim_suite/released_command_corpus.rs`) and the wire tests of rule 4.
   The captured outputs are in `rust/bfe-family/tests/fixtures/`.

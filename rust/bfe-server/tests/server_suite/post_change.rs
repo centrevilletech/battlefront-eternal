@@ -1179,8 +1179,7 @@ fn a_2004_change_makes_the_soldier_at_the_old_place() {
     assert!(!host.context.owned(|w| w.probe_inside(place)).unwrap().unwrap(), "inside something at {:?}", held.position);
 }
 
-#[path = "support/snapshot.rs"]
-mod snapshot;
+use crate::snapshot;
 
-#[path = "support/infantry_and_conquest.rs"]
+#[path = "../support/infantry_and_conquest.rs"]
 mod infantry_and_conquest;

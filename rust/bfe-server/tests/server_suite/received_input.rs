@@ -12,7 +12,7 @@ use bfe_test_gate::OPEN;
 use serde_json::{json, Value};
 use std::path::Path;
 
-mod common;
+use crate::common;
 
 /// xorshift32: a fixed, platform-independent sequence.
 struct Rng(u32);

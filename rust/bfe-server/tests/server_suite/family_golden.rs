@@ -12,7 +12,7 @@ use bfe_server::{
 };
 use serde_json::{json, Value};
 
-const RELEASED: &str = include_str!("../../bfe-family/tests/fixtures/corpus_2004_server_golden.json");
+const RELEASED: &str = include_str!("../../../bfe-family/tests/fixtures/corpus_2004_server_golden.json");
 
 #[test]
 fn every_2004_entry_keeps_the_released_query_menu_answer_and_admission() {

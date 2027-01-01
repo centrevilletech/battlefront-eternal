@@ -102,9 +102,7 @@ fn a_held_spawn_request_leaves_with_its_player() {
     let _ = fs::remove_dir_all(root);
 }
 
-#[path = "support/snapshot.rs"]
-mod snapshot;
-use snapshot::snapshot_world_fields;
+use crate::snapshot::snapshot_world_fields;
 
 /// The full own-correction payload of an own datagram, if it carries one.
 fn own_correction(datagram: &[u8]) -> Option<Vec<u8>> {
@@ -682,7 +680,7 @@ fn a_scripted_battle_deploys_its_players_with_its_waves() {
     let root = temp_dir("deploys");
     let content = GameFamily::Swbf2.content_dir(&root);
     common::invented_mission(&content, &["cw"]);
-    common::replace_mission_script(&content, "cw", include_bytes!("../../../tests/fixtures/mission-scripts/vigil.luac"));
+    common::replace_mission_script(&content, "cw", include_bytes!("../../../../tests/fixtures/mission-scripts/vigil.luac"));
     let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, "?map=swbf2/yard&side=rep&ai=off&seed=1&mode=eli", 1, OPEN).unwrap();
     let welcome = host.add_player("one", "One", false, false, true).unwrap();
     host.handle_start("one", 1000.);
@@ -743,7 +741,7 @@ fn a_waiting_player_chooses_again_or_takes_his_choice_back() {
     let root = temp_dir("chooses-again");
     let content = GameFamily::Swbf2.content_dir(&root);
     common::invented_mission(&content, &["cw"]);
-    common::replace_mission_script(&content, "cw", include_bytes!("../../../tests/fixtures/mission-scripts/vigil.luac"));
+    common::replace_mission_script(&content, "cw", include_bytes!("../../../../tests/fixtures/mission-scripts/vigil.luac"));
     let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, "?map=swbf2/yard&side=rep&ai=off&seed=1&mode=eli", 1, OPEN).unwrap();
     let welcome = host.add_player("one", "One", false, false, true).unwrap();
     host.handle_start("one", 1000.);
@@ -820,7 +818,7 @@ fn a_player_the_wave_brings_in_moves_on_his_first_commands() {
     let root = temp_dir("wave-moves");
     let content = GameFamily::Swbf2.content_dir(&root);
     common::invented_mission(&content, &["cw"]);
-    common::replace_mission_script(&content, "cw", include_bytes!("../../../tests/fixtures/mission-scripts/vigil.luac"));
+    common::replace_mission_script(&content, "cw", include_bytes!("../../../../tests/fixtures/mission-scripts/vigil.luac"));
     let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, "?map=swbf2/yard&side=rep&ai=off&seed=1&mode=eli", 1, OPEN).unwrap();
     let welcome = host.add_player("one", "One", false, false, true).unwrap();
     host.handle_start("one", 1000.);
@@ -885,7 +883,7 @@ fn a_leading_client_without_a_body_for_a_while_moves_on_his_first_commands() {
         let root = temp_dir(&format!("leading-{bodiless}"));
         let content = GameFamily::Swbf2.content_dir(&root);
         common::invented_mission(&content, &["cw"]);
-        common::replace_mission_script(&content, "cw", include_bytes!("../../../tests/fixtures/mission-scripts/vigil.luac"));
+        common::replace_mission_script(&content, "cw", include_bytes!("../../../../tests/fixtures/mission-scripts/vigil.luac"));
         let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, "?map=swbf2/yard&side=rep&ai=off&seed=1&mode=eli", 1, OPEN).unwrap();
         let welcome = host.add_player("one", "One", false, false, true).unwrap();
         host.handle_start("one", 1000.);
@@ -913,7 +911,7 @@ fn a_player_without_a_body_for_a_while_moves_on_his_first_commands() {
         let root = temp_dir(&format!("bodiless-{bodiless}"));
         let content = GameFamily::Swbf2.content_dir(&root);
         common::invented_mission(&content, &["cw"]);
-        common::replace_mission_script(&content, "cw", include_bytes!("../../../tests/fixtures/mission-scripts/vigil.luac"));
+        common::replace_mission_script(&content, "cw", include_bytes!("../../../../tests/fixtures/mission-scripts/vigil.luac"));
         let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, "?map=swbf2/yard&side=rep&ai=off&seed=1&mode=eli", 1, OPEN).unwrap();
         let welcome = host.add_player("one", "One", false, false, true).unwrap();
         host.handle_start("one", 1000.);
@@ -940,7 +938,7 @@ fn a_player_who_joins_a_battle_under_way_deploys_on_his_opening_pick() {
     let root = temp_dir("joins-under-way");
     let content = GameFamily::Swbf2.content_dir(&root);
     common::invented_mission(&content, &["cw"]);
-    common::replace_mission_script(&content, "cw", include_bytes!("../../../tests/fixtures/mission-scripts/vigil.luac"));
+    common::replace_mission_script(&content, "cw", include_bytes!("../../../../tests/fixtures/mission-scripts/vigil.luac"));
     let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, "?map=swbf2/yard&side=rep&ai=off&seed=1&mode=eli", 1, OPEN).unwrap();
     let welcome = host.add_player("one", "One", false, false, true).unwrap();
     host.handle_start("one", 1000.);
@@ -987,7 +985,7 @@ fn a_scripted_battle_takes_a_full_house_of_players() {
     let root = temp_dir("full-house");
     let content = GameFamily::Swbf2.content_dir(&root);
     common::invented_mission(&content, &["cw"]);
-    common::replace_mission_script(&content, "cw", include_bytes!("../../../tests/fixtures/mission-scripts/vigil.luac"));
+    common::replace_mission_script(&content, "cw", include_bytes!("../../../../tests/fixtures/mission-scripts/vigil.luac"));
     let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, "?map=swbf2/yard&side=rep&ai=off&seed=1&mode=eli", 1, OPEN).unwrap();
     let mut now = 1000.;
     let (mut joined, mut refused) = (0usize, None);
@@ -1028,7 +1026,7 @@ fn a_scripted_battle_that_fails_to_start_parks() {
     let root = temp_dir("scripted-park");
     let content = GameFamily::Swbf2.content_dir(&root);
     common::invented_mission(&content, &["cw"]);
-    common::replace_mission_script(&content, "cw", include_bytes!("../../../tests/fixtures/mission-scripts/snag.luac"));
+    common::replace_mission_script(&content, "cw", include_bytes!("../../../../tests/fixtures/mission-scripts/snag.luac"));
     let query = "?map=swbf2/yard&side=rep&ai=off&seed=1&mode=eli";
     let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, query, 1, OPEN).unwrap();
     let mut now = 1000.;
@@ -1179,7 +1177,7 @@ fn unit_rows(context: &bfe_sim::abi::context::Context) -> Result<Vec<(u32, u32, 
     Ok(out)
 }
 
-mod common;
+use crate::common;
 
 /// What one join saw: the server's signed answer, the reliable messages, the
 /// snapshots completed through the receiver and any record it refused.
