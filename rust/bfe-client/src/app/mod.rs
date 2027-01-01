@@ -2773,6 +2773,7 @@ impl ApplicationHandler for StandaloneWindowApp {
                 if !focused {
                     self.pad.silence();
                     self.pad_keyboard_mouse();
+                    self.release_pad_menu_keys();
                     if let AppState::Battle(battle) = &mut self.state {
                         battle.input.clear();
                         if let Some(observer) = &mut battle.scene.spectator { observer.release(); }
