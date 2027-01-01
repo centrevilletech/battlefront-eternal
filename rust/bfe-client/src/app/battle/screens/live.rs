@@ -314,7 +314,7 @@ impl Live {
         self.board.refresh_words(&self.screens.catalog);
         self.team_labels = None;
         self.binding_revision = None;
-        self.feed = Default::default();
+        self.feed.refresh_language();
         self.target_memory = Default::default();
     }
 

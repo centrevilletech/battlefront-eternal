@@ -286,6 +286,24 @@ mod tests {
     }
 
     #[test]
+    fn the_german_auto_assign_label_fits_the_team_plate() {
+        use bfe_shell::page::{SpawnFacts, SpawnLayout};
+        let font = fontdue::Font::from_bytes(include_bytes!("../../assets/fonts/saira-800-normal.ttf") as &[u8], Default::default()).unwrap();
+        let label = language::available().find(|l| l.code() == "de").unwrap().lookup("TEAMS: AUTO ASSIGN").unwrap();
+        // BattleTeamPlate in battle-widgets.slint uses 0.22 em tracking and 1.2 vw padding.
+        let ems: f64 = label.chars().map(|c| f64::from(font.metrics(c, 100.).advance_width) / 100. + 0.22).sum();
+        for [w, h] in [[640., 480.], [800., 600.], [1024., 768.], [1280., 720.], [1920., 1080.]] {
+            for look in 0..3 {
+                let layout = SpawnLayout::new(w, h, SpawnFacts { look, switchable: false, ..Default::default() });
+                let m = layout.metrics;
+                let drawn = ems * m.team_state_font();
+                let room = layout.teams[0][2] - layout.teams[0][0] - 2. * (m.border + 1.2 * m.vw);
+                assert!(drawn <= room, "{label}: {drawn} in {room} at {w}x{h}");
+            }
+        }
+    }
+
+    #[test]
     fn the_close_answers_fit_the_panel_and_take_about_the_room_of_the_english_ones() {
         let face = |bytes: &[u8]| fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).unwrap();
         let bold = face(include_bytes!("../../assets/fonts/saira-700.ttf"));

@@ -30,6 +30,13 @@ pub(in crate::app::battle) struct Feed {
     hero: Option<(usize, String)>,
 }
 
+impl Feed {
+    pub(super) fn refresh_language(&mut self) {
+        self.admitted = false;
+        self.objectives = (0, 0);
+    }
+}
+
 /// What the hero's row did this frame, for the launcher's picked class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum HeroRow {
@@ -54,6 +61,14 @@ pub(super) fn hero_row(
 ) -> HeroRow {
     let wanted = row.as_ref().map(|(entry, _)| (side, entry.class_name.clone()));
     if *shown == wanted {
+        // A language switch rebuilds the roster from admission. Restore a continuing
+        // offer with its current label without announcing it or changing the selection.
+        if let Some((entry, id)) = row {
+            if rosters[side].last().is_none_or(|last| last.class_name != entry.class_name) {
+                rosters[side].push(SpawnClassEntry { eligible: true, ..entry });
+                ids[side].push(id);
+            }
+        }
         return HeroRow::Unchanged;
     }
     let mut out = HeroRow::Unchanged;
@@ -619,6 +634,18 @@ mod tests {
         // Frame after frame while the offer is open: nothing more is added.
         assert_eq!(hero_row(&mut rosters, &mut ids, &mut shown, 0, hero()), HeroRow::Unchanged);
         assert_eq!(rosters[0].len(), 3);
+        // A language change rebuilds the listed classes, but is not another award.
+        let mut feed = Feed { admitted: true, hero: shown.take(), ..Default::default() };
+        feed.refresh_language();
+        assert!(!feed.admitted);
+        rosters[0].truncate(2);
+        ids[0].truncate(2);
+        let (mut entry, id) = hero().unwrap();
+        entry.display_name = "Gardien".into();
+        assert_eq!(hero_row(&mut rosters, &mut ids, &mut feed.hero, 0, Some((entry, id))), HeroRow::Unchanged);
+        assert_eq!(rosters[0][2].display_name, "Gardien");
+        assert_eq!(ids[0], [11, 12, 19]);
+        shown = feed.hero;
         // Taken, declined or past its 30 s: the row goes.
         assert_eq!(hero_row(&mut rosters, &mut ids, &mut shown, 0, None), HeroRow::Gone);
         assert_eq!((rosters[0].len(), ids[0].len(), shown.is_none()), (2, 2, true));
