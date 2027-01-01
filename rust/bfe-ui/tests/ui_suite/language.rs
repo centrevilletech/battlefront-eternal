@@ -1,18 +1,9 @@
 //! Exercise the first-start grid in the game's overlay, without a GPU or game files.
-#![cfg(feature = "game")]
 use bfe_ui::{GameUi, LanguageModel, Theme};
 use i_slint_renderer_software::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{self, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::platform::{self, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, PhysicalSize, Rgb8Pixel, SharedString, VecModel};
 use std::{cell::Cell, rc::Rc};
-
-struct Host(Rc<MinimalSoftwareWindow>);
-
-impl platform::Platform for Host {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(self.0.clone())
-    }
-}
 
 // One test for each look, so they run side by side (Slint keeps its platform per thread).
 #[test]
@@ -26,7 +17,7 @@ fn language_targets_in_the_2005_look() { targets("bf2", 2, "TEXTSPRACHE"); }
 
 fn targets(look: &str, selected: i32, heading: &str) {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    platform::set_platform(Box::new(Host(window.clone()))).unwrap();
+    crate::platform::install(window.clone());
     let ui = GameUi::new().unwrap();
     bfe_ui::configure(&ui, |_| {});
     let model = ui.global::<LanguageModel>();

@@ -1,21 +1,9 @@
 //! What an online battle's results say of the next battle: in both boards, every look and
 //! language, the whole line fits beside its button, clear of the buttons after it.
 //! `BFE_SAVE_PICTURES=<folder>` keeps the pictures.
-#![cfg(feature = "game")]
-
 use bfe_ui::{BattleModel, BoardPlan, GameUi, Stats2Model, Stats2Rect, Stats2Team, Theme};
 use i_slint_renderer_software::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Platform, WindowAdapter};
 use slint::{ComponentHandle, PhysicalSize, Rgb8Pixel};
-use std::rc::Rc;
-
-struct Offscreen(Rc<MinimalSoftwareWindow>);
-
-impl Platform for Offscreen {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(self.0.clone())
-    }
-}
 
 /// Language, NEXT, and the longest lines beside it.
 const WORDS: [(&str, &str, [&str; 3]); 3] = [
@@ -33,7 +21,7 @@ fn feet(w: f32, h: f32) -> BoardPlan {
 #[test]
 fn the_line_on_the_next_battle_fits_beside_its_button() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
+    crate::platform::install(window.clone());
     let ui = GameUi::new().unwrap();
     bfe_ui::configure(&ui, |_| {});
     ui.set_gameplay(true);

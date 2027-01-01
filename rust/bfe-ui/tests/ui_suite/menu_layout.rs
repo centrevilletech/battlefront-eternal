@@ -4,38 +4,17 @@
 //! 2. Host playlist rows: a named entry shows its name without cutting it off.
 //! 3. Results screen next-battle banner: clears the STATS heading and centers
 //!    both lines alike.
-#![cfg(feature = "game")]
-
 use bfe_ui::{
     BattleModel, BattlePauseActionModel, BoardPlan, GameUi, HostLine, IaModel, ListEntry,
     ManageModel, MpModel, PickTick, Stats2Column, Stats2Model, Stats2Rect, Stats2Team, Theme,
 };
 use bfe_ui_test_support::{diff_bounds, diff_bounds_edge, diff_bounds_in};
 use i_slint_renderer_software::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{self, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::platform::{self, PointerEventButton, WindowEvent};
 use slint::{Color, ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, Rgb8Pixel, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
-
-struct Host;
-
-thread_local! {
-    static NOW: Cell<Duration> = const { Cell::new(Duration::ZERO) };
-    static NEXT_WINDOW: Cell<Option<Rc<MinimalSoftwareWindow>>> = {
-        platform::set_platform(Box::new(Host)).unwrap();
-        const { Cell::new(None) }
-    };
-}
-
-impl platform::Platform for Host {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(NEXT_WINDOW.take().expect("the test page has a window"))
-    }
-    fn duration_since_start(&self) -> Duration {
-        NOW.get()
-    }
-}
 
 struct Stage {
     ui: GameUi,
@@ -129,7 +108,7 @@ fn translate(lang: u8, key: &str) -> &'static str {
 impl Stage {
     fn new() -> Self {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        NEXT_WINDOW.with(|next| next.set(Some(window.clone())));
+        crate::platform::install(window.clone());
         let ui = GameUi::new().unwrap();
         bfe_ui::configure(&ui, |_| {});
         let lang = Rc::new(Cell::new(0u8));
@@ -179,7 +158,7 @@ impl Stage {
 
     fn settle(&self) {
         for _ in 0..40 {
-            NOW.set(NOW.get() + Duration::from_millis(16));
+            crate::platform::advance(Duration::from_millis(16));
             platform::update_timers_and_animations();
         }
     }

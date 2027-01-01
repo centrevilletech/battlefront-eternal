@@ -1,32 +1,15 @@
 //! Render the real shell modal without a game, a server or a desktop.
-#![cfg(feature = "game")]
-
 use bfe_ui::{GameUi, Theme};
 use i_slint_renderer_software::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{self, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::platform::{self, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, PhysicalSize, Rgb8Pixel};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-struct Offscreen(Rc<MinimalSoftwareWindow>);
-
-thread_local! {
-    static NOW: Cell<Duration> = const { Cell::new(Duration::ZERO) };
-}
-
-impl platform::Platform for Offscreen {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(self.0.clone())
-    }
-    fn duration_since_start(&self) -> Duration {
-        NOW.get()
-    }
-}
-
 fn advance(frames: usize) {
     for _ in 0..frames {
-        NOW.set(NOW.get() + Duration::from_millis(16));
+        crate::platform::advance(Duration::from_millis(16));
         platform::update_timers_and_animations();
     }
 }
@@ -73,7 +56,7 @@ fn highlight(pixels: &[Rgb8Pixel], w: usize) -> Bounds {
 #[test]
 fn popup_actions_fit_the_panel_and_click_in_order_after_resize() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
+    crate::platform::install(window.clone());
     let ui = GameUi::new().unwrap();
     bfe_ui::configure(&ui, |_| {});
     ui.set_shell_visible(true);
@@ -225,7 +208,7 @@ fn a_short_window_keeps_pause_and_fake_console_rows_between_the_title_and_back()
     use slint::{ModelRc, VecModel};
 
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
+    crate::platform::install(window.clone());
     let ui = GameUi::new().unwrap();
     bfe_ui::configure(&ui, |_| {});
     ui.set_gameplay(true);

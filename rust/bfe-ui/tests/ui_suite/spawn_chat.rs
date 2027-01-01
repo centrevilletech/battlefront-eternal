@@ -1,10 +1,8 @@
-#![cfg(feature = "game")]
-
 use bfe_ui::{
     BattleChatLine, BattleClassModel, BattleModel, BattleTeamModel, GameUi, Stats2Model, Theme,
 };
 use i_slint_renderer_software::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::platform::{PointerEventButton, WindowEvent};
 use slint::{
     Color, ComponentHandle, Image, LogicalPosition, ModelRc, PhysicalSize, Rgb8Pixel, Rgba8Pixel,
     SharedPixelBuffer, VecModel,
@@ -12,18 +10,10 @@ use slint::{
 use std::cell::Cell;
 use std::rc::Rc;
 
-struct Offscreen(Rc<MinimalSoftwareWindow>);
-
-impl Platform for Offscreen {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(self.0.clone())
-    }
-}
-
 #[test]
 fn deploy_chat_clears_the_roster_and_leaves_the_class_and_preview_clickable() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
+    crate::platform::install(window.clone());
     let ui = GameUi::new().unwrap();
     bfe_ui::configure(&ui, |_| {});
     ui.set_gameplay(true);

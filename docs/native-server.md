@@ -239,7 +239,7 @@ counts, a withdrawal, a reconnect, a new set, a delayed vote and the
 handover on the same port. Run `cargo test --locked -p bfe-server vote`
 for selection and timing, `cargo test --locked -p bfe-server --test next_battle vote`
 for the whole sequence, refused and missing winners included, and
-`cargo test --locked -p bfe-ui --features game --test map_vote` for
+`cargo test --locked -p bfe-ui --features game --test ui_suite -- map_vote::` for
 offscreen input at different sizes.
 
 To check both hosting paths in play, use the same playlist on a player

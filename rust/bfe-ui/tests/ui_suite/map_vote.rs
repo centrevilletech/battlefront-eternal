@@ -1,29 +1,12 @@
-#![cfg(feature = "game")]
-
 use bfe_ui::{GameUi, Theme, VoteButton, VoteCard, VoteModel};
 use i_slint_renderer_software::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::platform::{PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, Rgb8Pixel, VecModel};
 use std::{cell::{Cell, RefCell}, rc::Rc};
 
-struct Offscreen;
-thread_local! {
-    // Slint keeps one platform for each thread, and one thread can run every test here.
-    static NEXT_WINDOW: Cell<Option<Rc<MinimalSoftwareWindow>>> = {
-        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
-        const { Cell::new(None) }
-    };
-}
-impl Platform for Offscreen {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(NEXT_WINDOW.take().expect("the test page has a window"))
-    }
-}
-
 fn page() -> (GameUi, Rc<MinimalSoftwareWindow>) {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    // `with`, not `set`: setting the cell directly would skip installing the platform.
-    NEXT_WINDOW.with(|next| next.set(Some(window.clone())));
+    crate::platform::install(window.clone());
     let ui = GameUi::new().unwrap();
     bfe_ui::configure(&ui, |_| {});
     (ui, window)
@@ -132,8 +115,8 @@ fn vote_grid_keeps_clicks_and_results_separate_across_refresh_and_resize() {
 /// The menus' own dictionaries, so a longer translation is measured here too.
 const LANGUAGES: [(&str, &str); 3] = [
     ("en", ""),
-    ("de", include_str!("../../bfe-client/src/app/catalogue-de.json")),
-    ("fr", include_str!("../../bfe-client/src/app/catalogue-fr.json")),
+    ("de", include_str!("../../../bfe-client/src/app/catalogue-de.json")),
+    ("fr", include_str!("../../../bfe-client/src/app/catalogue-fr.json")),
 ];
 
 fn translated(catalogue: &str, text: &str) -> String {

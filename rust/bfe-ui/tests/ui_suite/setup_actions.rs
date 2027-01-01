@@ -4,34 +4,13 @@
 //! client offers. The rows below are the ones the client's packing produces
 //! for these labels at these sizes (its own measured test covers the packing
 //! at every size); this test covers what the screen does with them.
-#![cfg(feature = "game")]
-
 use bfe_ui::{GameUi, SetupActionItem, SetupActionRow, SetupFactItem, SetupModel, Theme};
 use i_slint_renderer_software::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{self, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::platform::{self, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, Rgb8Pixel, VecModel};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
-
-struct Host;
-
-thread_local! {
-    static NOW: Cell<Duration> = const { Cell::new(Duration::ZERO) };
-    static NEXT_WINDOW: Cell<Option<Rc<MinimalSoftwareWindow>>> = {
-        platform::set_platform(Box::new(Host)).unwrap();
-        const { Cell::new(None) }
-    };
-}
-
-impl platform::Platform for Host {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(NEXT_WINDOW.take().expect("the test page has a window"))
-    }
-    fn duration_since_start(&self) -> Duration {
-        NOW.get()
-    }
-}
 
 struct Page {
     root: GameUi,
@@ -45,7 +24,7 @@ struct Page {
 impl Page {
     fn new(look: &str, size: [u32; 2], scale: f32) -> Self {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        NEXT_WINDOW.with(|next| next.set(Some(window.clone())));
+        crate::platform::install(window.clone());
         let root = GameUi::new().unwrap();
         bfe_ui::configure(&root, |_| {});
         root.global::<Theme>().set_menu_theme(look.into());
@@ -79,7 +58,7 @@ impl Page {
 
     fn wait(&self, ms: u32) {
         for _ in 0..ms.div_ceil(16) {
-            NOW.with(|now| now.set(now.get() + Duration::from_millis(16)));
+            crate::platform::advance(Duration::from_millis(16));
             self.settle();
         }
     }

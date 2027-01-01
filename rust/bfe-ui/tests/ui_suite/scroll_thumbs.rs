@@ -1,36 +1,15 @@
 //! Every scroll bar the menus draw can be dragged by a mouse without a wheel, driven by the same
 //! pointer events the client sends, without a display.
-#![cfg(feature = "game")]
 use bfe_ui::{
     BattleModel, BattleScorePlayerModel, BrowserRowItem, GameUi, IaModel, ModRowItem, ModsModel,
     MpModel, OptionKind, OptionsModel, OptionsRowItem, PickTick, Theme,
 };
 use i_slint_renderer_software::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{self, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::platform::{self, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, ModelRc, PhysicalSize};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
-
-struct Host;
-
-// One platform per test thread; its clock moves only when a test moves it.
-thread_local! {
-    static NOW: Cell<Duration> = const { Cell::new(Duration::ZERO) };
-    static NEXT_WINDOW: Cell<Option<Rc<MinimalSoftwareWindow>>> = {
-        platform::set_platform(Box::new(Host)).unwrap();
-        const { Cell::new(None) }
-    };
-}
-
-impl platform::Platform for Host {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(NEXT_WINDOW.take().expect("the test menu has a window"))
-    }
-    fn duration_since_start(&self) -> Duration {
-        NOW.get()
-    }
-}
 
 /// A list as the pointer finds it: a point on its rows, the end of their width, top and bottom.
 #[derive(Clone, Copy, Debug)]
@@ -74,7 +53,7 @@ impl Menu {
     fn new(look: &str, size: [u32; 2], scale: f32) -> Self {
         // Never drawn: a pointer event lays out what it is tested against.
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        NEXT_WINDOW.with(|next| next.set(Some(window.clone())));
+        crate::platform::install(window.clone());
         let root = GameUi::new().unwrap();
         bfe_ui::configure(&root, |_| {});
         root.global::<Theme>().set_menu_theme(look.into());
@@ -97,7 +76,7 @@ impl Menu {
 
     fn wait(&self, ms: u32) {
         for _ in 0..ms.div_ceil(16) {
-            NOW.set(NOW.get() + Duration::from_millis(16));
+            crate::platform::advance(Duration::from_millis(16));
             self.settle();
         }
     }

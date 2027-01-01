@@ -1,19 +1,9 @@
-#![cfg(feature = "game")]
-
 use bfe_ui::{BattleModel, GameUi, Theme, TouchButtonItem, TouchModel};
 use i_slint_renderer_software::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::platform::{PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, Rgb8Pixel, VecModel};
 use std::cell::Cell;
 use std::rc::Rc;
-
-struct Offscreen(Rc<MinimalSoftwareWindow>);
-
-impl Platform for Offscreen {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(self.0.clone())
-    }
-}
 
 const SIZE: [u32; 2] = [1280, 720];
 /// Middle and radius of the stick, its knob and the one button.
@@ -24,7 +14,7 @@ const FIRE: [f32; 3] = [1000., 400., 60.];
 #[test]
 fn touch_controls_draw_only_while_touch_is_used_and_take_no_click() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
+    crate::platform::install(window.clone());
     let ui = GameUi::new().unwrap();
     bfe_ui::configure(&ui, |_| {});
     ui.set_gameplay(true);

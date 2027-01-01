@@ -1,19 +1,9 @@
-#![cfg(feature = "game")]
-
 use bfe_ui::{BattleChatLine, BattleModel, GameUi, Stats2Model, Theme};
 use i_slint_renderer_software::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Platform, WindowAdapter, WindowEvent};
+use slint::platform::WindowEvent;
 use slint::{Color, ComponentHandle, ModelRc, PhysicalSize, Rgb8Pixel, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
-
-struct Offscreen(Rc<MinimalSoftwareWindow>);
-
-impl Platform for Offscreen {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(self.0.clone())
-    }
-}
 
 fn yellow(p: &Rgb8Pixel) -> bool {
     p.r > 200 && p.g > 200 && p.b < 100
@@ -22,7 +12,7 @@ fn yellow(p: &Rgb8Pixel) -> bool {
 #[test]
 fn results_chat_keeps_the_title_tabs_and_scores_clear() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
+    crate::platform::install(window.clone());
     let ui = GameUi::new().unwrap();
     bfe_ui::configure(&ui, |_| {});
     ui.set_gameplay(true);

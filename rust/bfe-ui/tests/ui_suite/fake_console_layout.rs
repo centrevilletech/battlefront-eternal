@@ -1,41 +1,24 @@
 //! The pause menu with both offline tools, and the Fake Console page: every row stays clear of the
 //! title and BACK, and a click reaches the row under it, in each look, language and window size.
 //! Set BFE_SAVE_PICTURES to a folder to keep the pages as PPM files.
-#![cfg(feature = "game")]
-
 use bfe_ui::{BattleModel, BattlePauseActionModel, GameUi, Theme};
 use i_slint_renderer_software::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{self, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::platform::{self, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, Rgb8Pixel, VecModel};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-const GERMAN: &str = include_str!("../../bfe-client/src/app/catalogue-de.json");
-const FRENCH: &str = include_str!("../../bfe-client/src/app/catalogue-fr.json");
+const GERMAN: &str = include_str!("../../../bfe-client/src/app/catalogue-de.json");
+const FRENCH: &str = include_str!("../../../bfe-client/src/app/catalogue-fr.json");
 const ROWS: [&str; 9] = [
     "SUBMIT BUG REPORT", "RESUME GAME", "OPTIONS", "FREE CAMERA", "FAKE CONSOLE",
     "RESPAWN", "RESTART MISSION", "QUIT", "EXIT TO WINDOWS",
 ];
 
-struct Offscreen(Rc<MinimalSoftwareWindow>);
-
-thread_local! {
-    static NOW: Cell<Duration> = const { Cell::new(Duration::ZERO) };
-}
-
-impl platform::Platform for Offscreen {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(self.0.clone())
-    }
-    fn duration_since_start(&self) -> Duration {
-        NOW.get()
-    }
-}
-
 fn advance(frames: usize) {
     for _ in 0..frames {
-        NOW.set(NOW.get() + Duration::from_millis(16));
+        crate::platform::advance(Duration::from_millis(16));
         platform::update_timers_and_animations();
     }
 }
@@ -81,7 +64,7 @@ fn click(window: &MinimalSoftwareWindow, x: f32, y: f32) {
 #[test]
 fn pause_and_fake_console_rows_fit_and_take_clicks_in_every_language() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
+    crate::platform::install(window.clone());
     let ui = GameUi::new().unwrap();
     bfe_ui::configure(&ui, |_| {});
     ui.set_gameplay(true);

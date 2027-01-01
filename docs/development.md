@@ -23,7 +23,7 @@ test name filters the cases in that binary. These examples need no game files.
 ```bash
 python3 build/ci/focus.py --lib sim configured_limits_override_provisional_defaults
 python3 build/ci/focus.py --test bfe-client audio
-python3 build/ci/focus.py --ui menu_layout instant_action_shuffle_button_fits_and_answers
+python3 build/ci/focus.py --ui ui_suite menu_layout::instant_action_shuffle_button_fits_and_answers
 ```
 
 `--ui` enables the `game` feature of `bfe-ui`. Combine selectors to run checks in
