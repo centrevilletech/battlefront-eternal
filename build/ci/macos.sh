@@ -13,8 +13,9 @@ cd "${repo_root}"
 manifest="rust/Cargo.toml"
 
 # The hosted Apple silicon runner has 7 GB of memory and three cores, and the
-# client's library and its tests need about 5 GB each to compile: one at a time,
-# or the build spends most of an hour swapping (build/ci/memory.sh).
+# client's library and its tests need about 5 GB each to compile: with that memory
+# they run one at a time, or the build spends most of an hour swapping
+# (build/ci/memory.sh).
 . build/ci/memory.sh
 fit_the_build_in_memory
 trap stop_watching_memory EXIT

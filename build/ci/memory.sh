@@ -5,7 +5,7 @@
 #   fit_the_build_in_memory
 #
 # Sets, unless the caller already did:
-#   RUSTC_WRAPPER     build/ci/rustc-gate.sh, so the compiles that need gigabytes take turns
+#   RUSTC_WRAPPER     build/ci/rustc-gate.sh, so the compiles that need gigabytes fit in memory
 #   CARGO_BUILD_JOBS  two more than the cores, as a compile waiting its turn holds a job
 #   CARGO_PROFILE_DEV_DEBUG, CARGO_PROFILE_TEST_DEBUG
 #                     0: a panic still names its file and line; the build folder is a third

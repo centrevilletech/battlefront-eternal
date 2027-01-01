@@ -27,8 +27,8 @@ esac
 wants() { [[ "${part}" == all || "${part}" == "$1" ]]; }
 
 # The client's library and its tests need about 9 GB each to compile, and side by side they ended
-# the 16 GB hosted runner mid-build: the large compiles and links take turns, with no debug
-# information (build/ci/memory.sh).
+# the 16 GB hosted runner mid-build: the large compiles and links share a memory budget, with no
+# debug information (build/ci/memory.sh).
 . build/ci/memory.sh
 fit_the_build_in_memory
 trap stop_watching_memory EXIT

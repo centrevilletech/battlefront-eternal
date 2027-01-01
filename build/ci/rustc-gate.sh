@@ -1,29 +1,42 @@
 #!/usr/bin/env bash
-# RUSTC_WRAPPER of the CI test builds (build/ci/memory.sh sets it): the compiles that need
-# gigabytes run one at a time, everything else beside them as cargo plans it.
+# RUSTC_WRAPPER of the CI test builds (build/ci/memory.sh sets it): the compiles and links that need
+# gigabytes share a memory budget, everything else runs beside them as cargo plans it.
 #
-# The client's library and the same library built with its tests each peak near 5 GB, the
-# simulation's near 2 GB, and cargo starts them side by side: about 12 GB at once, on runners
-# with 7 GB (macOS) and 16 GB (Linux). The macOS build spent most of an hour swapping, and the
-# Linux ARM64 runner was shut down mid-build.
+# The generated UI library needs up to 10 GB to compile, the client's and the simulation's libraries
+# and the same libraries built with their tests 3 to 5 GB each, and cargo starts them side by side,
+# on runners with 7 GB (macOS) and 16 GB (Linux). The macOS build spent most of an hour swapping,
+# and the Linux ARM64 runner was shut down mid-build. Taking one large compile at a time kept them
+# in memory but left three of four cores idle for most of a Linux build.
+#
+# The budget is a row of token files, one a gigabyte: the machine's memory (or the control group's
+# limit) less a reserve for the system and the small compiles. A large step locks as many tokens as
+# its measured peak needs (all of them at most, so a step larger than the budget runs alone) and
+# then becomes the compiler, which holds the locks with the descriptors it inherits, as does the
+# linker it starts. The kernel releases them when the last of those ends, however it ends: there is
+# no record to clean up after a killed step. Steps are admitted one after another under a lock of
+# their own, so the one that came first is served first. Programs that link the client also take
+# one of a few link tokens, as many links at once made a slow disk stall the machine.
 #
 #   rustc-gate.sh <rustc> <arguments...>
+#
+# Settings: BFE_RUSTC_GATE_MB (the budget in MB, instead of memory less reserve),
+# BFE_RUSTC_GATE_RESERVE_MB, BFE_RUSTC_GATE_LINKS (client programs linked side by side, at least 1),
+# BFE_RUSTC_GATE_DIR (the token folder; one per user by default, shared by every cargo run).
 set -u
 rustc="$1"
 shift
 
-heavy=0
+crate=""
+client_program=0
 links=0
 harness=0
 previous=""
 for argument in "$@"; do
   case "${previous}" in
-    --crate-name)
-      case "${argument}" in bfe_client | bfe_client_core | bfe_sim | bfe_ui) heavy=1 ;; esac
-      ;;
+    --crate-name) crate="${argument}" ;;
     --extern)
       # Every program that links the client is a large link of its own.
-      case "${argument}" in bfe_client=* | bfe_client_core=*) heavy=1 ;; esac
+      case "${argument}" in bfe_client=* | bfe_client_core=*) client_program=1 ;; esac
       ;;
   esac
   case "${argument}" in
@@ -32,10 +45,28 @@ for argument in "$@"; do
   esac
   previous="${argument}"
 done
+
+# Peaks measured in MB (Linux x86-64, no debug information), with some room: the UI 10,102; the
+# client's tests 4,742, its library 3,405, a client program 3,094 at most (most near 2,250); the
+# simulation's tests 4,362 and its library 2,758.
+weight=0
+case "${crate}:${harness}" in
+  bfe_ui:*) weight=10240 ;;
+  bfe_client:1 | bfe_client_core:1) weight=5120 ;;
+  bfe_client:0 | bfe_client_core:0) weight=3584 ;;
+  bfe_sim:1) weight=4608 ;;
+  bfe_sim:0) weight=3072 ;;
+  *) if [[ "${client_program}" == 1 ]]; then weight=3584; fi ;;
+esac
 # A check (clippy, the budgets) writes no machine code and needs little.
-if [[ "${heavy}" != 1 || "${links}" != 1 ]]; then
+if [[ "${weight}" == 0 || "${links}" != 1 ]]; then
   exec "${rustc}" "$@"
 fi
+large_link=0
+case "${crate}" in
+  bfe_client | bfe_client_core | bfe_ui | bfe_sim) ;;
+  *) large_link="${client_program}" ;;
+esac
 
 # The ARM64 Linux runner spends many minutes in GNU ld on these test binaries.
 # Ask the system compiler driver to use the pinned Rust toolchain's LLD. Keep
@@ -48,25 +79,83 @@ if [[ "${harness}" == 1 && "${RUNNER_OS:-}" == Linux && "${RUNNER_ARCH:-}" == AR
   fi
 fi
 
-# One gate for the compiles of one cargo run: they are all its children.
-gate="${TMPDIR:-/tmp}/bfe-rustc-gate.${PPID}"
-ownerless=0
-until mkdir "${gate}" 2>/dev/null; do
-  owner="$(cat "${gate}/owner" 2>/dev/null || true)"
-  if [[ -n "${owner}" ]]; then
-    ownerless=0
+# The memory this build may use, in MB: the smallest control group limit above this process, or
+# the machine's memory.
+memory_mb() {
+  local total="" limit group path
+  if [[ -r /proc/meminfo ]]; then
+    total="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)"
+    group="$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)"
+    path="/sys/fs/cgroup${group}"
+    while [[ -n "${group}" && "${path}" == /sys/fs/cgroup* ]]; do
+      if [[ -r "${path}/memory.max" ]]; then
+        limit="$(cat "${path}/memory.max")"
+        if [[ "${limit}" =~ ^[0-9]+$ ]] && (( limit / 1048576 < total )); then
+          total=$((limit / 1048576))
+        fi
+      fi
+      [[ "${path}" == /sys/fs/cgroup ]] && break
+      path="${path%/*}"
+    done
   else
-    ownerless=$((ownerless + 1))
+    total="$(($(sysctl -n hw.memsize) / 1048576))"
   fi
-  # The owner ended without opening the gate (killed): open it. A gate seen without an owner for
-  # ten seconds on end was left between its two steps.
-  if { [[ -n "${owner}" ]] && ! kill -0 "${owner}" 2>/dev/null; } || (( ownerless > 10 )); then
-    rm -rf "${gate}"
-    ownerless=0
-    continue
-  fi
-  sleep 1
-done
-echo "$$" >"${gate}/owner"
-trap 'rm -rf "${gate}"' EXIT
-"${rustc}" "$@"
+  echo "${total}"
+}
+
+if [[ -n "${BFE_RUSTC_GATE_MB:-}" ]]; then
+  budget="${BFE_RUSTC_GATE_MB}"
+else
+  memory="$(memory_mb)"
+  # The system, cargo and the small compiles beside the large ones: a quarter, at least 5 GB.
+  reserve="${BFE_RUSTC_GATE_RESERVE_MB:-$((memory / 4 > 5120 ? memory / 4 : 5120))}"
+  budget=$((memory - reserve))
+fi
+link_cap="${BFE_RUSTC_GATE_LINKS:-2}"
+if ! [[ "${budget}" =~ ^-?[0-9]+$ && "${link_cap}" =~ ^[0-9]+$ ]] || (( link_cap < 1 )); then
+  echo "rustc-gate: BFE_RUSTC_GATE_MB must be a number and BFE_RUSTC_GATE_LINKS at least 1" >&2
+  exit 2
+fi
+tokens=$((budget / 1024))
+(( tokens < 1 )) && tokens=1
+need=$(((weight + 1023) / 1024))
+(( need > tokens )) && need="${tokens}"
+gate="${BFE_RUSTC_GATE_DIR:-${TMPDIR:-/tmp}/bfe-rustc-gate-$(id -u)}"
+
+# Python's fcntl gives the same advisory locks on Linux and macOS (flock(1) is not on macOS).
+exec python3 -c '
+import fcntl, os, sys, time
+gate = sys.argv[1]
+tokens, need, link_cap, large_link = map(int, sys.argv[2:6])
+command = sys.argv[6:]
+try:
+    os.makedirs(gate, mode=0o700, exist_ok=True)
+    admission = os.open(os.path.join(gate, "admission"), os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(admission, fcntl.LOCK_EX)
+    def take(prefix, count, wanted):
+        held = set()
+        while len(held) < wanted:
+            for i in range(count):
+                if i in held:
+                    continue
+                fd = os.open(os.path.join(gate, "%s-%d" % (prefix, i)), os.O_RDWR | os.O_CREAT, 0o600)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    os.close(fd)
+                    continue
+                os.set_inheritable(fd, True)
+                held.add(i)
+                if len(held) == wanted:
+                    return
+            # The compilers holding the rest free them when they end. Nobody else is admitted
+            # meanwhile, so the room taken so far stays with this step.
+            time.sleep(0.25)
+    if large_link:
+        take("link", link_cap, 1)
+    take("token", tokens, need)
+    os.close(admission)
+except OSError as error:
+    sys.exit("rustc-gate: %s: %s" % (gate, error))
+os.execvp(command[0], command)
+' "${gate}" "${tokens}" "${need}" "${link_cap}" "${large_link}" "${rustc}" "$@"

@@ -37,8 +37,8 @@ wants() {
   esac
 }
 
-# No debug information, and on a hosted runner the large compiles one at a time (the client's
-# library and its tests side by side ended the runner): build/ci/memory.sh.
+# No debug information, and on a hosted runner the large compiles within a memory budget (the
+# client's library and its tests side by side ended the runner): build/ci/memory.sh.
 . build/ci/memory.sh
 fit_the_build_in_memory
 trap stop_watching_memory EXIT

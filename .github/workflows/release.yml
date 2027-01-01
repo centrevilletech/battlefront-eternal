@@ -357,8 +357,8 @@ jobs:
         working-directory: rust
         # The client's library and its tests need about 9 GB each to compile: two build jobs can
         # still start them side by side, more than the runner has, and it is shut down mid-build.
-        # build/ci/rustc-gate.sh lets the large compiles and links take turns, which leaves the
-        # other jobs free to run beside them.
+        # build/ci/rustc-gate.sh starts the large compiles and links only while they fit in the
+        # runner's memory, which leaves the other jobs free to run beside them.
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
