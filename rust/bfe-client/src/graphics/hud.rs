@@ -584,7 +584,8 @@ mod tests {
             assert!(now > inked, "{letter} is not in the corner");
             inked = now;
             let end = 64. / side as f32;
-            let data = input(&[[0., 6., 8., 3., 0.]]);
+            let mut data = input(&[[0., 6., 8., 3., 0.]]);
+            data[hud::IN_VIEWPORT + 1] = 64.;
             let position = [-1., -1., -0.5, 1., -1., -0.5, -1., 1., -0.5, 1., 1., -0.5];
             let uv = [0., 0., end, 0., 0., end, end, end];
             let (mask, tint) = ([[0.5f32; 2]; 4], [[1f32; 4]; 4]);
