@@ -270,8 +270,8 @@ mod tests {
                 if let Some(name) = name.as_str().filter(|_| key.starts_with("common.vehiclepositions.")) { names.insert(name.to_owned(), key.clone()); }
             }
         }
-        // A note of the game's makers on a class no battle places.
-        names.retain(|name, _| name.chars().any(char::is_alphabetic) && !name.contains("THIS IS A BUG"));
+        // A note of the game's makers on a class no battle places, and the identifiers of classes without a name.
+        names.retain(|name, _| name.chars().any(char::is_alphabetic) && !name.contains("THIS IS A BUG") && !name.contains('_'));
         assert!(names.len() > 50, "{} names", names.len());
         let missing: Vec<_> = language::available().filter(|lang| lang.code() != "en").flat_map(|lang| {
             names.iter().filter(move |(name, _)| lang.lookup(name).is_none()).map(move |(name, key)| format!("{}: {name:?} ({key})", lang.code()))
