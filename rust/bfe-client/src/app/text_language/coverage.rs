@@ -478,8 +478,12 @@ fn an_unknown_protocol_error_has_a_translated_explanation_and_the_exact_detail()
     if std::env::var_os("BFE_TEST_DISCONNECT_LANGUAGE").is_none() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("an_unknown_protocol_error_has_a_translated_explanation_and_the_exact_detail")
-            .env("BFE_TEST_DISCONNECT_LANGUAGE", "1").status().unwrap();
-        assert!(status.success());
+            .env("BFE_TEST_DISCONNECT_LANGUAGE", "1").output().unwrap();
+        let said = String::from_utf8_lossy(&status.stdout);
+        // The child's output is captured (it would land inside this program's own lines) and must
+        // show exactly its one test passing: a filter that matched nothing would pass as well.
+        assert!(status.status.success() && said.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+                "{said}{}", String::from_utf8_lossy(&status.stderr));
         return;
     }
     let detail = "unrecognized stream record 987 {v3}";

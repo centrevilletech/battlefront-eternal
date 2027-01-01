@@ -427,8 +427,12 @@ mod tests {
                 .env("BFE_TEST_LANGUAGE_DIR", &dir)
                 .env("BFE_TEST_LANGUAGE_BEFORE", before)
                 .env("BFE_TEST_LANGUAGE_AFTER", after)
-                .status().unwrap();
-            assert!(result.success());
+                .output().unwrap();
+            let said = String::from_utf8_lossy(&result.stdout);
+            // The child's output is captured (it would land inside this program's own lines) and must
+            // show exactly its one test passing: a filter that matched nothing would pass as well.
+            assert!(result.status.success() && said.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+                    "{said}{}", String::from_utf8_lossy(&result.stderr));
         }
         std::fs::remove_file(dir.join("text-language")).unwrap();
         std::fs::remove_dir(dir).unwrap();
