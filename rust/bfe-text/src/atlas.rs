@@ -151,9 +151,13 @@ fn units(text: &[u16]) -> Units {
         let nfc = icu_normalizer::ComposingNormalizer::new_nfc();
         let mut letters = nfc.normalize_iter(decode(&out));
         if let (Some(letter), None) = (letters.next(), letters.next()) {
-            let mut composed = [0; MARKS];
-            letter.encode_utf16(&mut composed);
-            return composed;
+            // Keep the original base if the composed form is outside both Latin subsets
+            // (for instance g with acute). Each weight covers the same characters.
+            if Face::Saira(0).has(letter) || Face::Small(0).has(letter) {
+                let mut composed = [0; MARKS];
+                letter.encode_utf16(&mut composed);
+                return composed;
+            }
         }
     }
     out
