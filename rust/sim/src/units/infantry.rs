@@ -2339,7 +2339,7 @@ impl Infantry {
             ));
             allowed
         } else {
-            let suppress_sprint = human && (fire_suppresses_sprint || fire_ends_sprint_in(&controls));
+            let suppress_sprint = fire_suppresses_sprint || fire_ends_sprint_in(&controls);
             if suppress_sprint {
                 step.actions.sprint = false;
             }
@@ -4571,10 +4571,9 @@ mod input_tests {
         assert!(infantry.lives[0].unwrap().movement.sprint_time.is_some());
     }
 
-    // A bot's fire leaves its sprint alone (`fire_suppresses_sprint` is a player's rule until a 2005
-    // bot's sprint is measured), whatever it presses.
+    // A bot runs by a player's rules: its fire ends its sprint too.
     #[test]
-    fn swbf2_a_bots_fire_leaves_its_sprint_alone() {
+    fn swbf2_a_bots_fire_ends_its_sprint_too() {
         let (mut infantry, mut movement, mut collision, world, mut body, class_name) = jetpack_rig();
         infantry.classes[0].tuning.sprint.forward = 1.5;
         movement.swbf2.set_class(class_name, infantry.classes[0].tuning).unwrap();
@@ -4592,7 +4591,7 @@ mod input_tests {
         let sprinting = (0..5).map(|_| step(Controls { sprint: true, ..Controls::default() }, false)).last();
         assert_eq!(sprinting, Some(true), "the bot sprints");
         let fire = combo::ComboButton::Fire.bit();
-        assert!(step(Controls { sprint: true, melee_held: fire, melee_pressed: fire, ..Controls::default() }, true), "the bot sprints on");
+        assert!(!step(Controls { sprint: true, melee_held: fire, melee_pressed: fire, ..Controls::default() }, true), "and its fire ends that");
     }
 
     // A 25 m fall ends in a hard landing. The arsenal holds guns in the air and

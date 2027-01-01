@@ -398,17 +398,19 @@ impl<'w, 'a> ModuleWorld<'w, 'a> {
                         }
                         controls
                     } else {
-                        bot_frame.map(|delivery| delivery.frame.controls()).unwrap_or_default()
+                        let mut controls = bot_frame.map(|delivery| delivery.frame.controls()).unwrap_or_default();
+                        controls.sprint = profile.bot_inputs.runs(life);
+                        controls
                     };
                     let held = crate::combat::powers::held_in(self.w, crate::combat::powers::LifeKey { slot: id, generation: reference.gen, life: unit.generation });
                     // A player's fire ends his sprint (`Infantry::advance`): a
                     // trigger held or pressed this tick (its fire edge), or a
-                    // weapon still busy with a shot, a throw or a charge. Bots
-                    // keep their own sprint until theirs is measured. The
+                    // weapon still busy with a shot, a throw or a charge. So
+                    // does a bot's. The
                     // latched `controls.pressed` is last tick's here (the
                     // latch comes after the move), so it is not read.
                     use crate::combat::shared_rules::{fire_ends_sprint, weapons_busy};
-                    let fire_suppresses_sprint = unit.human && fire_ends_sprint(
+                    let fire_suppresses_sprint = controls.sprint && fire_ends_sprint(
                         [unit.intent.buttons[0] > 0.0, unit.intent.buttons[1] > 0.0],
                         [self.edges.for_channel(0.0).is_some(), self.edges.for_channel(1.0).is_some()],
                         weapons_busy(&unit.combat.weapons));

@@ -283,6 +283,8 @@ setup say. The native owner binds them all:
   the approach, in 4 re-installs a stand-here path; ends when the leader is
   gone, has more than two followers, boards (others than droidekas queue a
   Board for its vehicle), or after 20 phase-0 callbacks farther than 20.
+  A 2005 soldier who follows a player keeps up another way: see
+  [Following a player in Battlefront II](#following-a-player-in-battlefront-ii).
 - Hold: look 10 out (random flat direction; ±30° of home for stationary
   controllers), re-picked with a 1-in-9 draw each callback; fights; ends
   after 20 far callbacks from its issuer, or when the issuer has no control.
@@ -470,6 +472,38 @@ setup say. The native owner binds them all:
   stationary/fly controllers belong to the Vehicles and class modules.
 - Follow's path recorder and hold flags now use NavControl/PathExecutor;
   details and synthetic boundary tests are below.
+
+## Following a player in Battlefront II
+
+This is how it works after Preview 508 (`control/escort.rs`). Until then a
+2005 follower used the 2004 states above: he walked to the spot where the
+player had stood when he called, then copied his steps a few metres off, at a
+walk, and stood until the player was 9 m away. Space battles and flag carriers
+keep the earlier behaviour.
+
+- **His place.** Each follower heads for his own place beside the player all
+  the time, left and right in turn, each pair further back. It is wider while
+  the player stands or walks slowly, and it turns with him. In a wall or over
+  an edge it is the player's own spot.
+- **His way.** Twice a second he looks again. If he can walk straight to his
+  place within 30 m, over ground a trial walk finds whole and across none of
+  the map's planning barriers, he does. Otherwise he follows the player's own
+  footsteps: the last 64, 1 m apart or more, straight to the newest one that
+  is open like that, else one after another. He never goes back to an older
+  one. A footstep he cannot get to is passed over. After three in a row he
+  takes the map's routes for 3 s, and when those fail he goes back to the
+  nearest footstep. Only after four stuck walks at one spot does the random
+  recovery walk work him loose. His order waits behind it, he starts no fight
+  on that walk, and it ends after 2 m or 9 s. He still knows the footsteps
+  then. With no room beside the player he stops 2.5 m short of him.
+- **He runs.** While he is behind he runs, by a player's own rules: it costs
+  energy, and firing or aiming aside ends it. In Classic he runs when the
+  newest footstep is over 1 m away horizontally, as in the original. In Enhanced he starts
+  at 4 m, so he has energy left when he needs it. Over 12 m behind he looks
+  where he runs instead of at an enemy.
+- **What ends it.** The player dies, leaves, becomes an enemy, dismisses him or boards
+  something. Neither distance nor time ends it. A fight does not either: he
+  shoots while he follows.
 
 ## Follow path and mounted objective integration
 

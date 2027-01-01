@@ -126,6 +126,8 @@ struct Row {
 pub(in crate::units) struct BotInputs {
     pub(in crate::units) installation: Option<u32>,
     rows: Vec<Option<Row>>,
+    /// The lives whose bots want to run.
+    running: Vec<Option<LifeId>>,
 }
 
 impl BotInputs {
@@ -133,12 +135,18 @@ impl BotInputs {
         Self {
             installation: None,
             rows: vec![None; capacity],
+            running: vec![None; capacity],
         }
+    }
+
+    pub(in crate::units) fn runs(&self, life: LifeId) -> bool {
+        self.running.get(life.slot as usize).is_some_and(|row| *row == Some(life))
     }
 
     fn install(&mut self, installation: u32) {
         if self.installation != Some(installation) {
             self.rows.fill(None);
+            self.running.fill(None);
             self.installation = Some(installation);
         }
     }
@@ -317,6 +325,15 @@ impl World {
     }
 }
 
+/// A bot runs from here on, or walks again. The rules of a player's run hold for his: his energy, his way ahead and
+/// his fire end it.
+pub(crate) fn run(world: &mut World, body: crate::store::Ref<crate::gen::Unit>, on: bool) {
+    let Some(unit) = world.sim.store.unit.get(body) else { return };
+    let life = super::contact::identity(body, unit);
+    let row = world.units.infantry.as_mut().and_then(|i| i.bot_inputs.running.get_mut(life.slot as usize));
+    if let Some(row) = row { *row = on.then_some(life); }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,7 +433,11 @@ mod tests {
         assert!(inputs.stage(20, reborn));
         assert!(inputs.take(20, life, Some(weapon)).is_none());
         assert!(inputs.take(20, reborn.stamp.life, Some(weapon)).is_some());
+        inputs.running[1] = Some(life);
+        assert!(inputs.runs(life));
+        assert!(!inputs.runs(reborn.stamp.life));
         inputs.install(4);
+        assert!(!inputs.runs(life));
         assert!(!inputs.stage(20, frame));
         let seated = Frame {
             stamp: Stamp {
