@@ -453,7 +453,7 @@ fn sync_view_to_model(
     model.set_warning(view.warning);
     model.set_error(view.error);
     model.set_planet_text(view.planet.as_str().into());
-    model.set_title(super::text_language::told(&view.title).into());
+    model.set_title(super::text_language::shown(&view.title));
     model.set_detail(balanced_detail.into());
     model.set_code_text(view.code.as_deref().unwrap_or("").into());
 
@@ -485,7 +485,7 @@ fn sync_view_to_model(
         .iter()
         .map(|f| SetupFactItem {
             name: super::text_language::caption(&f.name).into(),
-            value: if f.monospace { f.value.as_str().into() } else { super::text_language::told(&f.value).into() },
+            value: if f.monospace { f.value.as_str().into() } else { super::text_language::shown(&f.value) },
             monospace: f.monospace,
             status: f.status.into(),
         })
@@ -495,10 +495,10 @@ fn sync_view_to_model(
     let problems: Vec<SharedString> = view
         .problems
         .iter()
-        .map(|p| SharedString::from(super::text_language::told(p)))
+        .map(|p| super::text_language::shown(p))
         .collect();
     sync_rows(&cache.problems, &problems);
-    model.set_help_text(super::text_language::told(&view.help).into());
+    model.set_help_text(super::text_language::shown(&view.help));
     model.set_repair_text(super::text_language::caption(view.repair.as_str()).into());
 
     if let Some(sound) = &view.sound {
@@ -517,7 +517,7 @@ fn sync_view_to_model(
         .map(|c| SetupCopyItem {
             index: c.index as i32,
             dir: c.dir.as_str().into(),
-            how: super::text_language::told(&c.how).into(),
+            how: super::text_language::shown(&c.how),
             focused: focus == Some(c.action),
         })
         .collect();
@@ -532,8 +532,8 @@ fn sync_view_to_model(
             progress.fraction.clamp(0.0, 1.0)
         };
         model.set_progress_fraction(display_fraction as f32);
-        model.set_progress_step(super::text_language::told(&progress.label).into());
-        model.set_progress_numbers(super::text_language::told(&progress.numbers).into());
+        model.set_progress_step(super::text_language::shown(&progress.label));
+        model.set_progress_numbers(super::text_language::shown(&progress.numbers));
         model.set_phases_visible(progress.show_phases);
         let labels = [
             "GALAXY",
@@ -564,11 +564,11 @@ fn sync_view_to_model(
 
     let left_out_visible = !view.left_out_items.is_empty();
     model.set_left_out_visible(left_out_visible);
-    model.set_left_out_title(super::text_language::told(view.left_out_title.as_str()).into());
+    model.set_left_out_title(view.left_out_title.as_str().into());
     let left_out_items: Vec<SharedString> = view
         .left_out_items
         .iter()
-        .map(|s| SharedString::from(super::text_language::told(s)))
+        .map(SharedString::from)
         .collect();
     sync_rows(&cache.left_out_items, &left_out_items);
     model.set_left_out_help(super::text_language::caption(view.left_out_help.as_str()).into());
@@ -656,7 +656,7 @@ fn sync_view_to_model(
     if let Some(link_idx) = view.link_action {
         model.set_details_visible(true);
         let label = view.actions.get(link_idx).map(String::as_str).unwrap_or("");
-        model.set_details_label(if label.ends_with("FOLDERS") { super::text_language::told(label).into() } else { "".into() });
+        model.set_details_label(if label.ends_with("FOLDERS") { super::text_language::shown(label) } else { "".into() });
         model.set_show_details(!view.logs.is_empty());
         model.set_details_focused(focus == Some(link_idx));
         let start = view.logs.len().saturating_sub(80);

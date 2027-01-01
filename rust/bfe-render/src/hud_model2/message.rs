@@ -203,7 +203,8 @@ const NUMBERS: [&str; 7] = ["channels", "n", "total", "players", "minutes", "hou
 
 /// What another part of the program writes for a key of the catalogues: the English singular of a
 /// counted message, and the many ways to say that the work on a file failed.
-const WRITTEN: [(&str, &str); 22] = [
+const WRITTEN: [(&str, &str); 23] = [
+    ("{n}M", "{n} MIN"),
     ("Failed {what}: {error}", "Some files could not be handled: {error}"),
     ("Could not {what}: {error}", "Some files could not be handled: {error}"),
     ("Failed creating {file}: {error}", "Could not create {file}: {error}"),

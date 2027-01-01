@@ -3,21 +3,23 @@
 //! Feeds `MultiplayerScreen`, `HostScreen`, `DirectConnectModal`, and
 //! `OnlineNoticeModal` via `MpModel` from `ShellHost` (`ShellApp` + `LiveServerBrowser`)
 //! and routes UI callbacks back to the existing shell state machine.
-use super::text_language::{caption, caption_in, told};
+use super::text_language::{caption, caption_in, kept, shown, told};
 
 /// A label of the server list or of hosting in the player's language. These come from the browser
 /// and the server tools in English, some in lower case where the page draws capitals. A battle's
 /// title ("CORUSCANT, CONQUEST") has its parts translated.
-pub(super) fn browser_label(text: &str) -> SharedString {
-    if super::text_language::code() == "en" { return text.into(); }
+pub(super) fn browser_label(text: &str) -> SharedString { kept("browser", text, label_text) }
+
+fn label_text(text: &str) -> String {
+    if super::text_language::code() == "en" { return text.to_owned(); }
     let known = told(text);
-    if known != text { return known.into(); }
+    if known != text { return known; }
     let upper = text.to_uppercase();
     if upper != text {
         let known = told(&upper);
-        return if known == upper { text.into() } else { known.into() };
+        return if known == upper { text.to_owned() } else { known };
     }
-    text.split(", ").map(caption).collect::<Vec<_>>().join(", ").into()
+    text.split(", ").map(caption).collect::<Vec<_>>().join(", ")
 }
 
 /// Custom titles and map descriptions belong to their authors.
@@ -99,6 +101,8 @@ pub(super) struct MpModels {
     /// Map count the filter's map options were built for: the extracted-map list only changes
     /// with the content index, so it is rebuilt when that count changes, not every frame.
     pub(super) map_options_key: Option<(usize, usize)>,
+    /// What the line over the server list counts: language, servers, players, filtered out.
+    pub(super) counts: Option<(usize, [usize; 3])>,
     /// Sponsored servers' logos, loaded off the interface thread.
     pub(super) logos: std::cell::RefCell<SponsorLogos>,
 }
@@ -173,6 +177,7 @@ impl MpModels {
             host_picture: Default::default(),
             preview_still: None,
             map_options_key: None,
+            counts: None,
             logos: Default::default(),
         };
         let mp = root.global::<MpModel>();
@@ -342,7 +347,7 @@ pub(super) fn setting_row(control: &match_pages::Control, values: &match_pages::
         label: (control.id == "heroAtTime").then_some("Hero unlock time")
             .and_then(|label| bfe_render::hud_model2::language::active().lookup(label))
             .unwrap_or_else(|| caption(control.label)).into(),
-        value: told(&match_pages::shown(values, control.id)).into(),
+        value: shown(&match_pages::shown(values, control.id)),
         slider,
         fraction,
         wired: control.wired,
@@ -906,7 +911,7 @@ impl SlintHost {
                 let paras: Vec<SharedString> = message
                     .split("\n\n")
                     .skip(1)
-                    .map(|paragraph| told(paragraph).into())
+                    .map(|paragraph| shown(paragraph))
                     .collect();
                 (true, if *selected_accept { 1 } else { 0 }, Some(paras))
             }
@@ -1081,7 +1086,7 @@ impl SlintHost {
             BrowserState::Idle | BrowserState::Ready => ("ready", String::new()),
         };
         mp.set_browser_state(state_str.into());
-        mp.set_browser_error(told(&err_str).into());
+        mp.set_browser_error(shown(&err_str));
 
         // Rows
         let contract = ServerContract::current();
@@ -1196,35 +1201,36 @@ impl SlintHost {
         mp.set_selected_row_index(selected_idx);
 
         // Status line (`count` + `updated`)
-        let count_label = if matches!(browser.state(), BrowserState::Ready | BrowserState::Idle) {
-            let filtered_out = total_servers.saturating_sub(rows.len());
-            let filtered_suffix = if filtered_out > 0 {
-                format!("  \u{00b7}  {}", counted!("{n} FILTERED OUT", "{n} FILTERED OUT", filtered_out))
-            } else {
-                String::new()
-            };
-            format!(
-                "{}  \u{00b7}  {}{}",
-                counted!("{n} SERVERS", "{n} SERVER", rows.len()),
-                counted!("{n} PLAYERS", "{n} PLAYER", total_players),
-                filtered_suffix
-            )
-        } else {
-            String::new()
-        };
-        mp.set_count_label(count_label.into());
+        let counts = matches!(browser.state(), BrowserState::Ready | BrowserState::Idle)
+            .then(|| (bfe_render::hud_model2::language::active().index(), [rows.len(), total_players as usize, total_servers.saturating_sub(rows.len())]));
+        if self.mp_models.counts != counts {
+            self.mp_models.counts = counts;
+            mp.set_count_label(counts.map_or_else(String::new, |(_, [servers, players, filtered_out])| {
+                let filtered_suffix = if filtered_out > 0 {
+                    format!("  \u{00b7}  {}", counted!("{n} FILTERED OUT", "{n} FILTERED OUT", filtered_out))
+                } else {
+                    String::new()
+                };
+                format!(
+                    "{}  \u{00b7}  {}{}",
+                    counted!("{n} SERVERS", "{n} SERVER", servers),
+                    counted!("{n} PLAYERS", "{n} PLAYER", players),
+                    filtered_suffix
+                )
+            }).into());
+        }
         let updated_label = match browser.state() {
-            BrowserState::Loading => "SEARCHING\u{2026}".to_string(),
+            BrowserState::Loading => "SEARCHING\u{2026}",
             BrowserState::Ready | BrowserState::Idle => {
                 if !browser.inner.stale().is_empty() {
-                    "CAN'T UPDATE, RETRYING\u{2026}".to_string()
+                    "CAN'T UPDATE, RETRYING\u{2026}"
                 } else {
-                    "UPDATED JUST NOW".to_string()
+                    "UPDATED JUST NOW"
                 }
             }
-            _ => String::new(),
+            _ => "",
         };
-        mp.set_updated_label(caption(&updated_label).into());
+        mp.set_updated_label(caption(updated_label).into());
 
         // Selected server `GAME INFO` panel + map preview texture
         if let Some(selected) = browser.selected() {
@@ -1271,7 +1277,7 @@ impl SlintHost {
                 .facts
                 .iter()
                 .map(|(k, v)| FactItem {
-                    label: caption_in("SERVER", k).into(),
+                    label: kept("server", k, |k| caption_in("SERVER", k)),
                     value: if *k == "LOCATION" && !selected.location.trim().is_empty() { v.as_str().into() } else { browser_label(v) },
                 })
                 .collect();
@@ -1602,7 +1608,7 @@ impl SlintHost {
             Some(err) => (err.clone(), true),
             None => (String::new(), false),
         };
-        mp.set_host_status_text(told(&status_text).into());
+        mp.set_host_status_text(shown(&status_text));
         mp.set_host_status_error(status_err);
         mp.set_host_busy(false);
         mp.set_host_focus(form.focus as i32);
@@ -1948,6 +1954,7 @@ mod tests {
     #[test]
     fn hosts_can_name_servers_and_scenarios_after_messages() {
         crate::app::text_language::in_german(|| {
+            assert_eq!(super::browser_label(&bfe_online::uptime_text(Some(2700))).as_str(), "45 MIN.");
             for name in ["SPACE", "Archive is truncated. {name}", "A. B. Keep it zipped."] {
                 assert_eq!(super::shown_name(name), name);
                 assert_eq!(playlist_scenario_cell(name, "", "{map}"), format!("{name} · {{map}}"));

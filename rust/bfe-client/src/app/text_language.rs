@@ -1,9 +1,10 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use bfe_online::gameplay_rules::Rule;
 use bfe_render::hud_model2::{catalog::Catalog, language};
-
+use slint::SharedString;
 
 type Dictionary = HashMap<String, String>;
 static PREPARED: OnceLock<PathBuf> = OnceLock::new();
@@ -33,6 +34,38 @@ fn meaning(lang: language::Language, context: &str, text: &str) -> String {
 pub(crate) fn told(text: &str) -> String {
     let known = caption(text);
     if known == text { bfe_render::hud_model2::message::told(text) } else { known.to_owned() }
+}
+
+/// [`told`] for a page that asks again with every frame.
+pub(crate) fn shown(text: &str) -> SharedString { kept("told", text, told) }
+
+/// What `make` says of `text`, made once for each `place` and language: a page at rest neither
+/// translates nor copies its rows.
+pub(crate) fn kept(place: &'static str, text: &str, make: impl FnOnce(&str) -> String) -> SharedString {
+    #[derive(Default)]
+    struct Kept {
+        stamp: (usize, bool),
+        places: HashMap<&'static str, HashMap<String, SharedString>>,
+    }
+    thread_local!(static KEPT: RefCell<Kept> = RefCell::default());
+    // The tables of a game added during this run know more words.
+    let stamp = (language::active().index(), PREPARED.get().is_some());
+    let known = KEPT.with_borrow_mut(|kept| {
+        if kept.stamp != stamp { *kept = Kept { stamp, ..Kept::default() }; }
+        kept.places.get(place).and_then(|texts| texts.get(text)).cloned()
+    });
+    known.unwrap_or_else(|| {
+        let made = SharedString::from(make(text));
+        // A page's texts are few and short; a long one or many new ones are not worth their memory.
+        if text.len() <= 4096 {
+            KEPT.with_borrow_mut(|kept| {
+                let texts = kept.places.entry(place).or_default();
+                if texts.len() >= 512 { texts.clear(); }
+                texts.insert(text.to_owned(), made.clone());
+            });
+        }
+        made
+    })
 }
 
 /// A button's or a tab's label in its look's casing: capitals, or for the look of the 2005 game
@@ -159,6 +192,19 @@ pub(in crate::app) fn in_language(code: &str, test: &str, check: impl FnOnce()) 
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_page_at_rest_makes_its_texts_once_in_each_language() {
+        in_german(|| {
+            let made = std::cell::Cell::new(0);
+            let ask = |place| kept(place, "SPACE", |text| { made.set(made.get() + 1); told(text) });
+            assert_eq!((ask("one"), ask("one"), made.get()), ("WELTRAUM".into(), "WELTRAUM".into(), 1));
+            ask("two");
+            assert_eq!(made.get(), 2);
+            language::preview(language::ALL[0]);
+            assert_eq!((ask("one").as_str(), made.get()), ("SPACE", 3));
+        });
+    }
+
     /// The names of the 2005 tables' seats, weapons, items and vehicles as they stand there, line breaks and all.
     #[test]
     fn hud_names_are_found_however_the_tables_write_them() {
@@ -178,6 +224,7 @@ mod tests {
     #[test]
     #[ignore = "requires BFE_CONTENT_DIR"]
     fn every_hud_name_of_prepared_data_is_in_each_catalogue() {
+        use std::collections::BTreeMap;
         fn strings(value: &serde_json::Value, out: &mut std::collections::BTreeSet<String>) {
             match value {
                 serde_json::Value::String(text) if text.len() < 90 => { out.insert(text.clone()); }
@@ -186,30 +233,41 @@ mod tests {
                 _ => {}
             }
         }
+        fn shown_names(value: &serde_json::Value, out: &mut BTreeMap<String, String>) {
+            match value {
+                serde_json::Value::Array(all) => all.iter().for_each(|v| shown_names(v, out)),
+                serde_json::Value::Object(all) => all.iter().for_each(|(key, v)| match v.as_str().filter(|_| key == "displayName") {
+                    Some(name) => { out.insert(name.to_owned(), key.clone()); }
+                    None => shown_names(v, out),
+                }),
+                _ => {}
+            }
+        }
         let root = PathBuf::from(std::env::var_os("BFE_CONTENT_DIR").unwrap());
         let read = |path: &Path| std::fs::read(path).ok().and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok());
-        let mut names = std::collections::BTreeMap::new();
+        let mut files = Vec::new();
+        for group in ["sides", "maps"] {
+            for folder in std::fs::read_dir(root.join(group)).unwrap().flatten() {
+                files.extend(["units.json", "vehicles.json", "props.json"].iter().filter_map(|file| read(&folder.path().join(file))));
+            }
+        }
+        let mut names = BTreeMap::new();
         if let Ok(tables) = Catalog::open_languages(&root, "english") {
             let mut ids = std::collections::BTreeSet::new();
-            for group in ["sides", "maps"] {
-                for folder in std::fs::read_dir(root.join(group)).unwrap().flatten() {
-                    for file in ["units.json", "vehicles.json", "props.json"] {
-                        if let Some(value) = read(&folder.path().join(file)) { strings(&value, &mut ids); }
-                    }
-                }
-            }
+            files.iter().for_each(|value| strings(value, &mut ids));
             let keys = ids.iter().filter(|id| id.starts_with("common.vehiclepositions.")).cloned()
                 .chain(ids.iter().filter(|id| id.contains('_')).flat_map(|id| {
                     [format!("entity.{}", id.replacen('_', ".", 1)), format!("weapons.{}", id.replacen('_', ".", 2))]
                 }));
             for key in keys {
-                if let Some(name) = tables.localized(&key) { names.insert(name.to_owned(), key); }
+                // A name only another language's table has is not English.
+                if let Some(name) = tables.preferred(&key) { names.insert(name.to_owned(), key); }
             }
         } else {
+            files.iter().for_each(|value| shown_names(value, &mut names));
             let common = read(&root.join("common/common.json")).unwrap();
             for (key, name) in common["strings"].as_object().unwrap() {
-                let hud = ["entity.", "weapons.", "common.vehiclepositions."].iter().any(|start| key.starts_with(start));
-                if let Some(name) = name.as_str().filter(|_| hud) { names.insert(name.to_owned(), key.clone()); }
+                if let Some(name) = name.as_str().filter(|_| key.starts_with("common.vehiclepositions.")) { names.insert(name.to_owned(), key.clone()); }
             }
         }
         // A note of the game's makers on a class no battle places.

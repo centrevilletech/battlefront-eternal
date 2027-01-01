@@ -8,7 +8,7 @@ use super::mods_manager::{
     initials, kinds_label, Fact, ModsManager, Outcome, Sheet, Tab, GAMES,
 };
 use super::slint_models::sync_rows;
-use super::text_language::{caption, told};
+use super::text_language::{caption, shown, told};
 use bfe_render::hud_model2::message::listed;
 use super::slint_ui::{GameUi, ModCardItem, ModFact, ModOptionItem, ModRowItem, ModStep, ModsModel, Theme};
 use bfe_desktop::mods::{is_failure, size_text, CatalogueEntry, CatalogueTestStatus, ModConflictOver, ModRequireWhy};
@@ -250,12 +250,7 @@ fn facts(list: &[Fact], named_mods: bool) -> Vec<ModFact> {
             // On dependency and server sheets the heading is a mod name. Most
             // values are already composed, or come straight from the author.
             let label = if named_mods { f.label.as_str() } else { caption(&f.label) };
-            let value = match f.label.as_str() {
-                "NOTES" | "PROBLEM" | "OUT OF DATE" | "NOT PREPARED" | "TO UPDATE" |
-                "TO PREPARE" | "TO PREPARE AGAIN" if !named_mods => told(&f.value).into(),
-                _ => f.value.as_str().into(),
-            };
-            ModFact { label: label.into(), value, warn: f.warn }
+            ModFact { label: label.into(), value: f.value.as_str().into(), warn: f.warn }
         })
         .collect()
 }
@@ -305,7 +300,8 @@ fn load_picture(path: &Path) -> Option<Image> {
 }
 
 fn set_message(current: SharedString, next: &str, set: impl FnOnce(SharedString)) {
-    set_text(current, &told(next), set);
+    let next = shown(next);
+    if current != next { set(next); }
 }
 
 fn set_text(current: SharedString, next: &str, set: impl FnOnce(SharedString)) {
@@ -543,7 +539,7 @@ pub(super) fn sync(root: &GameUi, ui: &mut ModsUi, mgr: &mut ModsManager) {
         model.set_link_draft(mgr.link_draft.as_str().into());
     }
     let (add_note, add_warn) = mgr.add_note.clone().unwrap_or_default();
-    set_message(model.get_add_note(), &add_note, |s| model.set_add_note(s));
+    set_text(model.get_add_note(), &add_note, |s| model.set_add_note(s));
     model.set_add_note_warn(add_warn);
     set_message(
         model.get_drop_line(),
@@ -560,7 +556,7 @@ pub(super) fn sync(root: &GameUi, ui: &mut ModsUi, mgr: &mut ModsManager) {
     set_text(model.get_waiting_title(), &waiting_title, |s| model.set_waiting_title(s));
     set_text(model.get_waiting_text(), &waiting_text, |s| model.set_waiting_text(s));
     let (status, status_warn) = mgr.status.clone().or_else(|| mgr.check_note().map(|note| (note, false))).unwrap_or_default();
-    set_message(model.get_status(), &status, |s| model.set_status(s));
+    set_text(model.get_status(), &status, |s| model.set_status(s));
     model.set_status_warn(status_warn);
     let (middle, right) = mgr.footer_labels();
     set_message(model.get_middle_label(), middle, |s| model.set_middle_label(s));
@@ -746,24 +742,24 @@ fn sync_detail(
         let (failures, notes): (Vec<&String>, Vec<&String>) =
             super::mods_manager::package_notes(&r.problems, guided).partition(|p| is_failure(p));
         for p in failures {
-            list.push(warn("PROBLEM", p.clone()));
+            list.push(warn("PROBLEM", told(p)));
         }
         if r.needs_swbf2_refresh() && m.release_conflict().is_none() {
-            list.push(warn("OUT OF DATE", "Choose PREPARE AGAIN to update this mod. Battlefront II plays in Classic mode while any enabled mod is out of date.".into()));
+            list.push(warn("OUT OF DATE", caption("Choose PREPARE AGAIN to update this mod. Battlefront II plays in Classic mode while any enabled mod is out of date.").to_string()));
         } else if m.can_refresh_gameplay(&mgr.ctx.mods_dir) {
-            list.push(warn("TO UPDATE", "This mod still plays. Choose PREPARE AGAIN to pick up the latest map or soldier fixes.".into()));
+            list.push(warn("TO UPDATE", caption("This mod still plays. Choose PREPARE AGAIN to pick up the latest map or soldier fixes.").to_string()));
         } else if m.can_refresh_2004() {
-            list.push(warn("OUT OF DATE", "This Battlefront I mod still plays. Choose PREPARE AGAIN to pick up the latest map fixes.".into()));
+            list.push(warn("OUT OF DATE", caption("This Battlefront I mod still plays. Choose PREPARE AGAIN to pick up the latest map fixes.").to_string()));
         } else if m.needs_prepare() && m.release_conflict().is_none() {
             let note = if r.addon_dirs.is_empty() {
                 "Its replacement files need preparing before they can be played: choose PREPARE below."
             } else {
                 "Its maps need preparing before they can be played: choose PREPARE below."
             };
-            list.push(warn("NOT PREPARED", note.to_string()));
+            list.push(warn("NOT PREPARED", caption(note).to_string()));
         }
         if let Some(needs) = Some(mgr.footer_labels().1).filter(|label| label.starts_with("PREPARE")).and_then(|_| mgr.prepare_needs(m)) {
-            list.push(fact(if m.needs_prepare() { "TO PREPARE" } else { "TO PREPARE AGAIN" }, needs));
+            list.push(fact(if m.needs_prepare() { "TO PREPARE" } else { "TO PREPARE AGAIN" }, told(&needs)));
         }
         let mut size = Vec::new();
         if r.archive_bytes > 0.0 {
@@ -785,7 +781,7 @@ fn sync_detail(
             list.push(fact("LICENCE OR PERMISSION", l.clone()));
         }
         if !notes.is_empty() {
-            list.push(fact("NOTES", notes.iter().map(|n| format!("\u{2022} {n}")).collect::<Vec<_>>().join("\n")));
+            list.push(fact("NOTES", notes.iter().map(|n| format!("\u{2022} {}", told(n))).collect::<Vec<_>>().join("\n")));
         }
         let (badge, kind) = if mgr.classic_only {
             ("CLASSIC ONLY", 0)
@@ -835,10 +831,10 @@ fn sync_detail(
                 section_count += 1;
             }
             ModOptionItem {
-                section: caption(&o.section).into(),
-                label: caption(&o.label).into(),
-                value: caption(&o.value).into(),
-                note: told(&o.note).into(),
+                section: o.section.into(),
+                label: o.label.into(),
+                value: o.value.into(),
+                note: o.note.into(),
                 changed: o.changed,
                 disabled: o.disabled,
                 server_choice: o.server_choice,
@@ -847,7 +843,7 @@ fn sync_detail(
         })
         .collect();
     sync_rows(&ui.detail_options, &slint_opts);
-    set_message(model.get_detail_option_note(), &option_note, |s| model.set_detail_option_note(s));
+    set_text(model.get_detail_option_note(), &option_note, |s| model.set_detail_option_note(s));
     model.set_detail_options_can_reset(can_reset);
     sync_rows(&ui.detail_facts, &facts(&list, false));
     model.set_detail_has_picture(image.is_some());
@@ -886,9 +882,9 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
             let names: Vec<String> = needs.iter().map(entry_display_name).collect();
             (
                 "confirm",
-                "ONE MORE FIRST".to_string(),
+                caption("ONE MORE FIRST").to_string(),
                 say!("{name} needs {others}", name = entry_display_name(entry), others = listed(&names)),
-                "Both are installed, one after the other, in this one step.".to_string(),
+                caption("Both are installed, one after the other, in this one step.").to_string(),
                 "INSTALL BOTH",
                 "NOT NOW",
                 false,
@@ -910,15 +906,15 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
                 .unwrap_or_else(|| inspection.suggested_name.clone());
             let (eyebrow, text, accept, cancel) = if *choose_game {
                 (
-                    "WHICH GAME IS IT FOR?".to_string(),
-                    "Its files do not say which game it was made for. Choose its game (Escape cancels).".to_string(),
+                    caption("WHICH GAME IS IT FOR?").to_string(),
+                    caption("Its files do not say which game it was made for. Choose its game (Escape cancels).").to_string(),
                     "BATTLEFRONT II (2005)",
                     "BATTLEFRONT (2004)",
                 )
             } else if found.is_some() {
-                ("FOUND IN YOUR DOWNLOADS: INSTALL THIS?".to_string(), String::new(), "INSTALL", "CANCEL")
+                (caption("FOUND IN YOUR DOWNLOADS: INSTALL THIS?").to_string(), String::new(), "INSTALL", "CANCEL")
             } else {
-                ("ABOUT TO INSTALL".to_string(), String::new(), "INSTALL", "CANCEL")
+                (caption("ABOUT TO INSTALL").to_string(), String::new(), "INSTALL", "CANCEL")
             };
             (
                 "confirm",
@@ -947,7 +943,7 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
                     _ if i == p.current => 1,
                     _ => 0,
                 };
-                steps.push(ModStep { label: told(label).into(), state });
+                steps.push(ModStep { label: shown(label), state });
             }
             let (text, accept, cancel, error) = match &p.outcome {
                 None => (p.why.clone(), "", if p.cancelling { "" } else { "CANCEL" }, false),
@@ -956,7 +952,7 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
             };
             (
                 "progress",
-                if p.outcome.is_some() { String::new() } else { "PLEASE WAIT".to_string() },
+                if p.outcome.is_some() { String::new() } else { caption("PLEASE WAIT").to_string() },
                 p.title.clone(),
                 text,
                 accept,
@@ -973,7 +969,7 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
             let (title, text) = mgr.waiting_text().unwrap_or_default();
             (
                 "message",
-                "GET AND JOIN".to_string(),
+                caption("GET AND JOIN").to_string(),
                 title,
                 format!("{text} {}", caption("Once it is in and prepared, you join the server.")),
                 "",
@@ -1077,14 +1073,14 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
                         "To join, get {n} mod. Nothing is downloaded unless you choose GET AND JOIN; your games are not changed.", missing.len())
                 }
             } else if mgr.join_page_download().is_some() {
-                "This server plays a mod you do not have in its version. Get it from its page: it is installed and prepared when it lands in your Downloads folder, then you join.".to_string()
+                caption("This server plays a mod you do not have in its version. Get it from its page: it is installed and prepared when it lands in your Downloads folder, then you join.").to_string()
             } else {
                 counted!("This server plays {n} mods you do not have in its version. Add them in MODS first, then join again.",
                     "This server plays {n} mod you do not have in its version. Add it in MODS first, then join again.", missing.len())
             };
             (
                 "confirm",
-                "THIS SERVER PLAYS WITH MODS".to_string(),
+                caption("THIS SERVER PLAYS WITH MODS").to_string(),
                 gate.map(|g| g.server.clone()).unwrap_or_default(),
                 intro,
                 accept,
@@ -1099,7 +1095,7 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
         }
         Some(Sheet::Remove { name, needed_by, .. }) => (
             "remove",
-            "REMOVE A MOD".to_string(),
+            caption("REMOVE A MOD").to_string(),
             say!("Remove {name}?", name),
             if needed_by.is_empty() {
                 caption("Its files are deleted from this computer. Your games and your other mods are not touched.").to_string()
@@ -1122,13 +1118,9 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
     };
     set_text(model.get_sheet(), kind, |s| model.set_sheet(s));
     model.set_join_open(mgr.join.is_some() && mgr.sheet.is_some());
-    set_message(model.get_sheet_eyebrow(), &eyebrow, |s| model.set_sheet_eyebrow(s));
+    set_text(model.get_sheet_eyebrow(), &eyebrow, |s| model.set_sheet_eyebrow(s));
     set_text(model.get_sheet_title(), &title, |s| model.set_sheet_title(s));
-    if matches!(mgr.sheet, Some(Sheet::JoinWait | Sheet::Remove { .. })) {
-        set_text(model.get_sheet_text(), &text, |s| model.set_sheet_text(s));
-    } else {
-        set_message(model.get_sheet_text(), &text, |s| model.set_sheet_text(s));
-    }
+    set_text(model.get_sheet_text(), &text, |s| model.set_sheet_text(s));
     set_message(model.get_sheet_accept(), accept, |s| model.set_sheet_accept(s));
     set_message(model.get_sheet_cancel(), cancel, |s| model.set_sheet_cancel(s));
     model.set_sheet_error(error);
@@ -1136,8 +1128,8 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
     model.set_sheet_has_picture(false);
     model.set_sheet_fraction(fraction);
     model.set_sheet_indeterminate(indeterminate);
-    set_message(model.get_sheet_detail(), &detail, |s| model.set_sheet_detail(s));
-    set_message(model.get_sheet_eta(), &eta, |s| model.set_sheet_eta(s));
+    set_text(model.get_sheet_detail(), &detail, |s| model.set_sheet_detail(s));
+    set_text(model.get_sheet_eta(), &eta, |s| model.set_sheet_eta(s));
     model.set_sheet_tick(mgr.tick);
     // With one button, it is the one lit; with two, the manager's choice.
     let button = if cancel.is_empty() || accept.is_empty() {
@@ -1147,7 +1139,7 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
     };
     model.set_sheet_button(button);
     sync_rows(&ui.sheet_facts, &facts(&facts_list, matches!(mgr.sheet, Some(Sheet::Join { .. } | Sheet::Requires { .. }))));
-    sync_rows(&ui.sheet_warnings, &warnings.iter().map(|w| SharedString::from(told(w))).collect::<Vec<_>>());
+    sync_rows(&ui.sheet_warnings, &warnings.iter().map(SharedString::from).collect::<Vec<_>>());
     sync_rows(&ui.sheet_steps, &steps);
 }
 

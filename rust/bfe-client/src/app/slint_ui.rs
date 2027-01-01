@@ -780,7 +780,7 @@ impl SlintHost {
             self.root.set_replay_pages(pages as i32);
             self.root.set_replay_recording(browser.recording);
             if self.replay_source.changed(&browser.note) {
-                self.root.set_replay_note(super::text_language::told(&browser.note).into());
+                self.root.set_replay_note(super::text_language::shown(&browser.note));
             }
         }
         if let Some((started, last)) = &mut self.ui_trace {
@@ -879,7 +879,7 @@ impl SlintHost {
             shell.update_line.as_str()
         };
         if self.update_source.changed(update_text) {
-            self.root.set_update_text(super::text_language::told(update_text).into());
+            self.root.set_update_text(super::text_language::shown(update_text));
         }
 
         if matches!(id, ScreenId::Main | ScreenId::Profile) {
@@ -926,7 +926,7 @@ impl SlintHost {
         let editing = shell.app.profile.editing;
         self.root.set_profile_editing(editing);
         if self.profile_source.changed(&shell.app.profile.message) {
-            self.root.set_profile_note(super::text_language::told(&shell.app.profile.message).into());
+            self.root.set_profile_note(super::text_language::shown(&shell.app.profile.message));
         }
         if editing && !self.was_profile_editing {
             self.root
@@ -950,11 +950,11 @@ impl SlintHost {
                 .steam_offer
                 .paragraphs
                 .iter()
-                .map(|s| super::text_language::told(s).into())
+                .map(|s| super::text_language::shown(s))
                 .collect();
             sync_rows(&self.steam_paragraphs, &paras);
             self.root
-                .set_steam_status_text(super::text_language::told(&shell.steam_offer.status_text).into());
+                .set_steam_status_text(super::text_language::shown(&shell.steam_offer.status_text));
             self.root
                 .set_steam_status_error(shell.steam_offer.status_error);
             self.root
@@ -973,9 +973,9 @@ impl SlintHost {
             root.set_popup_notes_footer("".into());
         };
         match &shell.app.popup {
-            Some(PopupState::Notice { message }) => {
+            Some(popup @ (PopupState::Notice { .. } | PopupState::NamedNotice { .. })) => {
                 self.root.set_popup_open(true);
-                self.root.set_popup_message(super::text_language::told(message).into());
+                self.root.set_popup_message(notice_text(popup).into());
                 clear_popup_notes(&self.root, &self.popup_notes_new, &self.popup_notes_fixes);
                 self.was_popup_notes_key = None;
                 self.root.set_popup_accept_label("OK".into());
@@ -988,7 +988,7 @@ impl SlintHost {
                 selected_yes,
             }) => {
                 self.root.set_popup_open(true);
-                self.root.set_popup_message(super::text_language::told(message).into());
+                self.root.set_popup_message(super::text_language::shown(message));
                 clear_popup_notes(&self.root, &self.popup_notes_new, &self.popup_notes_fixes);
                 self.was_popup_notes_key = None;
                 self.root.set_popup_accept_label(super::text_language::caption("YES").into());
@@ -1004,7 +1004,7 @@ impl SlintHost {
                 ..
             }) => {
                 self.root.set_popup_open(true);
-                self.root.set_popup_message(super::text_language::told(message).into());
+                self.root.set_popup_message(super::text_language::shown(message));
                 clear_popup_notes(&self.root, &self.popup_notes_new, &self.popup_notes_fixes);
                 self.was_popup_notes_key = None;
                 self.root.set_popup_accept_label(super::text_language::caption(&buttons[0]).into());
@@ -1024,14 +1024,14 @@ impl SlintHost {
             }) => {
                 let label = |i: usize| super::text_language::caption(buttons.get(i).map_or("", String::as_str));
                 self.root.set_popup_open(true);
-                self.root.set_popup_message(super::text_language::told(message).into());
+                self.root.set_popup_message(super::text_language::shown(message));
                 if let Some(notes) = notes {
                     let new_rows: Vec<slint::SharedString> = notes.new_items.iter().map(|s| s.as_str().into()).collect();
                     let fix_rows: Vec<slint::SharedString> = notes.fix_items.iter().map(|s| s.as_str().into()).collect();
-                    self.root.set_popup_notes_title(super::text_language::told(&notes.title).into());
+                    self.root.set_popup_notes_title(super::text_language::shown(&notes.title));
                     sync_rows(&self.popup_notes_new, &new_rows);
                     sync_rows(&self.popup_notes_fixes, &fix_rows);
-                    self.root.set_popup_notes_footer(super::text_language::told(&notes.footer).into());
+                    self.root.set_popup_notes_footer(super::text_language::shown(&notes.footer));
                     if self.was_popup_notes_key.as_deref() != Some(notes.title.as_str()) {
                         self.was_popup_notes_key = Some(notes.title.clone());
                         self.root.set_popup_scroll_delta(0.0);
@@ -1769,6 +1769,16 @@ fn is_modifier(key: &WinitKey) -> bool {
     )
 }
 
+/// What a notice says in the player's language; a mod's names stay as their author wrote them.
+fn notice_text(popup: &PopupState) -> String {
+    match popup {
+        PopupState::NamedNotice { message, names } if message.is_empty() => names.clone(),
+        PopupState::NamedNotice { message, names } => format!("{}\n{names}", super::text_language::told(message)),
+        PopupState::Notice { message } => super::text_language::told(message),
+        _ => String::new(),
+    }
+}
+
 /// The shell's state in one line for `BFE_UI_TRACE`: the screen stack, the popup, the
 /// Instant Action page, the open dialogs and the action waiting for the client.
 fn ui_state(shell: &ShellHost) -> String {
@@ -1776,7 +1786,7 @@ fn ui_state(shell: &ShellHost) -> String {
     let app = &shell.app;
     let popup = match &app.popup {
         None => "-",
-        Some(bfe_shell::screens::PopupState::Notice { .. }) => "notice",
+        Some(bfe_shell::screens::PopupState::Notice { .. } | bfe_shell::screens::PopupState::NamedNotice { .. }) => "notice",
         Some(bfe_shell::screens::PopupState::ConfirmExit { .. }) => "confirm-exit",
         Some(bfe_shell::screens::PopupState::OnlineNotice { .. }) => "online-notice",
         Some(bfe_shell::screens::PopupState::HostClosePrompt { .. }) => "host-close",
@@ -1784,6 +1794,7 @@ fn ui_state(shell: &ShellHost) -> String {
     };
     let message = match &app.popup {
         Some(bfe_shell::screens::PopupState::Notice { message }) => message.lines().next().unwrap_or(""),
+        Some(bfe_shell::screens::PopupState::NamedNotice { message, names }) => message.lines().chain(names.lines()).next().unwrap_or(""),
         _ => "",
     };
     let settings: Vec<String> = app.ia_setup.settings.iter().map(|(id, v)| format!("{id}:{v}")).collect();

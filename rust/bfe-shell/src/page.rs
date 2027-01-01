@@ -230,7 +230,7 @@ impl Page {
                 match a.popup {
                     None => 0,
                     Some(PopupState::OnlineNotice { .. }) => 5,
-                    Some(PopupState::Notice { .. }) => 1,
+                    Some(PopupState::Notice { .. } | PopupState::NamedNotice { .. }) => 1,
                     Some(PopupState::ConfirmExit { .. }) => 2,
                     Some(PopupState::HostClosePrompt { .. }) => 3,
                     Some(PopupState::Choice { .. }) => 6,

@@ -193,6 +193,13 @@ pub enum PopupState {
         /// Centered message text displayed above the `OK` button.
         message: String,
     },
+    /// A notice with words that are never translated.
+    NamedNotice {
+        /// English of this program, translated where it is drawn. May be empty.
+        message: String,
+        /// Shown below it as it is: names a mod's author chose, or a text already in the player's language.
+        names: String,
+    },
     /// Two-button confirmation dialog (`confirmPopup`).
     ConfirmExit {
         /// Prompt text (`"EXIT TO <system>?"`, `system_name::exit_question`).

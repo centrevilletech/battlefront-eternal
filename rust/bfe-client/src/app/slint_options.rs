@@ -1,5 +1,5 @@
 //! Slint model synchronization and action dispatch for the Options screen stack.
-use super::text_language::{caption, caption_in, told};
+use super::text_language::{caption, caption_in, kept, shown, told};
 use super::{
     settings::AppSettingsStore,
     shell::{ShellHost, ShellTransition},
@@ -270,8 +270,8 @@ fn value_caption(value: &str, translate: impl FnOnce(&str) -> &str) -> slint::Sh
 }
 
 /// "ENHANCED, EQUAL-POWER PANNING": the setting, then how the sound reaches the speakers.
-fn in_parts(value: &str) -> slint::SharedString {
-    value.split_once(", ").map_or_else(|| told(value), |(style, how)| format!("{}, {}", told(style), told(how))).into()
+fn in_parts(value: &str) -> String {
+    value.split_once(", ").map_or_else(|| told(value), |(style, how)| format!("{}, {}", told(style), told(how)))
 }
 
 /// Whether a page shows tabs and a list of bindings (CONTROL OPTIONS, CONTROLLER BUTTONS).
@@ -385,7 +385,7 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
                 for item in &vis {
                     hub_rows.push(MenuRowItem {
                         id: item.id.as_str().into(),
-                        label: caption(item.label.as_str()).into(),
+                        label: shown(&item.label),
                         disabled: item.disabled,
                         ..Default::default()
                     });
@@ -415,12 +415,12 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
                     }
                     option_rows.push(OptionsRowItem {
                         id: item.id.as_str().into(),
-                        label: told(&item.label).into(),
+                        label: shown(&item.label),
                         value_text: match item.id.as_str() {
                             "pad.device" => item.value_text.as_str().into(),
-                            id if id.starts_with("speaker-") => caption_in("SPEAKER", &item.value_text).into(),
-                            "rendering" => in_parts(&item.value_text),
-                            _ => value_caption(&item.value_text, caption),
+                            id if id.starts_with("speaker-") => kept("speaker", &item.value_text, |value| caption_in("SPEAKER", value)),
+                            "rendering" => kept("parts", &item.value_text, in_parts),
+                            _ => kept("value", &item.value_text, |value| value_caption(value, caption).into()),
                         },
                         kind: map_option_kind(item),
                         fraction: item.ratio as f32,
@@ -441,7 +441,7 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
                 for tab in &tabs.tabs {
                     tabs_vec.push(OptionsTabItem {
                         id: tab.id.as_str().into(),
-                        label: caption(tab.label.as_str()).into(),
+                        label: shown(&tab.label),
                     });
                 }
             }
@@ -451,7 +451,7 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
                         cells: entry.cells[..entry.cell_count.min(4)]
                             .iter()
                             .enumerate()
-                            .map(|(i, s)| if i == 1 { super::text_language::binding_keys(s.as_str()).into() } else { caption(s.as_str()).into() })
+                            .map(|(i, s)| if i == 1 { kept("keys", s, super::text_language::binding_keys) } else { shown(s) })
                             .collect(),
                         // The hotkey rows carry no disabled flag, so none is dimmed there; the cursor still skips them here.
                         disabled: false,
@@ -504,24 +504,24 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
         sync_rows(&models.option_rows, &option_rows);
         model.set_selected_option(selected_option);
         model.set_first_option(first_option);
-        model.set_option_note(told(&option_note).into());
+        model.set_option_note(shown(&option_note));
         sync_rows(&models.tabs, &tabs_vec);
         model.set_active_tab(active_tab.into());
         model.set_selected_tab(selected_tab);
         // Only the heading belongs to the menu. The pad supplies its own name.
         let buttons = "BUTTONS: {device}";
-        let heading = match controls_heading.strip_prefix(buttons.trim_end_matches("{device}")) {
+        let heading = kept("heading", &controls_heading, |text| match text.strip_prefix(buttons.trim_end_matches("{device}")) {
             Some(device) => bfe_render::hud_model2::message::message(buttons, &[("device", &device)]),
-            None => told(&controls_heading),
-        };
-        model.set_controls_heading(heading.into());
+            None => told(text),
+        });
+        model.set_controls_heading(heading);
         sync_binding_entries(&models.binding_entries, &binding_entries);
         model.set_selected_binding(selected_binding);
         if base.id == super::page_updates::PAGE {
             if let Some((ref notes_title, ref notes)) = shell.updates_notes {
                 let new_rows: Vec<slint::SharedString> = notes.new.iter().map(|s| caption(s.as_str()).into()).collect();
                 let fix_rows: Vec<slint::SharedString> = notes.fixes.iter().map(|s| caption(s.as_str()).into()).collect();
-                model.set_notes_title(told(notes_title).into());
+                model.set_notes_title(shown(notes_title));
                 sync_rows(&models.notes_new, &new_rows);
                 sync_rows(&models.notes_fixes, &fix_rows);
             } else {
