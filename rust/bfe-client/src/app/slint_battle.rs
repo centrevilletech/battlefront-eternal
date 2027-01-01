@@ -736,10 +736,9 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
     let obj_lines: Vec<SharedString> = port
         .team_facts(model.team)
         .map(|f| {
-            f.objectives
-                .iter()
+            f.objective_lines()
                 .filter(|s| !s.is_empty())
-                .map(|s| SharedString::from(uppercase(caption(s)).as_str()))
+                .map(|s| SharedString::from(uppercase(s).as_str()))
                 .collect()
         })
         .unwrap_or_default();

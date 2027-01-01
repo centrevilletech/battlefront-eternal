@@ -117,6 +117,7 @@ pub struct Catalog {
     table_names: Vec<String>,
     selected: String,
     preferred: usize,
+    stock_objectives: bool,
 }
 
 impl Catalog {
@@ -317,6 +318,29 @@ impl Catalog {
         self.languages[..self.preferred].iter().find_map(|t| t.get(&id).map(String::as_str))
     }
 
+    /// Only an unmodified library battle in one of the standard modes uses the
+    /// shared objective wording. An overlay can replace even a familiar map.
+    pub fn set_mission(&mut self, library: bool, map: &str, mode: &str) {
+        self.stock_objectives = library && bfe_family::swbf2::map_title(map).is_some()
+            && matches!(mode, "con" | "conquest" | "ctf" | "1flag" | "eli" | "ass" | "hunt" | "xl");
+    }
+
+    pub fn objective<'a>(&'a self, key: &'a str) -> &'a str {
+        self.objective_in(super::language::active(), key)
+    }
+
+    fn objective_in<'a>(&'a self, lang: super::language::Language, key: &'a str) -> &'a str {
+        let id = text_id(key);
+        let Some((i, label)) = self.languages.iter().enumerate().find_map(|(i, table)| Some((i, table.get(&id)?.as_str()))) else {
+            return key;
+        };
+        if self.stock_objectives && i >= self.preferred && self.selected == lang.code() {
+            let text = label.trim();
+            return lang.lookup(text).or_else(|| super::captions::objective(lang, text)).unwrap_or(label);
+        }
+        label
+    }
+
     pub fn localized(&self, key: &str) -> Option<&str> { self.localized_in(super::language::active(), key) }
 
     fn localized_in(&self, lang: super::language::Language, key: &str) -> Option<&str> {
@@ -497,8 +521,31 @@ mod tests {
                 if lang.code() == "de" && text == "Camper" { assert_eq!(shown, "The files' own word"); continue; }
                 assert_eq!(bfe_family::casing::uppercase(shown, lang.code()), lang.lookup(&text.to_uppercase()).unwrap().to_uppercase(), "{}", lang.code());
             }
-            assert_ne!(catalog.localized_in(lang, "Capture all the Command Posts"), Some("Capture all the Command Posts"), "{}", lang.code());
+            catalog.set_mission(true, "kam1", "con");
+            assert_ne!(catalog.objective_in(lang, "Capture all the Command Posts"), "Capture all the Command Posts", "{}", lang.code());
         }
+    }
+
+    #[test]
+    fn authored_lines_do_not_inherit_mode_objectives() {
+        let lang = super::super::language::available().find(|lang| lang.code() == "de").unwrap();
+        let keys = ["level.kamino1.objectives.campaign.1", "level.custom.objectives.1", "label"];
+        let mut catalog = Catalog {
+            languages: vec![keys.map(|key| (text_id(key), "Survive".into())).into()],
+            table_names: vec!["english".into()],
+            ..Default::default()
+        };
+        catalog.select_language(lang.code());
+        for (library, map, mode) in [(true, "kam1", "c"), (false, "kam1", "con"), (true, "custom", "con")] {
+            catalog.set_mission(library, map, mode);
+            for key in keys {
+                assert_eq!(catalog.localized_in(lang, key), Some("Survive"), "{key}");
+                assert_eq!(catalog.objective_in(lang, key), "Survive", "{key}");
+            }
+            assert_eq!(catalog.objective_in(lang, "SPACE"), "SPACE");
+        }
+        catalog.set_mission(true, "kam1", "con");
+        assert_eq!(catalog.localized_in(lang, "label"), Some("Survive"));
     }
 
     #[test]

@@ -29,7 +29,10 @@ impl Entry {
         };
         let tape = match Tape::open(&path) {
             Ok(t) => t,
-            Err(e) => return unreadable(e.to_string()),
+            Err(e) => {
+                let reason = e.to_string();
+                return unreadable(if e.kind() == io::ErrorKind::InvalidData { caption(&reason).to_owned() } else { reason });
+            }
         };
         let h = &tape.header;
         let Some(family) = GameFamily::parse(&h.family) else {
@@ -267,6 +270,21 @@ mod tests {
             fs::remove_dir_all(&dir).unwrap();
             assert_eq!(entry.title, "yard   Eroberung");
             assert_eq!(entry.detail, "Battlefront (2004)   /   Öffentliche Punktetafel   /   SPACE");
+        });
+    }
+
+    #[test]
+    fn an_unrecognized_replay_keeps_its_name_and_explains_the_problem() {
+        crate::app::text_language::in_german(|| {
+            let dir = std::env::temp_dir().join(format!("replay-error-{}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("SPACE. {name}.bfereplay");
+            fs::write(&path, b"notatape").unwrap();
+            let entry = Entry::load(path, None);
+            fs::remove_dir_all(dir).unwrap();
+            assert_eq!(entry.title, "SPACE. {name}");
+            assert!(!entry.available);
+            assert_eq!(entry.detail, "Unbekannte Wiederholungsdatei.");
         });
     }
 

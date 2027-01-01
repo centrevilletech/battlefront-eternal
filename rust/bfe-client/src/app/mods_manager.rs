@@ -435,14 +435,19 @@ impl Progress {
 
 /// A text of a mod's option: a mod's author wrote it, unless it is one this program gives the group.
 fn option_text(group: &ModOptionGroup, text: &str) -> String {
-    if built_in_text(&group.id, text) { told(text) } else { text.to_string() }
+    if group.generated && built_in_text(&group.id, text) { told(text) } else { text.to_string() }
+}
+
+fn option_label(group: &ModOptionGroup) -> String {
+    // A detected flag's name is supplied by the mod, even one named On or Off.
+    if flag_description(group).is_some() { group.label.clone() } else { option_text(group, &group.label) }
 }
 
 /// The name of the option `id` of a mod and of its choice `value`, as the rows show them.
 fn needed_option(record: &ModRecord, id: &str, value: &str) -> Option<(String, String)> {
     let group = record.options.iter().find(|g| g.id == id)?;
     let choice = group.choices.iter().find(|c| c.id == value);
-    Some((option_text(group, &group.label), choice.map_or_else(|| value.to_string(), |c| option_text(group, &c.label))))
+    Some((option_label(group), choice.map_or_else(|| value.to_string(), |c| option_text(group, &c.label))))
 }
 
 #[derive(Clone, Debug)]
@@ -601,6 +606,7 @@ pub(super) struct ModsManager {
     /// How the newest cleanup went. It tries again what an earlier one could not clear, so
     /// nothing waits for the earlier one's answer.
     cleanup: Option<Receiver<Result<(), String>>>,
+    cleaning: bool,
     pub(super) changed: bool,
     pub(super) ctx: ModContext,
     pub(super) tab: Tab,
@@ -806,6 +812,7 @@ impl ModsManager {
             opening: None,
             reader: std::sync::Weak::new(),
             cleanup: None,
+            cleaning: false,
             changed: false,
             ctx,
             tab: Tab::Installed,
@@ -899,6 +906,7 @@ impl ModsManager {
             eprintln!("Cannot check installed mods: {error}");
         }
         self.cleanup = Some(cleanup);
+        self.cleaning = false;
         self.opening = Some(Opening { list, dropped: None, removing, listed: false, work });
     }
 
@@ -918,6 +926,7 @@ impl ModsManager {
     }
 
     pub(super) fn check_note(&self) -> Option<String> {
+        if self.cleaning { return Some(caption(CLEANING).to_owned()); }
         self.opening.as_ref().filter(|o| o.listed).map(|o| say!("Checking the files of your mods... {size} so far", size = o.work.files()))
     }
 
@@ -1084,7 +1093,7 @@ impl ModsManager {
                     .as_ref()
                     .and_then(|(req_id, req_val)| {
                         let (option, value) = needed_option(record, req_id, req_val)?;
-                        Some(say!("Set {option} to {value} to change {name}.", option, value, name = option_text(group, &group.label)))
+                        Some(say!("Set {option} to {value} to change {name}.", option, value, name = option_label(group)))
                     })
                     .unwrap_or_else(|| caption("This option depends on another setting above.").to_string())
             } else {
@@ -1101,8 +1110,8 @@ impl ModsManager {
                 }
             };
             out.push(OptionRowState {
-                section: if built_in_text(&group.id, group.section.trim()) { caption(&section).to_string() } else { section },
-                label: option_text(group, &group.label),
+                section: if group.generated && built_in_text(&group.id, group.section.trim()) { caption(&section).to_string() } else { section },
+                label: option_label(group),
                 value: option_text(group, &choice.label),
                 note,
                 changed,
@@ -1176,11 +1185,11 @@ impl ModsManager {
                         let (option, value) = needed_option(record, req_id, req_val)?;
                         Some(say!("Set {option} to {value} first.", option, value))
                     })
-                    .unwrap_or_else(|| say!("{name} is currently disabled.", name = option_text(group, &group.label)));
+                    .unwrap_or_else(|| say!("{name} is currently disabled.", name = option_label(group)));
                 (
                     record.id.clone(),
                     group.id.clone(),
-                    option_text(group, &group.label),
+                    option_label(group),
                     group.scope,
                     String::new(),
                     String::new(),
@@ -1207,7 +1216,7 @@ impl ModsManager {
                 (
                     record.id.clone(),
                     group.id.clone(),
-                    option_text(group, &group.label),
+                    option_label(group),
                     group.scope,
                     next.id.clone(),
                     option_text(group, &next.label),
@@ -1619,9 +1628,8 @@ impl ModsManager {
             if self.error_text.is_some() {
                 return true;
             }
-            if cleaning {
-                self.status = Some((caption(CLEANING).to_string(), false));
-            } else if removing {
+            self.cleaning = cleaning;
+            if cleaning || removing {
                 self.status = None;
             }
             if removing {
@@ -1643,11 +1651,12 @@ impl ModsManager {
         let cleaned = self.cleanup.as_ref().map(Receiver::try_recv);
         if let Some(result) = cleaned.filter(|result| *result != Err(TryRecvError::Empty)) {
             self.cleanup = None;
+            let cleaning = std::mem::take(&mut self.cleaning);
             changed = true;
             match result {
                 Err(_) => self.status = Some((caption("Cleanup stopped. Reopen Mods to retry.").to_string(), true)),
                 Ok(Err(error)) => self.status = Some((told(&error), true)),
-                Ok(Ok(())) if self.status.as_ref().is_some_and(|(text, _)| text == caption(CLEANING)) => {
+                Ok(Ok(())) if cleaning && self.status.is_none() => {
                     self.status = Some((caption("Cleanup complete. Your games were not touched.").to_string(), false));
                 }
                 Ok(Ok(())) => {}
@@ -3601,6 +3610,30 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_completion_survives_a_language_change() {
+        crate::app::text_language::in_german(|| {
+            let dir = temp_profile("cleanup-language");
+            let ctx = ModContext::new(&dir, &dir.join("content"));
+            let mut manager = ModsManager::empty(ctx, [true, true]);
+            let (done, rx) = mpsc::channel();
+            manager.cleanup = Some(rx);
+            let (tx, list) = mpsc::channel();
+            manager.opening = Some(Opening {
+                list, dropped: None, removing: true, listed: false, work: Default::default(),
+            });
+            tx.send(CheckedMods { installed: Ok(vec![]), cleaning: true, checked: true }).unwrap();
+            manager.poll();
+            use bfe_render::hud_model2::language;
+            language::preview(language::ALL[0]);
+            assert_eq!(manager.check_note().as_deref(), Some(CLEANING));
+            done.send(Ok(())).unwrap();
+            manager.poll();
+            assert_eq!(manager.status, Some(("Cleanup complete. Your games were not touched.".into(), false)));
+            let _ = std::fs::remove_dir_all(dir);
+        });
+    }
+
+    #[test]
     fn only_the_newest_cleanup_says_how_it_went_whichever_ends_first() {
         for earlier_ends_first in [true, false] {
             let dir = temp_profile("newest-cleanup");
@@ -4593,6 +4626,7 @@ mod tests {
             conditional_overlays: Vec::new(),
         };
         let group = |id: &str, label: &str| ModOptionGroup {
+            generated: false,
             id: id.into(),
             label: label.into(),
             section: "Audio".into(),
@@ -4641,6 +4675,7 @@ mod tests {
         };
         rec.options = vec![
             ModOptionGroup {
+                generated: false,
                 id: "sound-effects".into(),
                 label: "Sound effects".into(),
                 section: "Audio".into(),
@@ -4654,6 +4689,7 @@ mod tests {
                 ],
             },
             ModOptionGroup {
+                generated: false,
                 id: "extra-script".into(),
                 label: "Extra script".into(),
                 section: "Scripts".into(),
@@ -4664,6 +4700,7 @@ mod tests {
                 choices: vec![opt_choice("on", "On"), opt_choice("off", "Off")],
             },
             ModOptionGroup {
+                generated: false,
                 id: "unit-skin".into(),
                 label: "Trooper skin".into(),
                 section: "Skins".into(),
@@ -4751,11 +4788,30 @@ mod tests {
     }
 
     #[test]
+    fn a_manifest_can_reuse_a_detected_option_id_and_its_words() {
+        crate::app::text_language::in_german(|| {
+            use bfe_desktop::mods::options::{detect_mod_options, OPTIONS_MANIFEST};
+            let dir = temp_profile("option-manifest");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(OPTIONS_MANIFEST), br#"[{
+                "id":"hero-voice-over", "label":"Hero voice-over", "generated":true,
+                "default":"on", "choices":[{"id":"on","label":"On"}]
+            }]"#).unwrap();
+            let groups = detect_mod_options(&dir, GameFamily::Swbf2).unwrap();
+            let group = &groups[0];
+            assert_eq!(option_label(group), "Hero voice-over");
+            assert_eq!(option_text(group, &group.choices[0].label), "On");
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
     fn only_options_of_this_program_are_translated() {
         crate::app::text_language::in_german(|| {
             use bfe_desktop::mods::ModOptionChoice;
             let authored = "Archive is truncated. Keep it zipped.";
             let group = |id: &str, label: &str, section: &str, description: &str, value: &str| ModOptionGroup {
+                generated: true,
                 id: id.into(),
                 label: label.into(),
                 section: section.into(),
@@ -4781,6 +4837,7 @@ mod tests {
                 group("battles", "SPACE", "Audio", authored, "Original 2005"),
                 group("hero-voice-over", "Hero voice-over", "Battle", "Play hero voice lines during battle.", "On"),
                 group("skin-flag-space", "SPACE", "Skins", "Toggle the SPACE skin flag. Server decides online.", "Off"),
+                group("skin-flag-on", "On", "Skins", "Toggle the On skin flag. Server decides online.", "On"),
             ];
             install_record(&ctx, &rec);
             let mut manager = ModsManager::new(ctx, [true, true]);
@@ -4794,6 +4851,8 @@ mod tests {
             assert_eq!(rows[1].note, format!("{} {server}", caption("Play hero voice lines during battle.")));
             assert_ne!(rows[1].label, "Hero voice-over");
             assert_eq!(rows[2].label, "SPACE");
+            assert_eq!(rows[3].label, "On");
+            assert_eq!(rows[3].value, caption("On"));
             assert_eq!(rows[2].value, caption("Off"));
             assert!(rows[2].note.contains("SPACE") && !rows[2].note.contains("Toggle"), "{}", rows[2].note);
 

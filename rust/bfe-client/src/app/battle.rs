@@ -236,6 +236,7 @@ pub struct OnlineAdmission {
     /// The root the scene was read from, held from the moment it was composed for the battle's
     /// life.
     played: bfe_content::mods::HeldRoot,
+    library: bool,
 }
 
 impl OnlineAdmission {
@@ -1200,6 +1201,7 @@ impl LiveSpawnPort {
                     side: side1.to_string(),
                     name: name1.to_string(),
                     logo: logo1.to_string(),
+                    translate_objectives: false,
                     objectives: vec![objective_text.clone()],
                     reinforcements: 150,
                 },
@@ -1207,6 +1209,7 @@ impl LiveSpawnPort {
                     side: side2.to_string(),
                     name: name2.to_string(),
                     logo: logo2.to_string(),
+                    translate_objectives: false,
                     objectives: vec![objective_text],
                     reinforcements: 150,
                 },
@@ -2404,6 +2407,7 @@ impl BattleController {
         let leaving = super::leaving::LeavingFeed::load(&battle_root, &map_id);
         let mut battle = Self::finish_init(
             &battle_root,
+            battle_root == super::instant::content_root(content_dir, family).as_ref(),
             BattleAuthority::InstantAction {
                 request,
                 playlist_index,
@@ -2562,6 +2566,7 @@ impl BattleController {
                 endpoint,
                 graphics,
                 gate,
+                library: played.root == content_dir,
                 played,
             });
         };
@@ -2582,6 +2587,7 @@ impl BattleController {
             endpoint,
             graphics,
             gate,
+            library: played.root == content_dir,
             played,
         })
     }
@@ -2623,6 +2629,7 @@ impl BattleController {
             endpoint,
             graphics,
             gate: _,
+            library,
             played,
         } = prepared;
         let graphics = graphics.ok_or("a battle sat out has no scene")?;
@@ -2666,6 +2673,7 @@ impl BattleController {
         let leaving = super::leaving::LeavingFeed::load(root.as_ref(), &map_id);
         let mut battle = Self::finish_init(
             root.as_ref(),
+            library,
             BattleAuthority::Online {
                 launch,
                 server_name: bfe_desktop::presence::server_name(&server_info.name),
@@ -2709,6 +2717,7 @@ impl BattleController {
     ///   Instant Action and `PLAYER LIST` in Online), and `ChatController`.
     async fn finish_init(
         family_root: &Path,
+        library: bool,
         authority: BattleAuthority,
         mut scene: Scene,
         mut spawn_port: LiveSpawnPort,
@@ -2747,7 +2756,10 @@ impl BattleController {
             };
             spawn_ctrl.view.assets = BattleUiAssets::from_surface(&surface);
         }
-        for (team,objectives) in spawn_port.teams.iter_mut().zip(&scene.spawn_objectives) {team.objectives.clone_from(objectives);}
+        for (team, objectives) in spawn_port.teams.iter_mut().zip(&scene.spawn_objectives) {
+            team.objectives.clone_from(objectives);
+            team.translate_objectives = library && family == GameFamily::Swbf1;
+        }
         spawn_port.post_vehicles=std::mem::take(&mut scene.spawn_vehicles);
         if is_online {
             spawn_port.sync_team_permission(authority.receiver());
@@ -2806,7 +2818,11 @@ impl BattleController {
         let mission_screen = match &authority {
             BattleAuthority::InstantAction { family:GameFamily::Swbf2, map_id, mode, .. }
             | BattleAuthority::Online { family:GameFamily::Swbf2, map_id, mode, .. } =>
-                Some(Box::new(screens::Live::admit(&mut scene, family_root, map_id, mode, &settings.player.profile_name).await?)),
+            {
+                let mut live = screens::Live::admit(&mut scene, family_root, map_id, mode, &settings.player.profile_name).await?;
+                live.screens.catalog.set_mission(library, map_id, mode);
+                Some(Box::new(live))
+            }
             _ => None,
         };
         scene.loading_step().await;

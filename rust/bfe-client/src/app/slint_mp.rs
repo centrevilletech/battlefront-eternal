@@ -70,6 +70,30 @@ use bfe_shell::screens::{host, match_pages, picker, HostControl, MultiplayerKind
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
 
+struct MapOptionsKey {
+    language: usize,
+    maps: Vec<(String, bool)>,
+}
+
+fn map_options_changed<'a>(
+    previous: &mut Option<MapOptionsKey>, language: usize, maps: impl Iterator<Item = (&'a str, bool)> + Clone,
+) -> bool {
+    if let Some(old) = previous {
+        let mut saved = old.maps.iter();
+        let same = maps.clone().all(|(name, custom)| {
+            saved.next().is_some_and(|(previous, flag)| previous == name && *flag == custom)
+        });
+        if old.language == language && same && saved.next().is_none() {
+            return false;
+        }
+    }
+    *previous = Some(MapOptionsKey {
+        language,
+        maps: maps.map(|(name, custom)| (name.to_owned(), custom)).collect(),
+    });
+    true
+}
+
 /// The persistent list models behind `MpModel`'s repeaters. Each is created once and set into the
 /// global once; every sync updates it in place with `sync_rows`, so delegates (and the hover, press
 /// and double-click state they carry) live as long as their row does.
@@ -100,7 +124,7 @@ pub(super) struct MpModels {
     pub(super) preview_still: Option<(String, bool)>,
     /// Map count the filter's map options were built for: the extracted-map list only changes
     /// with the content index, so it is rebuilt when that count changes, not every frame.
-    pub(super) map_options_key: Option<(usize, usize)>,
+    map_options_key: Option<MapOptionsKey>,
     /// What the line over the server list counts: language, servers, players, filtered out.
     pub(super) counts: Option<(usize, [usize; 3])>,
     /// Sponsored servers' logos, loaded off the interface thread.
@@ -1007,9 +1031,8 @@ impl SlintHost {
             mp.set_search_value(filters.name.clone().into());
         }
 
-        // Map filter options: ALL MAPS + extracted maps. The list follows the content index, so
-        // its labels are built only when the map count changes; the selection is found without
-        // building anything.
+        // A different mod can replace a map without changing the number of maps.
+        // Compare the visible sources in order without building labels on a still page.
         let extracted = || {
             shell
                 .app
@@ -1021,7 +1044,11 @@ impl SlintHost {
         let map_idx = extracted()
             .position(|m| m.has_browser_id(&filters.map))
             .map_or(0, |at| at + 1);
-        if self.mp_models.map_options_key != Some((shell.app.data.maps.len(), bfe_render::hud_model2::language::active().index())) {
+        if map_options_changed(
+            &mut self.mp_models.map_options_key,
+            bfe_render::hud_model2::language::active().index(),
+            extracted().map(|m| (m.name.as_str(), m.mod_id.is_some())),
+        ) {
             let choices = |labels: &[&str]| -> ModelRc<SharedString> {
                 ModelRc::new(VecModel::from(labels.iter().map(|label| browser_label(label)).collect::<Vec<_>>()))
             };
@@ -1033,7 +1060,6 @@ impl SlintHost {
                 .chain(extracted().map(|m| map_label(&m.name.to_uppercase(), m.mod_id.is_some())))
                 .collect();
             sync_rows(&self.mp_models.map_options, &labels);
-            self.mp_models.map_options_key = Some((shell.app.data.maps.len(), bfe_render::hud_model2::language::active().index()));
         }
         mp.set_map_index(map_idx as i32);
 
@@ -1940,6 +1966,18 @@ pub(super) fn playlist_scenario_cell(title: &str, rule: &str, label: &str) -> St
 #[cfg(test)]
 mod tests {
     use super::playlist_scenario_cell;
+
+    #[test]
+    fn map_options_follow_the_extracted_names_and_their_origin() {
+        let mut key = None;
+        let mut changed = |lang, maps: &[(&str, bool)]| super::map_options_changed(&mut key, lang, maps.iter().copied());
+        assert!(changed(0, &[("One", true)]));
+        assert!(!changed(0, &[("One", true)]));
+        assert!(changed(0, &[("Two", true)]));
+        assert!(changed(0, &[("Two", false)]));
+        assert!(changed(1, &[("Two", false)]));
+        assert!(changed(1, &[]));
+    }
 
     #[test]
     fn the_game_picker_names_the_games_in_the_chosen_language() {

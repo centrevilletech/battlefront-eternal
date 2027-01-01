@@ -514,8 +514,12 @@ impl<'a> Painter<'a> {
     /// border on every side, in nine pieces whose edges are the border wide and take as many
     /// of the picture's pixels.
     pub fn bordered(&mut self, w: &Widget, color: Color) {
+        self.bordered_at(w, w.rect, color);
+    }
+
+    pub(super) fn bordered_at(&mut self, w: &Widget, rect: [f64; 4], color: Color) {
         let texture = self.art(&w.bitmap);
-        let [x, y, width, height] = w.rect;
+        let [x, y, width, height] = rect;
         if texture == 0 || width <= 0. || height <= 0. {
             return;
         }

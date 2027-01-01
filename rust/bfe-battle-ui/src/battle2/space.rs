@@ -151,7 +151,7 @@ fn strip(p: &mut Painter<'_>, opacity: f32, text: std::fmt::Arguments<'_>) {
         let english = bfe_render::hud_model2::language::active().code() == "en";
         if !english && w.word_break && w.text_box[0] > 0. && !super::paint::native_caption(p, w, None, text, Some(w.text_box[0])) {
             let (setting, rows, rect) = grown(p, w, strip.rect, text);
-            p.bordered(&bfe_render::hud_model2::Widget { rect, ..strip.clone() }, background);
+            p.bordered_at(strip, rect, background);
             p.set_wrapped(setting, rows, color, text);
             p.glyph_limit = labels;
             return;

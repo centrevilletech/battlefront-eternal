@@ -174,7 +174,12 @@ fn read_manifest(path: &Path) -> Result<Vec<ModOptionGroup>, String> {
         ManifestDoc::List(v) => v,
         ManifestDoc::Wrapped { options } => options,
     };
-    Ok(groups.into_iter().filter(|g| !g.id.is_empty() && !g.choices.is_empty()).collect())
+    // A manifest cannot opt into the game's label translations, even if it
+    // contains a copy of a previously detected option.
+    let mut groups = groups;
+    groups.retain(|g| !g.id.is_empty() && !g.choices.is_empty());
+    for group in &mut groups { group.generated = false; }
+    Ok(groups)
 }
 
 fn choice(
@@ -205,6 +210,7 @@ fn detect_sound_effects(
     let target = "data/_lvl_pc/sound/common.bnk".to_string();
     if let Some(og_src) = lvl_pc_files.get("sound/common_og.bnk") {
         return Some(ModOptionGroup {
+            generated: true,
             id: "sound-effects".into(),
             label: "Sound effects".into(),
             section: "Audio".into(),
@@ -241,6 +247,7 @@ fn detect_sound_effects(
         rest.ends_with(".bnk").then_some(exact.clone())
     }) {
         return Some(ModOptionGroup {
+            generated: true,
             id: "sound-effects".into(),
             label: "Sound effects".into(),
             section: "Audio".into(),
@@ -275,6 +282,7 @@ fn detect_sound_effects(
     }
     // Companion configurator package without bundled stock copies: revert via the base library.
     Some(ModOptionGroup {
+        generated: true,
         id: "sound-effects".into(),
         label: "Sound effects".into(),
         section: "Audio".into(),
@@ -340,6 +348,7 @@ fn detect_voice_over(
             })
             .collect();
         return Some(ModOptionGroup {
+            generated: true,
             id: "clone-voice-over".into(),
             label: "Battle voice-over".into(),
             section: "Audio".into(),
@@ -379,6 +388,7 @@ fn detect_voice_over(
             })
             .collect();
         return Some(ModOptionGroup {
+            generated: true,
             id: "clone-voice-over".into(),
             label: "Battle voice-over".into(),
             section: "Audio".into(),
@@ -430,6 +440,7 @@ fn detect_voice_over(
         })
         .collect();
     Some(ModOptionGroup {
+        generated: true,
         id: "clone-voice-over".into(),
         label: "Battle voice-over".into(),
         section: "Audio".into(),
@@ -462,6 +473,7 @@ fn battle_toggle_group(
     default_on: bool,
 ) -> ModOptionGroup {
     ModOptionGroup {
+        generated: true,
         id: id.into(),
         label: label.into(),
         section: "Battle".into(),
@@ -627,6 +639,7 @@ fn detect_hud_layout(all_files: &BTreeMap<String, String>) -> Option<ModOptionGr
         choices[0].id.clone()
     };
     Some(ModOptionGroup {
+        generated: true,
         id: "hud-layout".into(),
         label: "HUD layout".into(),
         section: "Interface".into(),
@@ -657,6 +670,7 @@ fn detect_shader_patch_look(all_files: &BTreeMap<String, String>) -> Option<ModO
     );
     off.omit_prepared = vec![SHADER_PATCH_LOOK_FILE.to_string()];
     Some(ModOptionGroup {
+        generated: true,
         id: SHADER_PATCH_LOOK_OPTION.into(),
         label: "Shader Patch look".into(),
         section: "Visuals".into(),
@@ -680,6 +694,7 @@ fn detect_user_script_9(lvl_pc_files: &BTreeMap<String, String>) -> Option<ModOp
     let target = "data/_lvl_pc/user_script_9.lvl".to_string();
     if lvl_pc_files.contains_key("user_script_9.lvl") {
         return Some(ModOptionGroup {
+            generated: true,
             id: "user-script-9".into(),
             label: "Extra unit script".into(),
             section: "Scripts".into(),
@@ -1003,6 +1018,7 @@ fn build_faction_group(
     }
 
     Some(ModOptionGroup {
+        generated: true,
         id: spec.id.into(),
         label: spec.label.into(),
         section: "Skins".into(),
@@ -1033,6 +1049,7 @@ fn build_known_skin_toggle(
         "off"
     };
     Some(ModOptionGroup {
+        generated: true,
         id: id.into(),
         label: label.into(),
         section: "Skins".into(),
@@ -1086,6 +1103,7 @@ fn build_hero_group(
         ));
     }
     Some(ModOptionGroup {
+        generated: true,
         id: id.into(),
         label: label.into(),
         section: "Hero Skins".into(),
@@ -1116,6 +1134,7 @@ fn build_vehicle_group(
         "mod-pack"
     };
     Some(ModOptionGroup {
+        generated: true,
         id: id.into(),
         label: label.into(),
         section: "Vehicles".into(),
@@ -1165,6 +1184,7 @@ fn build_unknown_flag_group(
             "on"
         };
         ModOptionGroup {
+            generated: true,
             id,
             label,
             section: "Skins".into(),
@@ -1184,6 +1204,7 @@ fn build_unknown_flag_group(
             "off"
         };
         ModOptionGroup {
+            generated: true,
             id,
             label,
             section: "Skins".into(),
@@ -1483,8 +1504,9 @@ const SERVER_FLAG: &str = "Toggle the {name} skin flag. Server decides online.";
 /// The sentence this program wrote as the description of a flag without a friendly name, with
 /// `{name}` for the group's label, which is the mod's own name for the flag.
 pub fn flag_description(group: &ModOptionGroup) -> Option<&'static str> {
+    if !group.generated || !group.id.starts_with(UNKNOWN_FLAG) { return None; }
     let known = |sentence: &&str| group.description == sentence.replace("{name}", &group.label);
-    [LOOK_FLAG, SERVER_FLAG].into_iter().find(known).filter(|_| group.id.starts_with(UNKNOWN_FLAG))
+    [LOOK_FLAG, SERVER_FLAG].into_iter().find(known)
 }
 
 fn detect_skinchanger_options(
@@ -2086,6 +2108,7 @@ mod tests {
     fn applies_prepared_option_deltas_from_receipt() {
         let dir = temp_dir("receipt");
         let mut groups = vec![ModOptionGroup {
+            generated: true,
             id: "hud-layout".into(),
             label: "HUD layout".into(),
             section: "Interface".into(),

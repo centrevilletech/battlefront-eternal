@@ -98,6 +98,11 @@ fn chat_beside_a_burst_of_kills_costs_no_allocation_per_frame() {
         br#"{"file":"1playerhud","entries":[{"name":"MultilineText","values":["notes"],"children":[
             {"name":"position","values":[10,60]},{"name":"Rect","values":[500,150]},{"name":"NumLines","values":[8]},
             {"name":"EventText","values":["player1.message"]}]},
+            {"name":"BorderedBox","values":["strip"],"children":[
+                {"name":"Rect","values":[220,36,"Center","Center"]},
+                {"name":"text","values":["hint"],"children":[
+                    {"name":"TextBox","values":[0.2,0.05]},{"name":"TextBreak","values":["Word"]},
+                    {"name":"EventText","values":["player1.tooltips"]}]}]},
             {"name":"group","values":["player1jetpackbar"],"children":[{"name":"position","values":[4,280]},
             {"name":"BarBitmap","values":["fuel"],"children":[{"name":"EventValue","values":["player1.jetFuelFraction"]},
             {"name":"BitmapRect","values":[15,186]}]}]}]}"#
@@ -128,6 +133,12 @@ fn chat_beside_a_burst_of_kills_costs_no_allocation_per_frame() {
     let team = |id| Team { id, name: Caption::Literal("Cedar"), icon: "", score: 0, target: None, reinforcements: None, show_score: false, bleed: 0. };
     let view = BattleView {
         events: &events,
+        // Force the expanded bordered strip when the language changes.
+        body: Some(Body {
+            subject: Subject::default(), role: Role::Trooper, health: Gauge::default(), stamina: Gauge::default(),
+            exhausted: false, blocking: false, map: [Sample::steady(0.5); 2], yaw: Sample::default(), slots: [None; 2], reticle: "",
+        }),
+        enter_prompt: Some(Caption::Literal(&long)),
         ..BattleView::for_hero_assault(400, Phase::Playing, (4, 1), Caption::Literal("Marsh"), "", [team(1), team(2)])
     };
     for (enhanced, tracked) in [(false, false), (false, true), (true, false), (true, true)] {
