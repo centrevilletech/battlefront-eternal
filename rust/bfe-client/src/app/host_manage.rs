@@ -519,16 +519,16 @@ mod tests {
             }
         }
     }
-}
 
-#[test]
-fn managed_mod_maps_keep_their_own_titles() {
-    super::text_language::in_german(|| {
-        let map = picker::PickMap {
-            family: GameFamily::Swbf1, id: "qq1".into(), name: "SPACE".into(), label_color: None,
-            title: String::new(), line: String::new(), eras: Vec::new(), modes: Vec::new(),
-            mod_name: Some("Example".into()), picture: None,
-        };
-        assert_eq!(words("qq1:rep", &[map]).0, "SPACE");
-    });
+    #[test]
+    fn managed_mod_maps_keep_their_own_titles() {
+        crate::app::text_language::in_german(|| {
+            let map = picker::PickMap {
+                family: GameFamily::Swbf1, id: "qq1".into(), name: "SPACE".into(), label_color: None,
+                title: String::new(), line: String::new(), eras: Vec::new(), modes: Vec::new(),
+                mod_name: Some("Example".into()), picture: None,
+            };
+            assert_eq!(words("qq1:rep", &[map]).0, "SPACE");
+        });
+    }
 }

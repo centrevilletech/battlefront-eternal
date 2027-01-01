@@ -4749,10 +4749,10 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
 
-#[test]
-fn a_script_name_can_contain_the_mod_placeholder() {
-    let shown = plain_reason("East. {mod}: listed by West but not in its mission.lvl");
-    assert!(shown.starts_with("East. {mod} is listed by West"), "{shown}");
+    #[test]
+    fn a_script_name_can_contain_the_mod_placeholder() {
+        let shown = plain_reason("East. {mod}: listed by West but not in its mission.lvl");
+        assert!(shown.starts_with("East. {mod} is listed by West"), "{shown}");
+    }
 }
