@@ -4,10 +4,7 @@
 //! their characters pass through.
 use crate::language;
 use bfe_family::casing;
-
-fn turkish() -> bool {
-    language() == "tr"
-}
+pub use bfe_family::casing::{lower_char, upper_char};
 
 /// Translated text in capitals. Names a player or a host chose keep their own letters.
 pub fn upper(text: &str) -> String {
@@ -18,16 +15,12 @@ pub fn lower(text: &str) -> String {
     casing::lowercase(text, language())
 }
 
-/// The same for one character, without an allocation.
-pub fn upper_char(c: char) -> std::char::ToUppercase {
-    if c == 'i' && turkish() { 'İ' } else { c }.to_uppercase()
+/// The characters of `text` with what [`upper_char`] and [`lower_char`] need to know of each.
+pub fn letters(text: &str) -> impl Iterator<Item = (char, bool)> + '_ {
+    casing::letters(text, language() == "tr")
 }
 
-pub fn lower_char(c: char) -> std::char::ToLowercase {
-    match c {
-        'I' if turkish() => 'ı',
-        'İ' if turkish() => 'i',
-        _ => c,
-    }
-    .to_lowercase()
+/// The characters of `text` in capitals, without an allocation.
+pub fn upper_chars(text: &str) -> impl Iterator<Item = char> + '_ {
+    letters(text).flat_map(casing::upper_char)
 }

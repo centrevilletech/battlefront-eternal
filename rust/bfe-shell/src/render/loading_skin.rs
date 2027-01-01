@@ -145,11 +145,11 @@ impl<'a> LoadingSkin<'a> {
         let upper = self.look != LookId::Bf2;
         let shouted = !upper && !text.chars().any(char::is_lowercase);
         let mut start = true;
-        text.chars().flat_map(move |ch| {
+        bfe_text::letters(text).flat_map(move |(ch, own)| {
             let lower = shouted && !start;
             start = !ch.is_alphanumeric() && ch != '\'';
-            let raised = upper.then(|| bfe_text::upper_char(ch)).into_iter().flatten();
-            let lowered = lower.then(|| bfe_text::lower_char(ch)).into_iter().flatten();
+            let raised = upper.then(|| bfe_text::upper_char((ch, own))).into_iter().flatten();
+            let lowered = lower.then(|| bfe_text::lower_char((ch, own))).into_iter().flatten();
             raised.chain(lowered).chain((!upper && !lower).then_some(ch))
         })
     }

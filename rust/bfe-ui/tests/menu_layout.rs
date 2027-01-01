@@ -101,7 +101,7 @@ fn translate(lang: u8, key: &str) -> &'static str {
         (2, "NEXT BATTLE") => "PROCHAINE BATAILLE",
         (2, "TABLE") => "TABLEAU",
         (2, "DETAILS") => "DÉTAILS",
-        (2, "AWARDS") => "DISTINCTIONS",
+        (2, "AWARDS") => "RÉCOMPENSES",
         (2, "DONE") => "TERMINÉ",
         (2, "HOST A SERVER") => "HÉBERGER UN SERVEUR",
         (2, "SESSION NAME:") => "NOM DE LA SESSION :",

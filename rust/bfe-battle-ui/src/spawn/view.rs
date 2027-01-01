@@ -767,7 +767,7 @@ impl ClassicSpawnView {
         for obj in facts.objective_lines() {
             let start = self.scratch_utf16.len();
             let mut units = [0; 2];
-            for c in obj.chars().flat_map(bfe_text::upper_char) {
+            for c in bfe_text::upper_chars(obj) {
                 self.scratch_utf16.extend_from_slice(c.encode_utf16(&mut units));
             }
             let end = self.scratch_utf16.len();
@@ -1063,7 +1063,7 @@ impl ClassicSpawnView {
 
 fn append_caption(out: &mut Vec<u16>, name: &str) {
     let mut units = [0; 2];
-    for c in bfe_render::hud_model2::captions::caption(name).chars().flat_map(bfe_text::upper_char) {
+    for c in bfe_text::upper_chars(bfe_render::hud_model2::captions::caption(name)) {
         out.extend_from_slice(c.encode_utf16(&mut units));
     }
 }

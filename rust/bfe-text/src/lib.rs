@@ -9,7 +9,7 @@ mod faces;
 
 pub use atlas::{advance, begin_frame, cluster, glyph, hidden, joins, read_pixels, width, with_pixels, Drawn, SIDE};
 pub use breaks::{breaks, words};
-pub use case::{lower, lower_char, upper, upper_char};
+pub use case::{letters, lower, lower_char, upper, upper_char, upper_chars};
 pub use faces::{cjk, cjk_family, cjk_file, SAIRA, SMALL, SMALL_FAMILIES};
 
 use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};

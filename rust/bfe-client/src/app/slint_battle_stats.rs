@@ -470,7 +470,9 @@ pub(super) fn sync(
     screen.set_players_label(art.word("game.pause.playerlist", "Player List"));
     screen.set_awards_label(art.word("ifs.stats.awards", "Awards"));
     screen.set_medals_label(art.word("ifs.stats.medals", "Medals"));
-    screen.set_name_label(art.word("ifs.MPLobby.name_header", "Name"));
+    // A player's name: some languages have another word for a thing's.
+    let name = || uppercase(&super::text_language::caption_in("PLAYER", "NAME")).into();
+    screen.set_name_label(if art.words.contains_key("ifs.MPLobby.name_header") { art.word("ifs.MPLobby.name_header", "Name") } else { name() });
     screen.set_team_label(art.word("ifs.MPLobby.team_header", "Team"));
     screen.set_kills_label(art.word("ifs.Stats.kills", "Kills"));
     screen.set_ping_label(art.word("ifs.MPLobby.ping_header", "Ping"));
@@ -811,8 +813,9 @@ mod tests {
     #[test]
     fn complete_catalogues_cover_battle_text() {
         use bfe_battle_ui::scoreboard::{AWARDS, PERSONAL, PERSONAL_2005};
-        use bfe_render::hud_model2::{captions::KILL, language};
+        use bfe_render::hud_model2::{captions::{KILL, KILL_2005}, language};
         let mut keys = std::collections::BTreeSet::from(KILL);
+        keys.extend(KILL_2005);
         for (_, text) in WORDS.iter().chain(&MEDAL_WORDS).chain(&AWARDS).chain(&PERSONAL).chain(&PERSONAL_2005) {
             if !text.is_empty() { keys.insert(text); }
         }

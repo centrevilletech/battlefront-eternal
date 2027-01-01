@@ -16,7 +16,7 @@ use std::{
 
 /// Sentences of the other crates that stay English, by how they begin: the account commands
 /// answer in a terminal, products keep their names, and the rest only reach a log or a file.
-const UNSEEN: [&str; 34] = [
+const UNSEEN: [&str; 33] = [
     "Invalid {}: {e}",
     "Failed reading {}",
     "NVIDIA DLSS",
@@ -34,7 +34,6 @@ const UNSEEN: [&str; 34] = [
     "Enter one line for the reviewing",
     "Invitation issued.",
     "ANGLE (",
-    "PLAYER 1",
     "Unsupported binary VDF",
     "Unsupported ZIP compression method",
     "Unsupported archive compression method",
