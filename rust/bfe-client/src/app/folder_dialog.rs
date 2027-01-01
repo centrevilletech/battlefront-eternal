@@ -230,8 +230,8 @@ fn choose_native(kind: Kind) -> Result<Option<PathBuf>, String> {
         let unref: libloading::Symbol<unsafe extern "C" fn(*mut c_void)> =
             gtk.get(b"g_object_unref\0").map_err(|e| e.to_string())?;
         let title = CString::new(caption(kind.title())).unwrap();
-        let accept = CString::new(caption(if kind == Kind::ExportFile { "Save" } else { "Open" })).unwrap();
-        let cancel = CString::new(caption("Cancel")).unwrap();
+        let accept = CString::new(format!("_{}", caption(if kind == Kind::ExportFile { "Save" } else { "Open" }))).unwrap();
+        let cancel = CString::new(format!("_{}", caption("Cancel"))).unwrap();
         // GTK_FILE_CHOOSER_ACTION_OPEN = 0, SAVE = 1, SELECT_FOLDER = 2.
         let dialog = new(
             title.as_ptr(),
