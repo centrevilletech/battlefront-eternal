@@ -3696,7 +3696,7 @@ impl BattleController {
     fn refresh_flight_caption(&mut self, settings: &AppSettingsStore) {
         let strings = self.scene.online.as_ref().map(|replicas| &replicas.hud.strings);
         let caption = super::control_strings::flight_caption(self.pad_takeoff, self.authority.family(), &settings.interface, |key| {
-            strings?.get(&bfe_content::odf::fnv(key)).map(String::as_str)
+            strings?.get(&bfe_content::odf::fnv(key)).filter(|_| super::text_language::code() == "en").map(String::as_str)
         });
         self.scene.set_flight_hud_key(&caption);
     }

@@ -632,7 +632,7 @@ impl UpdateUi {
             _ if !s.not_yet_here.is_empty() => say!("{version} IS OUT; ITS BUILD FOR THIS COMPUTER IS ON ITS WAY AND INSTALLS BY ITSELF", version = display_version(&s.not_yet_here).to_uppercase()),
             _ => "LOOKS FOR A NEW VERSION NOW".to_string(),
         };
-        rows.push(OptionRow::action("check", "CHECK NOW", "CHECK", &note, "update-check"));
+        rows.push(OptionRow::action("check", "CHECK NOW", &super::text_language::caption_in("BUTTON", "CHECK"), &note, "update-check"));
         let automatic_note = if s.launcher_managed {
             if automatic {
                 "THE GAME CHECKS FOR NEW VERSIONS AT START AND EVERY HALF HOUR; INSTALL UPDATES IN THE LAUNCHER THAT STARTED THE GAME"

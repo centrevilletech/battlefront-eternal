@@ -39,7 +39,7 @@ export global Theme {
     public pure function localized(text: string) -> string {
         return Theme.text-language != "en" && Theme.localized-label(text) != "" ? Theme.localized-label(text) : text;
     }
-    // A word with several meanings has an entry for each: "TOUCH: FIRE", "PAGE: Next". Without one it
+    // A word with several meanings has an entry for each: "TOUCH: FIRE", "KEY: SPACE". Without one it
     // is translated like any other.
     public pure function localized-in(context: string, text: string) -> string {
         return Theme.text-language == "en" || Theme.localized-label(context + ": " + text) == ""

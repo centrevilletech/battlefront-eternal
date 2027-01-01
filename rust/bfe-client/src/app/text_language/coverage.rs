@@ -249,7 +249,7 @@ fn every_text_the_menus_show_is_in_each_complete_catalogue() {
             let mut plural = false;
             for (at, text) in literals(&source) {
                 let call = source[..at].trim_end_matches(|c: char| c.is_whitespace() || c == '&');
-                // `caption_in("PAGE", "Next")`: the first text says which of its meanings the second has.
+                // `caption_in("STEP", "Next")`: the first text says which of its meanings the second has.
                 if call.ends_with("caption_in(") || call.ends_with("localized-in(") { word_of = Some(text); continue; }
                 if let Some(place) = word_of.take() {
                     if call.ends_with("\",") { add(&path, &source, at, format!("{place}: {text}")); continue; }

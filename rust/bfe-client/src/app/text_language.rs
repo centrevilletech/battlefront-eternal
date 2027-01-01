@@ -80,15 +80,28 @@ pub(crate) fn gameplay_rules(rules: impl IntoIterator<Item = (Rule, bool)>) -> S
 
 /// The keys of a binding as the player's keyboard prints them ("KEY: SPACE" in a catalogue, since
 /// "SPACE" alone is also where battles are fought). A letter is its own name.
-pub(super) fn binding_keys(keys: &str) -> String {
+pub(crate) fn binding_keys(keys: &str) -> String {
     binding_keys_in(language::active(), keys)
+}
+
+/// Words the prepared 2005 tables hold in the language on screen. Their English says "SPACEBAR"
+/// where a catalogue knows the key, so another language asks the catalogue instead.
+pub(crate) fn table_words<'a>(catalog: &'a Catalog, key: &str) -> Option<&'a str> {
+    if language::active().code() == "en" { catalog.localized(key) } else { catalog.preferred(key) }
 }
 
 fn binding_keys_in(lang: language::Language, keys: &str) -> String {
     if lang.code() == "en" { return keys.to_owned(); }
     keys.split(", ").map(|key| {
         let plain = match key { "PAGEUP" => "PAGE UP", "PAGEDOWN" => "PAGE DOWN", "RETURN" | "KP_ENTER" => "ENTER", other => other };
-        lang.lookup(&format!("KEY: {plain}")).unwrap_or_else(|| if key.len() == 1 { key } else { translated_for(lang, key) })
+        let name = |key: &str| lang.lookup(&format!("KEY: {key}")).map(str::to_owned);
+        // The two of a pair: "LEFT ALT".
+        let side = |start: &str, both: &str| {
+            let key = name(plain.strip_prefix(start)?)?;
+            Some(bfe_render::hud_model2::message::fill(lang.lookup(both)?, &[("key", &key)]))
+        };
+        name(plain).or_else(|| side("LEFT ", "LEFT {key}")).or_else(|| side("RIGHT ", "RIGHT {key}"))
+            .unwrap_or_else(|| if key.len() == 1 { key } else { translated_for(lang, key) }.to_owned())
     }).collect::<Vec<_>>().join(", ")
 }
 
@@ -145,10 +158,71 @@ mod tests {
         assert_eq!(german.code(), "de");
         assert_eq!(binding_keys_in(german, "SPACE, W, PAGEUP, MOUSE BUTTON 1"), "LEERTASTE, W, BILD AUF, LINKE MAUSTASTE");
         assert_eq!(translated_for(german, "SPACE"), "WELTRAUM");
+        assert_eq!(binding_keys_in(german, "LEFT ALT, RIGHT SHIFT"), "ALT LINKS, UMSCHALT RECHTS");
         // A word with two meanings has two entries; one with a single meaning needs no second.
-        assert_eq!((meaning(german, "PAGE", "Next"), translated_for(german, "Next")), ("Weiter".into(), "Danach"));
+        assert_eq!((meaning(german, "STEP", "Next"), translated_for(german, "Next")), ("Danach".into(), "Weiter"));
         assert_eq!(meaning(german, "SPEAKER", "ALL IN TURN"), translated_for(german, "ALL IN TURN"));
-        assert_eq!(meaning(language::ALL[0], "PAGE", "Next"), "Next");
+        assert_eq!(meaning(language::ALL[0], "STEP", "Next"), "Next");
+    }
+
+    /// "SPACE" alone is a battle among the stars: no control may show that word for its key.
+    #[test]
+    fn a_key_is_never_named_after_the_battles_in_space() {
+        use bfe_family::GameFamily::{Swbf1, Swbf2};
+        use bfe_interface::{default_flight_bindings, hotkeys::{hotkey_rows_for, tabs_for, ControlContext}, player_bindings};
+        let settings = bfe_interface::Settings::new();
+        for lang in language::ALL.iter().copied().filter(|lang| lang.code() != "en" && lang.complete()) {
+            let [key, battle] = ["KEY: SPACE", "SPACE"].map(|text| lang.lookup(text).unwrap());
+            if key == battle { continue; }
+            let mut with_space = Vec::new();
+            for game in [Swbf1, Swbf2] {
+                for tab in tabs_for(game) {
+                    let bindings = match ControlContext::from_tab(tab.id) {
+                        Some(ControlContext::Starfighter) if game == Swbf1 => default_flight_bindings(),
+                        Some(context) if game == Swbf2 => context.bindings(&settings),
+                        _ => player_bindings(None),
+                    };
+                    for row in hotkey_rows_for(game, tab.id, &bindings, &Default::default()) {
+                        for (plain, shown) in row.keys.split(", ").zip(binding_keys_in(lang, &row.keys).split(", ")) {
+                            if !plain.contains("SPACE") { continue; }
+                            let right = if plain == "SPACE" { shown == key } else { shown != plain && !shown.contains(battle) };
+                            assert!(right, "{} {game:?} {}: {shown}", lang.code(), row.label);
+                            with_space.push(row.label.clone());
+                        }
+                    }
+                }
+            }
+            for label in ["BRAKE:", "JUMP:", "DIVE:", "JETPACK:"] {
+                assert!(with_space.iter().any(|row| row == label), "{label} {with_space:?}");
+            }
+            // What the prompts of both games name their key with.
+            for name in [bfe_interface::key_name("Space"), bfe_interface::hotkeys::swbf2_key_caption("Space", |_| None)] {
+                assert_eq!(binding_keys_in(lang, &name), key);
+            }
+        }
+    }
+
+    /// Whoever names a key for a page or a prompt does it with the language's own names.
+    #[test]
+    fn every_key_shown_goes_through_the_names_of_the_keyboard() {
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for (file, places) in [("app/battle/screens.rs", 2), ("app/control_strings.rs", 1), ("online/hud.rs", 2)] {
+            let text = std::fs::read_to_string(source.join(file)).unwrap();
+            assert_eq!(text.matches("binding_keys(").count(), places, "{file}");
+        }
+        fn namers(dir: &std::path::Path, out: &mut Vec<String>) {
+            for path in std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()) {
+                if path.is_dir() { namers(&path, out); continue; }
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                let asks = ["interface::key_name(", "swbf2_key_caption(", "keys_text("].iter().any(|call| text.contains(call));
+                if asks { out.push(path.file_name().unwrap().to_string_lossy().into_owned()); }
+            }
+        }
+        let mut found = Vec::new();
+        namers(&source, &mut found);
+        found.sort();
+        // battle.rs hands its key to the HUD, which names it; this file holds the tests.
+        assert_eq!(found, ["battle.rs", "control_strings.rs", "hud.rs", "screens.rs", "text_language.rs"]);
     }
 
     #[test]

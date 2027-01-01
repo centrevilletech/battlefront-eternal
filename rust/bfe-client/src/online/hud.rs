@@ -1,7 +1,7 @@
 //! Battle HUD admission and raw network facts. HudModel retains all display
 //! clocks, panel fills, colours, text layout, radar and interface geometry.
 use super::{hud_target::Hovered, mission::Panel, receiver::Receiver, replay::Replay};
-use crate::render_bridge::Bridge;
+use crate::{app::text_language::binding_keys, render_bridge::Bridge};
 use bfe_content_native::{loader::authored_json, BattleContent};
 use bfe_presentation::network_layout::{net_kind as k, net_record as r};
 use bfe_render::{
@@ -2161,7 +2161,7 @@ impl Hud {
         }
         self.use_key.clear();
         self.use_key.push_str(key);
-        let text = bfe_render::hud_model2::captions::message("{key} TO CHANGE UNIT", &[("key", &key)]);
+        let text = bfe_render::hud_model2::captions::message("{key} TO CHANGE UNIT", &[("key", &binding_keys(key))]);
         bridge.hud_model.input[H::POST_CHANGE_TEXT] = bridge.hud_model_text(&text, false) as f64;
     }
 
@@ -2173,6 +2173,7 @@ impl Hud {
         }
         self.flight_key.clear();
         self.flight_key.push_str(key);
+        let key = binding_keys(key);
         for (index, hint) in ["{key} TO TAKE OFF", "{key} TO LAND"].into_iter().enumerate() {
             let text = bfe_render::hud_model2::captions::message(hint, &[("key", &key)]);
             bridge.hud_model.input[H::PROMPT_TEXTS + index] = bridge.hud_model_text(text.trim(), false) as f64;

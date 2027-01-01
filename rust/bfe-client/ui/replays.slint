@@ -49,7 +49,7 @@ export component ReplayBrowserPage inherits Rectangle {
         if root.pages > 1: Text { text: Theme.localized("Page") + " " + root.page + " / " + root.pages; color: white; font-size: 14px; }
         HorizontalLayout {
             spacing: 6px;
-            for label[i] in [root.recording ? "Recording: on" : "Recording: off", Theme.localized-in("PAGE", "Previous"), Theme.localized-in("PAGE", "Next"), "Refresh", "Back"]: PageButton {
+            for label[i] in [root.recording ? "Recording: on" : "Recording: off", "Previous", "Next", "Refresh", "Back"]: PageButton {
                 label: label;
                 compact: root.width <= 1280px;
                 disabled: (i == 1 && root.page <= 1) || (i == 2 && root.page >= root.pages);

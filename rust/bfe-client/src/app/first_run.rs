@@ -1876,7 +1876,7 @@ pub fn preparing_view(snapshot: &PrepareSnapshot, queue: &PrepQueue) -> SetupVie
     v.facts.push(fact(queue.running, running_now, ""));
     // The running game's row is the bright one: how long it takes is asked first.
     for (family, _, seconds) in &queue.next {
-        let after = if *seconds > 0. { format!("Next, about {}", clock(*seconds)) } else { "Next".into() };
+        let after = if *seconds > 0. { format!("Next, about {}", clock(*seconds)) } else { super::text_language::caption_in("STEP", "Next") };
         v.facts.push(fact(*family, after, "busy"));
     }
     v
@@ -2418,7 +2418,7 @@ impl TransferWork {
                         (say!("Saving now · {percent}%", percent = share), "")
                     }
                     (false, true, TransferKind::Export) => (say!("Checking now · {percent}%", percent = share), ""),
-                    (false, false, _) => ("Next".to_string(), "busy"),
+                    (false, false, _) => (super::text_language::caption_in("STEP", "Next"), "busy"),
                 };
                 let value = if game.kept { say!("{value}, kept from this computer", value = caption(&value)) } else { value };
                 view.facts.push(SetupFact {

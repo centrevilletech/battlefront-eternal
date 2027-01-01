@@ -387,7 +387,7 @@ mod tests {
             assert_eq!(told_in(lang, "Failed rolling back C:\\mods\\a.lvl: denied"), error("Some files could not be handled: {error}"));
             assert_eq!(told_in(lang, "Invalid update signature length"), hears(lang, UPDATE));
             let output = told_in(lang, "STEREO SPEAKERS, 2 CHANNELS, 48000 HZ (7.1 SURROUND NOT AVAILABLE ON THIS DEVICE)");
-            assert!(output.contains(hears(lang, "STEREO SPEAKERS")) && output.contains(hears(lang, "7.1 SURROUND")), "{output}");
+            assert!(output.contains(&hears(lang, "STEREO SPEAKERS")) && output.contains(&hears(lang, "7.1 SURROUND")), "{output}");
             // What no catalogue holds stays as it was said.
             assert_eq!(told_in(lang, "Quux frobnicated 7 zorbs."), "Quux frobnicated 7 zorbs.");
         }

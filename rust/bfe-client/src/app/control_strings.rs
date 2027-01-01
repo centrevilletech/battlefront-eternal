@@ -30,8 +30,10 @@ pub(super) fn load(content_dir: &Path) -> HashMap<String, String> {
     } else if language::active().code() == "fr" {
         Catalog::open_languages(&root, "fr").ok()
     } else { None };
+    // Another language than the tables' has its words in the catalogue, by our own English.
+    let english = language::active().code() == "en";
     let lookup = |key: &str| localized.as_ref().and_then(|table| table.localized(key))
-        .or_else(|| pack.strings.get(&bfe_content::odf::fnv(key)).map(String::as_str))
+        .or_else(|| pack.strings.get(&bfe_content::odf::fnv(key)).filter(|_| english).map(String::as_str))
         .map(str::trim).map(str::to_owned);
     let page_keys = [
         "ifs.GameOpt.pc_optionstitle", "ifs.GameOpt.pc_configbindings",
@@ -75,10 +77,10 @@ pub(super) fn flight_caption<'a>(
 }
 
 fn takeoff_hint<'a>(family: GameFamily, code: &str, localized: impl FnOnce(&str) -> Option<&'a str>) -> String {
-    match family {
+    super::text_language::binding_keys(&match family {
         GameFamily::Swbf1 => bfe_interface::key_name(code),
         GameFamily::Swbf2 => bfe_interface::hotkeys::swbf2_key_caption(code, localized),
-    }
+    })
 }
 
 #[cfg(test)]

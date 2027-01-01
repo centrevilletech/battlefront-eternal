@@ -16,6 +16,7 @@ pub(super) use live::Live;
 
 use bfe_battle_ui::battle2::{open_for_map, ChatEntry, Phase, Screens};
 use bfe_family::GameFamily;
+use crate::app::text_language::{binding_keys, table_words};
 use std::path::Path;
 
 /// Admission opens only the selected game's resources. The caller owns the released controllers.
@@ -69,9 +70,9 @@ pub(super) fn apply_screen_bindings(screens: &mut Screens, settings: &bfe_interf
     // The game pad's captions stay through a settings change (`set_pad_captions`).
     if screens.pad_hints.is_empty() {
         screens.takeoff_key = crate::app::control_strings::takeoff_caption(GameFamily::Swbf2, settings, |key| {
-            screens.catalog.localized(key)
+            table_words(&screens.catalog, key)
         });
-        screens.hero_keys = hero_key_captions(settings, |key| screens.catalog.localized(key));
+        screens.hero_keys = hero_key_captions(settings, |key| table_words(&screens.catalog, key));
     }
     bind_keyboard_hints(screens, settings);
 }
@@ -111,7 +112,7 @@ fn bind_keyboard_hints(screens: &mut Screens, settings: &bfe_interface::Settings
         let keys: Vec<_> = actions.iter().map(|&(action, named)| {
             let codes = bindings.get(action).map_or(&[][..], Vec::as_slice);
             codes.iter().find(|code| *code == named).or(codes.first()).map_or_else(
-                String::new, |code| swbf2_key_caption(code, |name| catalog.localized(name)),
+                String::new, |code| binding_keys(&swbf2_key_caption(code, |name| table_words(catalog, name))),
             )
         }).collect();
         if catalog.preferred(id).is_none() && bfe_render::hud_model2::language::active().code() != "en" {
@@ -167,7 +168,7 @@ pub(super) fn hero_key_captions<'a>(settings: &bfe_interface::Settings, localize
             .iter()
             .find(|code| *code == named)
             .or(codes.first())
-            .map_or_else(String::new, |code| bfe_interface::hotkeys::swbf2_key_caption(code, &localized))
+            .map_or_else(String::new, |code| binding_keys(&bfe_interface::hotkeys::swbf2_key_caption(code, &localized)))
     })
 }
 
