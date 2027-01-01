@@ -8,6 +8,8 @@ import unittest
 
 import job_times
 
+# Answers of the API for three runs of 1 January 2027, cut down to the fields job_times.py reads. The
+# lint job of then is in them twice, under the names of the two jobs it became.
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "job-times"
 
 
@@ -25,7 +27,7 @@ def run(argv):
 BUDGET = """goal 10
 [CI]
 12 any Linux Native (x86_64)
-14 any Linux lint, budgets and server start (x86_64)
+14 any Linux lint and clippy budget (x86_64)
 10 any Native OpenGL and wgpu Renderer Smoke
 12 pull_request Linux Native (arm64)
 10 push Linux Native (arm64, tests)
@@ -54,8 +56,8 @@ class JobTimesTest(unittest.TestCase):
         self.assertEqual(len(over), 2, warnings)
         self.assertIn("Linux Native (x86_64) took 23m17s, over its budget of 12 min; slowest step: "
                       "Run Linux native tests (22m10s)", over)
-        self.assertTrue(any(w.startswith("Linux lint, budgets and server start (x86_64) took 14m40s") for w in over))
-        self.assertIn("| Linux lint, budgets and server start (x86_64) | success, over budget | 4m39s | 14m40s |",
+        self.assertTrue(any(w.startswith("Linux lint and clippy budget (x86_64) took 14m40s") for w in over))
+        self.assertIn("| Linux lint and clippy budget (x86_64) | success, over budget | 4m39s | 14m40s |",
                       table)
         self.assertIn("| Native OpenGL and wgpu Renderer Smoke | success | 0m03s | 7m15s | 10 min |", table)
 

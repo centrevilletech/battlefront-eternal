@@ -42,8 +42,8 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  # The workspace tests. The lint and policy steps of the same script run beside it in linux-lint:
-  # together they were a 30 minute job.
+  # The workspace tests. The lint and policy steps of the same script run beside it in linux-lint
+  # and linux-determinism: together they were a 30 minute job.
   linux:
     name: Linux Native (x86_64)
     if: ${{ inputs.package_run_id == '' }}
@@ -78,7 +78,47 @@ jobs:
           key: ${{ steps.deps.outputs.key }}
 
   linux-lint:
-    name: Linux lint, budgets and server start (x86_64)
+    name: Linux lint and clippy budget (x86_64)
+    if: ${{ inputs.package_run_id == '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Linux audio headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libasound2-dev
+
+      - name: Install Rust toolchain
+        run: bash build/ci/install-rust.sh
+
+      # A cache of its own: Clippy's checks are not what the tests build, and two jobs cannot save
+      # under one key.
+      - name: Restore compiled dependencies
+        id: deps
+        uses: ./.github/actions/restore-cargo-deps
+        with:
+          name: linux-x64-lint
+
+      - name: Check generated Rust files
+        run: bash build/ci/check-generated.sh
+
+      - name: Run Linux native formatting check, repository policy, clippy and its budget
+        run: bash build/ci/linux.sh clippy
+
+      - name: Save compiled dependencies
+        if: github.ref == 'refs/heads/main' && steps.deps.outputs.hit != 'true'
+        uses: ./.github/actions/save-cargo-deps
+        with:
+          key: ${{ steps.deps.outputs.key }}
+
+  # The rest of the lint steps, beside the job above: each measures with other settings than the
+  # other's cargo steps, so together they were one after the other in a 14 to 17 minute job.
+  linux-determinism:
+    name: Linux determinism budget, server start and Python tests (x86_64)
     if: ${{ inputs.package_run_id == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -99,19 +139,16 @@ jobs:
       - name: Install Rust toolchain
         run: bash build/ci/install-rust.sh
 
-      # A cache of its own: Clippy's checks and the release build of the script runtime are not
-      # what the tests build, and two jobs cannot save under one key.
+      # A cache of its own: Clippy's determinism check, the simulation's MIR build and the release
+      # build of the script runtime are what no other job builds.
       - name: Restore compiled dependencies
         id: deps
         uses: ./.github/actions/restore-cargo-deps
         with:
-          name: linux-x64-lint
+          name: linux-x64-determinism
 
-      - name: Check generated Rust files
-        run: bash build/ci/check-generated.sh
-
-      - name: Run Linux native lint, budgets, server start and Python tests
-        run: bash build/ci/linux.sh lint
+      - name: Run Linux native determinism budget, server start and Python tests
+        run: bash build/ci/linux.sh determinism
 
       - name: Save compiled dependencies
         if: github.ref == 'refs/heads/main' && steps.deps.outputs.hit != 'true'
@@ -553,7 +590,7 @@ jobs:
   # carries nothing but the tree and the run.
   passed:
     name: CI passed
-    needs: [linux, linux-lint, linux-arm64, windows, windows-app, renderer-smoke-native, windows-sound-smoke, windows-tools]
+    needs: [linux, linux-lint, linux-determinism, linux-arm64, windows, windows-app, renderer-smoke-native, windows-sound-smoke, windows-tools]
     if: ${{ inputs.package_run_id == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -701,7 +738,7 @@ jobs:
   # required and never fails the run. Its token only reads the run's jobs, fork or not.
   job-times:
     name: Job times (not required)
-    needs: [linux, linux-lint, linux-arm64, windows, windows-app, macos, macos-package, format-rehearsal,
+    needs: [linux, linux-lint, linux-determinism, linux-arm64, windows, windows-app, macos, macos-package, format-rehearsal,
             renderer-smoke-native, windows-sound-smoke, windows-tools, passed, package-smoke-windows,
             package-smoke-linux-arm64, package-smoke-macos]
     if: ${{ !cancelled() }}

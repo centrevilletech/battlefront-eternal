@@ -195,7 +195,7 @@ CI lives in `.github/workflows/ci.yml` and delegates to scripts under `build/ci/
   ```bash
   bash build/ci/linux.sh
   ```
-  Runs formatting check (`cargo fmt --check`, currently advisory until `BFE_CI_STRICT_FMT=1` flips), `build/ci/policy.sh`, strict Clippy (`-D warnings`) on the strict crate list, the Battlefront II infantry determinism lint, the Clippy budget check, the determinism budget check, workspace unit and integration tests, `bfe-script` tests in `--release`, the ALSA null-device audio test, the `bfeserver` CLI/`--serve` smoke, `build/ci/check-release-gate.sh` and `python3 build/ci/python-tests.py`.
+  Runs formatting check (`cargo fmt --check`, currently advisory until `BFE_CI_STRICT_FMT=1` flips), `build/ci/policy.sh`, strict Clippy (`-D warnings`) on the strict crate list, the Battlefront II infantry determinism lint, the Clippy budget check, the determinism budget check, workspace unit and integration tests, `bfe-script` tests in `--release`, the ALSA null-device audio test, the `bfeserver` CLI/`--serve` smoke, `build/ci/check-release-gate.sh` and `python3 build/ci/python-tests.py`. CI runs it as three jobs side by side: `linux.sh clippy` (formatting, policy, Clippy and its budget), `linux.sh determinism` (the determinism budget, the release script tests, the server checks, and the Python tests in the background) and `linux.sh tests`; `linux.sh lint` runs the first two.
 - **Linux ARM64:**
   ```bash
   bash build/ci/linux-arm64.sh

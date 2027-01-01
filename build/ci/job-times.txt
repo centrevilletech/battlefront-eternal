@@ -14,7 +14,6 @@ goal 10
 [CI]
 # Above the goal: the times measured on 1 January 2027.
 33  any                           Linux Native (x86_64)
-17  any                           Linux lint, budgets and server start (x86_64)
 12  pull_request                  Linux Native (arm64)
 50  push,workflow_dispatch        Linux Native (arm64, tests)
 26  push,workflow_dispatch        Linux Native (arm64, app)
@@ -25,6 +24,8 @@ goal 10
 # No hosted time measured yet (it runs on pull requests from forks and by hand).
 10  any                           macOS Native (arm64)
 # At the goal.
+10  any                           Linux lint and clippy budget (x86_64)
+10  any                           Linux determinism budget, server start and Python tests (x86_64)
 10  any                           Formatting rehearsal (not required)
 10  any                           Windows Enhanced sound service smoke
 10  any                           Windows preparation tools (the installer's Python)

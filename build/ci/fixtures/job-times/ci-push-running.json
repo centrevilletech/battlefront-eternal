@@ -1,5 +1,5 @@
 {
- "total_count": 15,
+ "total_count": 16,
  "jobs": [
   {
    "name": "Linux Native (arm64, tests)",
@@ -367,7 +367,80 @@
    ]
   },
   {
-   "name": "Linux lint, budgets and server start (x86_64)",
+   "name": "Linux lint and clippy budget (x86_64)",
+   "status": "in_progress",
+   "conclusion": null,
+   "created_at": "2027-01-01T17:02:12Z",
+   "started_at": "2027-01-01T17:02:14Z",
+   "completed_at": null,
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:02:15Z",
+     "completed_at": "2027-01-01T17:02:16Z"
+    },
+    {
+     "name": "Run actions/checkout@v7",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:02:16Z",
+     "completed_at": "2027-01-01T17:02:21Z"
+    },
+    {
+     "name": "Install Linux audio headers and the Python tests' packages",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:02:21Z",
+     "completed_at": "2027-01-01T17:02:44Z"
+    },
+    {
+     "name": "Install Rust toolchain",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:02:44Z",
+     "completed_at": "2027-01-01T17:02:53Z"
+    },
+    {
+     "name": "Restore compiled dependencies",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:02:53Z",
+     "completed_at": "2027-01-01T17:03:02Z"
+    },
+    {
+     "name": "Check generated Rust files",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:03:02Z",
+     "completed_at": "2027-01-01T17:03:12Z"
+    },
+    {
+     "name": "Run Linux native lint, budgets, server start and Python tests",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2027-01-01T17:03:12Z",
+     "completed_at": null
+    },
+    {
+     "name": "Save compiled dependencies",
+     "status": "pending",
+     "conclusion": null,
+     "started_at": null,
+     "completed_at": null
+    },
+    {
+     "name": "Post Run actions/checkout@v7",
+     "status": "pending",
+     "conclusion": null,
+     "started_at": null,
+     "completed_at": null
+    }
+   ]
+  },
+  {
+   "name": "Linux determinism budget, server start and Python tests (x86_64)",
    "status": "in_progress",
    "conclusion": null,
    "created_at": "2027-01-01T17:02:12Z",

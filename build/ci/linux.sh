@@ -3,13 +3,14 @@
 # workspace crate test suite, ALSA null-device audio smoke, CLI/server
 # startup smoke, and the Python tests of the preparation and packaging tools.
 #
-#   bash build/ci/linux.sh [all|lint|tests]
+#   bash build/ci/linux.sh [all|lint|clippy|determinism|tests]
 #
-# CI runs the two parts as two jobs side by side (each alone was most of a 30 minute job):
-#   lint   formatting, repository policy, clippy and its budgets, the determinism budget, the
-#          script runtime's tests in release, the server's start and test gate, Python tests
-#   tests  the workspace crate tests and the audio null-device test
-# With no argument (or all) both run, one after the other.
+# CI runs the three parts as three jobs side by side (together they were a 30 minute job):
+#   clippy       formatting, repository policy, clippy and its budget
+#   determinism  the determinism budget, the script runtime's tests in release, the server's start
+#                and test gate, and the Python tests (beside the cargo steps, in the background)
+#   tests        the workspace crate tests and the audio null-device test
+# lint is clippy then determinism. With no argument (or all) every part runs, one after the other.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -19,10 +20,16 @@ manifest="rust/Cargo.toml"
 
 part="${1:-all}"
 case "${part}" in
-  all | lint | tests) ;;
-  *) echo "usage: build/ci/linux.sh [all|lint|tests]" >&2; exit 2 ;;
+  all | lint | clippy | determinism | tests) ;;
+  *) echo "usage: build/ci/linux.sh [all|lint|clippy|determinism|tests]" >&2; exit 2 ;;
 esac
-wants() { [[ "${part}" == all || "${part}" == "$1" ]]; }
+wants() {
+  case "${part}" in
+    all) return 0 ;;
+    lint) [[ "$1" == clippy || "$1" == determinism ]] ;;
+    *) [[ "${part}" == "$1" ]] ;;
+  esac
+}
 
 # No debug information, and on a hosted runner the large compiles one at a time (the client's
 # library and its tests side by side ended the runner): build/ci/memory.sh.
@@ -33,7 +40,20 @@ trap stop_watching_memory EXIT
 # Flip this to 1 after the one formatting commit (build/ci/format.sh).
 BFE_CI_STRICT_FMT="${BFE_CI_STRICT_FMT:-0}"
 
-if wants lint; then
+alsa_conf="$(mktemp "${TMPDIR:-/tmp}/bfe-alsa-null.XXXXXX")"
+smoke_tmp="$(mktemp -d "${TMPDIR:-/tmp}/bfe-ci-smoke.XXXXXX")"
+python_pid=""
+trap 'stop_watching_memory; [[ -z "${python_pid}" ]] || kill "${python_pid}" 2>/dev/null; rm -rf "${alsa_conf}" "${smoke_tmp}"' EXIT
+
+# The Python tests need no Rust build: they run from the start, beside the cargo steps, on two
+# cores (each test module in a process of its own), and their result is read at the end.
+if wants determinism; then
+  echo "==> Step 6 (in the background): Python tests of the preparation and packaging tools"
+  python3 build/ci/python-tests.py --jobs "${BFE_PYTHON_TEST_JOBS:-2}" >"${smoke_tmp}/python-tests.log" 2>&1 &
+  python_pid=$!
+fi
+
+if wants clippy; then
   echo "==> Step 1: cargo fmt --check"
   if [[ "${BFE_CI_STRICT_FMT}" == "1" ]]; then
     cargo fmt --manifest-path "${manifest}" --all -- --check
@@ -111,7 +131,7 @@ pre_hygiene_crates=(
   bfe-content-native
 )
 
-if wants lint; then
+if wants clippy; then
   echo "==> Step 2: cargo clippy (-D warnings) on strict crate list: ${strict_clippy_crates[*]}"
   clippy_pkg_args=()
   for crate in "${strict_clippy_crates[@]}"; do
@@ -131,7 +151,10 @@ if wants lint; then
   echo "==> Step 2b: clippy budget of the remaining crates (build/ci/clippy-budget.json)"
   python3 build/ci/clippy_budget.py --base "${policy_base}" --strict "${strict_clippy_crates[*]}" \
     "${pre_hygiene_crates[@]}"
+fi
 
+if wants determinism; then
+  policy_base="$(bash build/ci/policy-base.sh)"
   echo "==> Step 2c: determinism budget of the simulation (build/ci/determinism-budget.json)"
   python3 build/ci/determinism.py --base "${policy_base}"
 fi
@@ -160,10 +183,6 @@ test_pkg_args=()
 for crate in "${base_test_crates[@]}" "${present_wave_crates[@]}"; do
   test_pkg_args+=(-p "${crate}")
 done
-
-alsa_conf="$(mktemp "${TMPDIR:-/tmp}/bfe-alsa-null.XXXXXX")"
-smoke_tmp="$(mktemp -d "${TMPDIR:-/tmp}/bfe-ci-smoke.XXXXXX")"
-trap 'stop_watching_memory; rm -rf "${alsa_conf}" "${smoke_tmp}"' EXIT
 
 if wants tests; then
   echo "==> Step 3: cargo test across native workspace crates"
@@ -206,7 +225,7 @@ EOF
   fi
 fi
 
-if ! wants lint; then
+if ! wants determinism; then
   echo "==> Native Linux CI checks passed (${part})"
   exit 0
 fi
@@ -256,7 +275,14 @@ fi
 echo "==> Step 5b: the test-only open gate stays out of what ships"
 bash build/ci/check-release-gate.sh rust/target/debug/bfeserver
 
-echo "==> Step 6: Python tests of the preparation and packaging tools"
-python3 build/ci/python-tests.py
+echo "==> Step 6: Python tests of the preparation and packaging tools (started at the beginning)"
+python_status=0
+wait "${python_pid}" || python_status=$?
+python_pid=""
+cat "${smoke_tmp}/python-tests.log"
+if [[ "${python_status}" -ne 0 ]]; then
+  echo "error: the Python tests failed (exit ${python_status})" >&2
+  exit 1
+fi
 
 echo "==> Native Linux CI checks passed (${part})"
