@@ -14,24 +14,30 @@ export component PageDim inherits Rectangle {
     animate opacity { duration: Theme.dim-duration; }
 }
 export component PagePattern inherits Rectangle {
-    opacity: Theme.bfe-pattern-opacity;
-    clip: true;
     property <length> major: max(1px, Theme.bfe-pattern.major);
     property <length> minor: max(1px, Theme.bfe-pattern.minor);
-    if Theme.bfe-pattern.major > 0px: Rectangle {
+    // One inner element carries the opacity so the compiler shares this component
+    // between its uses instead of copying it into each (an opacity on a component's
+    // own root forces a copy). The drawn parts keep their order.
+    Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        for index in ceil(root.width / root.major): Rectangle { x: index * root.major; y: 0px; width: 1px; height: parent.height; background: Theme.bfe-pattern.major-color; }
-        for index in ceil(root.height / root.major): Rectangle { x: 0px; y: index * root.major; width: parent.width; height: 1px; background: Theme.bfe-pattern.major-color; }
-    }
-    if Theme.bfe-pattern.minor > 0px: Rectangle {
-        x: 0px; y: 0px; width: parent.width; height: parent.height;
-        if !Theme.bfe-pattern.scanlines: Rectangle {
+        opacity: Theme.bfe-pattern-opacity;
+        clip: true;
+        if Theme.bfe-pattern.major > 0px: Rectangle {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
-            for index in ceil(root.width / root.minor): Rectangle { x: index * root.minor; y: 0px; width: 1px; height: parent.height; background: Theme.bfe-pattern.minor-color; }
+            for index in ceil(root.width / root.major): Rectangle { x: index * root.major; y: 0px; width: 1px; height: parent.height; background: Theme.bfe-pattern.major-color; }
+            for index in ceil(root.height / root.major): Rectangle { x: 0px; y: index * root.major; width: parent.width; height: 1px; background: Theme.bfe-pattern.major-color; }
         }
-        for index in ceil(root.height / root.minor): Rectangle {
-            x: 0px; y: index * root.minor; width: parent.width; height: 1px;
-            background: Theme.bfe-pattern.scanlines ? Theme.bfe-pattern.major-color : Theme.bfe-pattern.minor-color;
+        if Theme.bfe-pattern.minor > 0px: Rectangle {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            if !Theme.bfe-pattern.scanlines: Rectangle {
+                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                for index in ceil(root.width / root.minor): Rectangle { x: index * root.minor; y: 0px; width: 1px; height: parent.height; background: Theme.bfe-pattern.minor-color; }
+            }
+            for index in ceil(root.height / root.minor): Rectangle {
+                x: 0px; y: index * root.minor; width: parent.width; height: 1px;
+                background: Theme.bfe-pattern.scanlines ? Theme.bfe-pattern.major-color : Theme.bfe-pattern.minor-color;
+            }
         }
     }
 }
