@@ -1855,7 +1855,10 @@ impl Scene {
         size: [i32; 2],
         load: impl FnMut() -> glow::Context,
     ) -> Result<(Self, MapCamera), String> {
-        let (mut scene, camera) = Self::open_prepared_shared(prepared, size, load).await?;
+        let (mut scene, camera) = {
+            let mut load = load;
+            Self::open_prepared_shared(prepared, size, &mut load).await?
+        };
         if !scene.gl_targets_deferred {
             scene.warm_gl_particles().await?;
         }
@@ -1865,7 +1868,7 @@ impl Scene {
     async fn open_prepared_shared(
         prepared: Prepared,
         size: [i32; 2],
-        mut load: impl FnMut() -> glow::Context,
+        load: &mut dyn FnMut() -> glow::Context,
     ) -> Result<(Self, MapCamera), String> {
         let Prepared {
             characters,
