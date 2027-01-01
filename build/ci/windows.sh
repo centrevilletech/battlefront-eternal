@@ -1,7 +1,21 @@
 #!/usr/bin/env bash
 # Native Windows (x86_64-pc-windows-msvc) CI gate: run device-independent crate
 # tests and verify CLI startup.
+#
+#   bash build/ci/windows.sh [all|units|programs]
+#
+# CI runs the two parts as jobs side by side, as build/ci/linux.sh does (the same crates in both,
+# so every crate is built with the same features): units runs the libraries' unit tests and doc
+# tests, programs the programs' unit tests, the integration tests, the examples' build and the CLI
+# startup smoke. With no argument (or all) both run.
 set -euo pipefail
+
+part="${1:-all}"
+case "${part}" in
+  all | units | programs) ;;
+  *) echo "usage: build/ci/windows.sh [all|units|programs]" >&2; exit 2 ;;
+esac
+wants() { [[ "${part}" == all || "${part}" == "$1" ]]; }
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${repo_root}"
@@ -56,14 +70,34 @@ for crate in "${test_crates[@]}"; do
   test_pkg_args+=(-p "${crate}")
 done
 
-cargo test --manifest-path "${manifest}" --locked --target "${target}" "${test_pkg_args[@]}"
+if wants units; then
+  cargo test --manifest-path "${manifest}" --locked --target "${target}" "${test_pkg_args[@]}" --lib
+  cargo test --manifest-path "${manifest}" --locked --target "${target}" "${test_pkg_args[@]}" --doc
+fi
+if wants programs; then
+  # The examples are built as cargo test builds them (it runs none), even after a failed test.
+  tests_status=0
+  cargo test --manifest-path "${manifest}" --locked --target "${target}" "${test_pkg_args[@]}" \
+    --bins --test '*' || tests_status=$?
+  cargo build --manifest-path "${manifest}" --locked --target "${target}" "${test_pkg_args[@]}" \
+    --profile test --examples
+  if [[ "${tests_status}" -ne 0 ]]; then
+    echo "error: the program and integration tests failed (exit ${tests_status})" >&2
+    exit 1
+  fi
+fi
 
 # The script runtime must give the same bits with the optimizer on: its tests run in
 # release as well (exceptional arithmetic, the differential corpus, hostile bounds). CI runs
 # them in the app's job, which builds in release anyway (BFE_CI_SCRIPT_RELEASE=0 here).
-if [[ -f "rust/bfe-script/Cargo.toml" && "${BFE_CI_SCRIPT_RELEASE:-1}" != 0 ]]; then
+if [[ -f "rust/bfe-script/Cargo.toml" && "${BFE_CI_SCRIPT_RELEASE:-1}" != 0 ]] && wants units; then
   echo "==> Step 1b: bfe-script tests in release"
   cargo test --manifest-path "${manifest}" --locked --target "${target}" --release -p bfe-script
+fi
+
+if ! wants programs; then
+  echo "==> Native Windows CI checks passed (${part})"
+  exit 0
 fi
 
 echo "==> Step 2: Windows CLI startup smoke"
@@ -79,4 +113,4 @@ if [[ -f "rust/bfe-server/Cargo.toml" ]]; then
   fi
 fi
 
-echo "==> Native Windows CI checks passed"
+echo "==> Native Windows CI checks passed (${part})"

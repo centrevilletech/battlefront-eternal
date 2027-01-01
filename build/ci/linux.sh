@@ -3,14 +3,19 @@
 # workspace crate test suite, ALSA null-device audio smoke, CLI/server
 # startup smoke, and the Python tests of the preparation and packaging tools.
 #
-#   bash build/ci/linux.sh [all|lint|clippy|determinism|tests]
+#   bash build/ci/linux.sh [all|lint|clippy|determinism|tests|tests-units|tests-programs]
 #
-# CI runs the three parts as three jobs side by side (together they were a 30 minute job):
-#   clippy       formatting, repository policy, clippy and its budget
-#   determinism  the determinism budget, the script runtime's tests in release, the server's start
-#                and test gate, and the Python tests (beside the cargo steps, in the background)
-#   tests        the workspace crate tests and the audio null-device test
-# lint is clippy then determinism. With no argument (or all) every part runs, one after the other.
+# CI runs the parts as jobs side by side (together they were a 30 minute job):
+#   clippy          formatting, repository policy, clippy and its budget
+#   determinism     the determinism budget, the script runtime's tests in release, the server's start
+#                   and test gate, and the Python tests (beside the cargo steps, in the background)
+#   tests-units     the workspace crates' library unit tests and doc tests
+#   tests-programs  their programs' unit tests, integration tests and examples, and the audio
+#                   null-device test
+# The two test parts select the same crates, so cargo builds every crate with the same features in
+# both; build/ci/test-parts.py checks that they are together the whole cargo test. tests runs both
+# in one. lint is clippy then determinism. With no argument (or all) every part runs, one after the
+# other.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -20,13 +25,14 @@ manifest="rust/Cargo.toml"
 
 part="${1:-all}"
 case "${part}" in
-  all | lint | clippy | determinism | tests) ;;
-  *) echo "usage: build/ci/linux.sh [all|lint|clippy|determinism|tests]" >&2; exit 2 ;;
+  all | lint | clippy | determinism | tests | tests-units | tests-programs) ;;
+  *) echo "usage: build/ci/linux.sh [all|lint|clippy|determinism|tests|tests-units|tests-programs]" >&2; exit 2 ;;
 esac
 wants() {
   case "${part}" in
     all) return 0 ;;
     lint) [[ "$1" == clippy || "$1" == determinism ]] ;;
+    tests) [[ "$1" == tests-* ]] ;;
     *) [[ "${part}" == "$1" ]] ;;
   esac
 }
@@ -184,13 +190,29 @@ for crate in "${base_test_crates[@]}" "${present_wave_crates[@]}"; do
   test_pkg_args+=(-p "${crate}")
 done
 
-if wants tests; then
-  echo "==> Step 3: cargo test across native workspace crates"
-  # Keep the generated fair-play corpus in the ordinary CI run. The
-  # prepared-map checks also run on hosts with the player's game data.
-  BFE_FAIR_PLAY_CASES="${BFE_FAIR_PLAY_CASES:-1000000}" \
-    BFE_INPUT_STEPS="${BFE_INPUT_STEPS:-12000}" \
-    cargo test --manifest-path "${manifest}" --locked "${test_pkg_args[@]}"
+# Keep the generated fair-play corpus in the ordinary CI run. The prepared-map checks also run on
+# hosts with the player's game data.
+test_env=(env "BFE_FAIR_PLAY_CASES=${BFE_FAIR_PLAY_CASES:-1000000}" "BFE_INPUT_STEPS=${BFE_INPUT_STEPS:-12000}")
+
+if wants tests-units; then
+  echo "==> Step 3a: the two test parts are together the whole cargo test"
+  python3 build/ci/test-parts.py check
+  echo "==> Step 3b: library unit tests and doc tests across native workspace crates"
+  "${test_env[@]}" cargo test --manifest-path "${manifest}" --locked "${test_pkg_args[@]}" --lib
+  "${test_env[@]}" cargo test --manifest-path "${manifest}" --locked "${test_pkg_args[@]}" --doc
+fi
+
+if wants tests-programs; then
+  echo "==> Step 3c: program unit tests, integration tests and examples across native workspace crates"
+  # The examples are built as cargo test builds them (it runs none), even after a failed test.
+  tests_status=0
+  "${test_env[@]}" cargo test --manifest-path "${manifest}" --locked "${test_pkg_args[@]}" --bins --test '*' ||
+    tests_status=$?
+  cargo build --manifest-path "${manifest}" --locked "${test_pkg_args[@]}" --profile test --examples
+  if [[ "${tests_status}" -ne 0 ]]; then
+    echo "error: the program and integration tests failed (exit ${tests_status})" >&2
+    exit 1
+  fi
 
   echo "==> Step 4: Native audio null-device test (ALSA null plugin)"
   cat > "${alsa_conf}" <<'EOF'
@@ -208,7 +230,7 @@ pcm.!default {
 }
 EOF
 
-  # Keep the package set from step 3 so the client has the same features.
+  # Keep the package set of the tests so the client has the same features.
   # If Cargo still rebuilds it, log which inputs invalidated the artifact.
   CARGO_LOG="${CARGO_LOG:-cargo::core::compiler::fingerprint=info}" \
   ALSA_CONFIG_PATH="${alsa_conf}" \

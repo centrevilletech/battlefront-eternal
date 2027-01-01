@@ -1,8 +1,102 @@
 {
- "total_count": 16,
+ "total_count": 19,
  "jobs": [
   {
-   "name": "Linux Native (arm64, tests)",
+   "name": "Linux Native (arm64, units)",
+   "status": "in_progress",
+   "conclusion": null,
+   "created_at": "2027-01-01T17:02:12Z",
+   "started_at": "2027-01-01T17:02:19Z",
+   "completed_at": null,
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:02:20Z",
+     "completed_at": "2027-01-01T17:02:21Z"
+    },
+    {
+     "name": "Run actions/checkout@v7",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:02:21Z",
+     "completed_at": "2027-01-01T17:02:27Z"
+    },
+    {
+     "name": "Install audio and software OpenGL dependencies",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:02:27Z",
+     "completed_at": "2027-01-01T17:02:51Z"
+    },
+    {
+     "name": "Install Rust toolchain",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:02:51Z",
+     "completed_at": "2027-01-01T17:02:56Z"
+    },
+    {
+     "name": "Restore compiled dependencies",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:02:56Z",
+     "completed_at": "2027-01-01T17:03:09Z"
+    },
+    {
+     "name": "Run arm64 native determinism gate (and on main the workspace tests)",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2027-01-01T17:03:09Z",
+     "completed_at": null
+    },
+    {
+     "name": "Save compiled dependencies",
+     "status": "pending",
+     "conclusion": null,
+     "started_at": null,
+     "completed_at": null
+    },
+    {
+     "name": "Add swap for the link-time optimisation",
+     "status": "pending",
+     "conclusion": null,
+     "started_at": null,
+     "completed_at": null
+    },
+    {
+     "name": "Build release client for the ARM64 app smoke",
+     "status": "pending",
+     "conclusion": null,
+     "started_at": null,
+     "completed_at": null
+    },
+    {
+     "name": "Run release app on ARM64 llvmpipe",
+     "status": "pending",
+     "conclusion": null,
+     "started_at": null,
+     "completed_at": null
+    },
+    {
+     "name": "Upload ARM64 app smoke PNGs and logs",
+     "status": "pending",
+     "conclusion": null,
+     "started_at": null,
+     "completed_at": null
+    },
+    {
+     "name": "Post Run actions/checkout@v7",
+     "status": "pending",
+     "conclusion": null,
+     "started_at": null,
+     "completed_at": null
+    }
+   ]
+  },
+  {
+   "name": "Linux Native (arm64, programs)",
    "status": "in_progress",
    "conclusion": null,
    "created_at": "2027-01-01T17:02:12Z",
@@ -308,7 +402,66 @@
    ]
   },
   {
-   "name": "Windows Native (x86_64 MSVC)",
+   "name": "Windows Native (x86_64 MSVC, units)",
+   "status": "in_progress",
+   "conclusion": null,
+   "created_at": "2027-01-01T17:02:12Z",
+   "started_at": "2027-01-01T17:02:36Z",
+   "completed_at": null,
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:02:37Z",
+     "completed_at": "2027-01-01T17:02:37Z"
+    },
+    {
+     "name": "Run actions/checkout@v7",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:02:37Z",
+     "completed_at": "2027-01-01T17:02:51Z"
+    },
+    {
+     "name": "Install Rust toolchain",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:02:51Z",
+     "completed_at": "2027-01-01T17:03:08Z"
+    },
+    {
+     "name": "Restore compiled dependencies",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:03:08Z",
+     "completed_at": "2027-01-01T17:03:25Z"
+    },
+    {
+     "name": "Build and test Windows native crates",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2027-01-01T17:03:25Z",
+     "completed_at": null
+    },
+    {
+     "name": "Save compiled dependencies",
+     "status": "pending",
+     "conclusion": null,
+     "started_at": null,
+     "completed_at": null
+    },
+    {
+     "name": "Post Run actions/checkout@v7",
+     "status": "pending",
+     "conclusion": null,
+     "started_at": null,
+     "completed_at": null
+    }
+   ]
+  },
+  {
+   "name": "Windows Native (x86_64 MSVC, programs)",
    "status": "in_progress",
    "conclusion": null,
    "created_at": "2027-01-01T17:02:12Z",
@@ -665,7 +818,16 @@
    "steps": []
   },
   {
-   "name": "Linux Native (x86_64)",
+   "name": "Linux Native (x86_64, units)",
+   "status": "queued",
+   "conclusion": null,
+   "created_at": "2027-01-01T17:02:12Z",
+   "started_at": "2027-01-01T17:02:12Z",
+   "completed_at": null,
+   "steps": []
+  },
+  {
+   "name": "Linux Native (x86_64, programs)",
    "status": "queued",
    "conclusion": null,
    "created_at": "2027-01-01T17:02:12Z",

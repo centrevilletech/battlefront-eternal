@@ -42,13 +42,19 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  # The workspace tests. The lint and policy steps of the same script run beside it in linux-lint
-  # and linux-determinism: together they were a 30 minute job.
+  # The workspace tests, in two parts side by side that select the same crates (build/ci/linux.sh):
+  # the libraries' unit tests and doc tests, and the programs' and integration tests. The lint and
+  # policy steps of the same script run beside them in linux-lint and linux-determinism: together
+  # they were a 30 minute job.
   linux:
-    name: Linux Native (x86_64)
+    name: Linux Native (x86_64, ${{ matrix.part }})
     if: ${{ inputs.package_run_id == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [units, programs]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -69,10 +75,11 @@ jobs:
           name: linux-x64
 
       - name: Run Linux native tests
-        run: bash build/ci/linux.sh tests
+        run: bash build/ci/linux.sh tests-${{ matrix.part }}
 
+      # Both parts build the dependencies alike (the same crates, the same features): one saves them.
       - name: Save compiled dependencies
-        if: github.ref == 'refs/heads/main' && steps.deps.outputs.hit != 'true'
+        if: matrix.part == 'units' && github.ref == 'refs/heads/main' && steps.deps.outputs.hit != 'true'
         uses: ./.github/actions/save-cargo-deps
         with:
           key: ${{ steps.deps.outputs.key }}
@@ -160,7 +167,7 @@ jobs:
 
   # Keep the existing PR check together. On main and full manual runs the
   # release app can build while the workspace tests run. The CI marker needs
-  # the whole matrix to pass, including both jobs when they run in parallel.
+  # the whole matrix to pass, including all three jobs when they run in parallel.
   linux-arm64:
     name: ${{ matrix.mode == 'pr' && 'Linux Native (arm64)' || format('Linux Native (arm64, {0})', matrix.mode) }}
     if: ${{ inputs.package_run_id == '' }}
@@ -169,7 +176,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: ${{ fromJSON(github.event_name == 'pull_request' && '["pr"]' || '["tests","app"]') }}
+        mode: ${{ fromJSON(github.event_name == 'pull_request' && '["pr"]' || '["units","programs","app"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -195,11 +202,11 @@ jobs:
 
       - name: Run arm64 native determinism gate (and on main the workspace tests)
         if: ${{ matrix.mode != 'app' }}
-        run: bash build/ci/linux-arm64.sh ${{ matrix.mode == 'pr' && 'gate' || 'all' }}
+        run: bash build/ci/linux-arm64.sh ${{ matrix.mode == 'pr' && 'gate' || matrix.mode }}
 
-      # Only the test job saves dependencies that a pull request can reuse.
+      # Only one test job saves dependencies that a pull request can reuse.
       - name: Save compiled dependencies
-        if: ${{ matrix.mode == 'tests' && github.ref == 'refs/heads/main' && steps.deps.outputs.hit != 'true' }}
+        if: ${{ matrix.mode == 'units' && github.ref == 'refs/heads/main' && steps.deps.outputs.hit != 'true' }}
         uses: ./.github/actions/save-cargo-deps
         with:
           key: ${{ steps.deps.outputs.key }}
@@ -210,26 +217,31 @@ jobs:
 
       - name: Build release client for the ARM64 app smoke
         id: arm64-build
-        if: ${{ matrix.mode != 'tests' }}
+        if: ${{ matrix.mode == 'pr' || matrix.mode == 'app' }}
         run: bash build/ci/linux-arm64-app.sh ${{ matrix.mode }}
 
       - name: Run release app on ARM64 llvmpipe
-        if: ${{ matrix.mode != 'tests' }}
+        if: ${{ matrix.mode == 'pr' || matrix.mode == 'app' }}
         run: python3 tools/platform-smoke-native.py --client-bin "${{ steps.arm64-build.outputs.client }}" --output-dir platform-smoke-linux-arm64
 
       - name: Upload ARM64 app smoke PNGs and logs
-        if: ${{ !cancelled() && matrix.mode != 'tests' }}
+        if: ${{ !cancelled() && (matrix.mode == 'pr' || matrix.mode == 'app') }}
         uses: actions/upload-artifact@v7
         with:
           name: platform-smoke-linux-arm64
           path: platform-smoke-linux-arm64/
           if-no-files-found: error
 
+  # The crate tests in two parts side by side that select the same crates (build/ci/windows.sh).
   windows:
-    name: Windows Native (x86_64 MSVC)
+    name: Windows Native (x86_64 MSVC, ${{ matrix.part }})
     if: ${{ inputs.package_run_id == '' }}
     runs-on: windows-latest
     timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [units, programs]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -253,10 +265,11 @@ jobs:
           CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
           # The script runtime's release tests run in windows-app, which builds in release.
           BFE_CI_SCRIPT_RELEASE: "0"
-        run: bash build/ci/windows.sh
+        run: bash build/ci/windows.sh ${{ matrix.part }}
 
+      # Both parts build the dependencies alike (the same crates, the same features): one saves them.
       - name: Save compiled dependencies
-        if: github.ref == 'refs/heads/main' && steps.deps.outputs.hit != 'true'
+        if: matrix.part == 'units' && github.ref == 'refs/heads/main' && steps.deps.outputs.hit != 'true'
         uses: ./.github/actions/save-cargo-deps
         with:
           key: ${{ steps.deps.outputs.key }}

@@ -12,12 +12,16 @@
 goal 10
 
 [CI]
-# Above the goal: the times measured on 1 January 2027.
-33  any                           Linux Native (x86_64)
+# Above the goal: the times measured on 1 January 2027 (a job split in two since then: the time of
+# the whole job, for each part).
+33  any                           Linux Native (x86_64, units)
+33  any                           Linux Native (x86_64, programs)
 12  pull_request                  Linux Native (arm64)
-50  push,workflow_dispatch        Linux Native (arm64, tests)
+50  push,workflow_dispatch        Linux Native (arm64, units)
+50  push,workflow_dispatch        Linux Native (arm64, programs)
 26  push,workflow_dispatch        Linux Native (arm64, app)
-34  any                           Windows Native (x86_64 MSVC)
+34  any                           Windows Native (x86_64 MSVC, units)
+34  any                           Windows Native (x86_64 MSVC, programs)
 35  any                           Windows App (x86_64 MSVC)
 12  any                           Native OpenGL and wgpu Renderer Smoke
 34  any                           macOS Package (arm64)

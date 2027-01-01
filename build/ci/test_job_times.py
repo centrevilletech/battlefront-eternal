@@ -9,7 +9,8 @@ import unittest
 import job_times
 
 # Answers of the API for three runs of 1 January 2027, cut down to the fields job_times.py reads. The
-# lint job of then is in them twice, under the names of the two jobs it became.
+# lint job of then is in them twice, under the names of the two jobs it became, and so is each
+# native test job, under the names of its two parts.
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "job-times"
 
 
@@ -26,11 +27,13 @@ def run(argv):
 
 BUDGET = """goal 10
 [CI]
-12 any Linux Native (x86_64)
+12 any Linux Native (x86_64, units)
+12 any Linux Native (x86_64, programs)
 14 any Linux lint and clippy budget (x86_64)
 10 any Native OpenGL and wgpu Renderer Smoke
 12 pull_request Linux Native (arm64)
-10 push Linux Native (arm64, tests)
+10 push Linux Native (arm64, units)
+10 push Linux Native (arm64, programs)
 """
 
 
@@ -51,11 +54,12 @@ class JobTimesTest(unittest.TestCase):
         goal, workflows = job_times.read_budget(BUDGET)
         table, warnings = job_times.report(recorded("ci-pull-request.json"), workflows["CI"], goal, "pull_request")
         over = [w for w in warnings if "over its budget" in w]
-        # Linux x86_64 took 23m17s (budget 12); the lint job 14m40s after 4m39s in the queue (budget 14);
-        # the renderer smoke 7m15s is within 10.
-        self.assertEqual(len(over), 2, warnings)
-        self.assertIn("Linux Native (x86_64) took 23m17s, over its budget of 12 min; slowest step: "
-                      "Run Linux native tests (22m10s)", over)
+        # Both Linux x86_64 parts took 23m17s (budget 12); the lint job 14m40s after 4m39s in the queue
+        # (budget 14); the renderer smoke 7m15s is within 10.
+        self.assertEqual(len(over), 3, warnings)
+        for part in ("units", "programs"):
+            self.assertIn(f"Linux Native (x86_64, {part}) took 23m17s, over its budget of 12 min; slowest step: "
+                          "Run Linux native tests (22m10s)", over)
         self.assertTrue(any(w.startswith("Linux lint and clippy budget (x86_64) took 14m40s") for w in over))
         self.assertIn("| Linux lint and clippy budget (x86_64) | success, over budget | 4m39s | 14m40s |",
                       table)
@@ -70,7 +74,7 @@ class JobTimesTest(unittest.TestCase):
                       "(took 24m04s)", warnings)
         # Skipped jobs are listed, never warned about; a row for another event is not expected.
         self.assertIn("| macOS Native (arm64) | skipped |", table)
-        self.assertFalse([w for w in warnings if "macOS" in w or "arm64, tests" in w], warnings)
+        self.assertFalse([w for w in warnings if "macOS" in w or "arm64, units" in w], warnings)
 
     def test_running_jobs_count_until_now_and_the_own_job_is_left_out(self):
         jobs = recorded("ci-push-running.json")
@@ -78,8 +82,8 @@ class JobTimesTest(unittest.TestCase):
         queued = [job["name"] for job in jobs if job["status"] == "queued"]
         now = datetime(2027, 1, 1, 18, 0, tzinfo=timezone.utc)
         table, warnings = job_times.report(jobs, workflows["CI"], goal, "push",
-                                           own_name="Linux Native (arm64, tests)", now=now)
-        self.assertNotIn("| Linux Native (arm64, tests) |", table)
+                                           own_name="Linux Native (arm64, units)", now=now)
+        self.assertNotIn("| Linux Native (arm64, units) |", table)
         self.assertIn("| Windows App (x86_64 MSVC) | running, over budget |", table)
         for name in queued:
             self.assertIn(f"| {name} | queued |", table)
@@ -91,7 +95,7 @@ class JobTimesTest(unittest.TestCase):
             code, out = run(["--workflow", "CI", "--event", "pull_request", "--budget", str(budget), "--summary",
                              str(summary), "--jobs", str(FIXTURES / "ci-pull-request.json")])
             self.assertEqual(code, 0)
-            self.assertIn("::warning title=Job time::Linux Native (x86_64) took 23m17s", out)
+            self.assertIn("::warning title=Job time::Linux Native (x86_64, units) took 23m17s", out)
             self.assertIn("## Job times", summary.read_text(encoding="utf-8"))
             # An unreadable answer or budget is a warning too, never a failure.
             budget.write_text("[CI]\nnot a row\n", encoding="utf-8")
