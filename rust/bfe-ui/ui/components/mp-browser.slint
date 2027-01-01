@@ -107,16 +107,10 @@ export component BrowserColHeader inherits Interaction {
     }
 }
 
-// Look-aware section header bar used by both the server table header and `GAME INFO`.
-// - Eternal & BF1: `Theme.browser-head-bg` with BF1's right-edge diagonal clip
-//   (`polygon(0 0, calc(100% - 1.6em) 0, 100% 100%, 0 100%)`).
-// - BF2: Steel gradient (`Theme.browser-head-bg`) with `2px solid Theme.browser-head-rule`
-//   bottom rule and `Theme.browser-head-ink` ink.
-export component BrowserHeaderBar inherits Rectangle {
+// The drawn chrome of BrowserHeaderBar. Callers that put column headers inside the bar get
+// their own copy of BrowserHeaderBar; keeping the look shapes and label here lets them share it.
+component BrowserHeaderChrome inherits Rectangle {
     in property <string> label;
-    height: min(40px, max(30px, 3.8 * Theme.vh));
-    clip: true;
-
     property <float> bar-w: max(1, root.width / 1px);
     property <float> bar-h: max(1, root.height / 1px);
     property <float> bar-cut: min(root.bar-w * 0.25, 22.0);
@@ -162,6 +156,22 @@ export component BrowserHeaderBar inherits Rectangle {
         letter-spacing: 0.2 * self.font-size;
         color: Theme.browser-head-ink;
         vertical-alignment: center;
+    }
+}
+
+// Look-aware section header bar used by both the server table header and `GAME INFO`.
+// - Eternal & BF1: `Theme.browser-head-bg` with BF1's right-edge diagonal clip
+//   (`polygon(0 0, calc(100% - 1.6em) 0, 100% 100%, 0 100%)`).
+// - BF2: Steel gradient (`Theme.browser-head-bg`) with `2px solid Theme.browser-head-rule`
+//   bottom rule and `Theme.browser-head-ink` ink.
+export component BrowserHeaderBar inherits Rectangle {
+    in property <string> label;
+    height: min(40px, max(30px, 3.8 * Theme.vh));
+    clip: true;
+
+    BrowserHeaderChrome {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        label: root.label;
     }
 
     @children

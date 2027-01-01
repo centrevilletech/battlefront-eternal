@@ -1,4 +1,5 @@
 import { Theme } from "../theme.slint";
+import { BackdropMovies } from "media.slint";
 
 // Scrim, grid and dim are independent so a renderer can place a current
 // blurred game/movie underlay behind them without baking UI into the image.
@@ -9,13 +10,20 @@ export component PageScrim inherits Rectangle {
 }
 export component PageDim inherits Rectangle {
     in property <bool> dimmed: false;
-    background: Theme.bfe-dim;
-    opacity: root.dimmed ? 1 : 0;
-    animate opacity { duration: Theme.dim-duration; }
+    // One inner element carries the opacity so the compiler shares this component
+    // between its uses instead of copying it into each.
+    Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        background: Theme.bfe-dim;
+        opacity: root.dimmed ? 1 : 0;
+        animate opacity { duration: Theme.dim-duration; }
+    }
 }
 export component PagePattern inherits Rectangle {
     property <length> major: max(1px, Theme.bfe-pattern.major);
     property <length> minor: max(1px, Theme.bfe-pattern.minor);
+    property <bool> has-major: Theme.bfe-pattern.major > 0px;
+    property <bool> has-minor: Theme.bfe-pattern.minor > 0px;
     // One inner element carries the opacity so the compiler shares this component
     // between its uses instead of copying it into each (an opacity on a component's
     // own root forces a copy). The drawn parts keep their order.
@@ -23,21 +31,37 @@ export component PagePattern inherits Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         opacity: Theme.bfe-pattern-opacity;
         clip: true;
-        if Theme.bfe-pattern.major > 0px: Rectangle {
-            x: 0px; y: 0px; width: parent.width; height: parent.height;
-            for index in ceil(root.width / root.major): Rectangle { x: index * root.major; y: 0px; width: 1px; height: parent.height; background: Theme.bfe-pattern.major-color; }
-            for index in ceil(root.height / root.major): Rectangle { x: 0px; y: index * root.major; width: parent.width; height: 1px; background: Theme.bfe-pattern.major-color; }
+        for index in root.has-major ? ceil(root.width / root.major) : 0: Rectangle { x: index * root.major; y: 0px; width: 1px; height: parent.height; background: Theme.bfe-pattern.major-color; }
+        for index in root.has-major ? ceil(root.height / root.major) : 0: Rectangle { x: 0px; y: index * root.major; width: parent.width; height: 1px; background: Theme.bfe-pattern.major-color; }
+        for index in root.has-minor && !Theme.bfe-pattern.scanlines ? ceil(root.width / root.minor) : 0: Rectangle { x: index * root.minor; y: 0px; width: 1px; height: parent.height; background: Theme.bfe-pattern.minor-color; }
+        for index in root.has-minor ? ceil(root.height / root.minor) : 0: Rectangle {
+            x: 0px; y: index * root.minor; width: parent.width; height: 1px;
+            background: Theme.bfe-pattern.scanlines ? Theme.bfe-pattern.major-color : Theme.bfe-pattern.minor-color;
         }
-        if Theme.bfe-pattern.minor > 0px: Rectangle {
+    }
+}
+
+// Shared screen backdrop: movie/underlay plus pattern, scrim and optional dim when not using
+// the host's blurred underlay.
+export component PageBackdrop inherits Rectangle {
+    in property <image> movie-frame;
+    in property <bool> use-underlay: true;
+    in property <bool> wide: false;
+    in property <bool> has-dim: false;
+    in property <bool> dimmed: true;
+    BackdropMovies {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        current-frame: root.movie-frame;
+        wide: root.wide;
+        use-underlay: root.use-underlay;
+    }
+    if !root.use-underlay: Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        PagePattern { x: 0px; y: 0px; width: parent.width; height: parent.height; }
+        PageScrim { x: 0px; y: 0px; width: parent.width; height: parent.height; }
+        if root.has-dim: PageDim {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
-            if !Theme.bfe-pattern.scanlines: Rectangle {
-                x: 0px; y: 0px; width: parent.width; height: parent.height;
-                for index in ceil(root.width / root.minor): Rectangle { x: index * root.minor; y: 0px; width: 1px; height: parent.height; background: Theme.bfe-pattern.minor-color; }
-            }
-            for index in ceil(root.height / root.minor): Rectangle {
-                x: 0px; y: index * root.minor; width: parent.width; height: 1px;
-                background: Theme.bfe-pattern.scanlines ? Theme.bfe-pattern.major-color : Theme.bfe-pattern.minor-color;
-            }
+            dimmed: root.dimmed;
         }
     }
 }

@@ -735,53 +735,59 @@ export component BattleStats2Screen inherits Rectangle {
         }
     }
 
-    if root.page == "table" : Stats2TeamPanel {
-        x: root.plan.team1.x;
-        y: root.plan.team1.y;
-        width: root.plan.team1.w;
-        height: root.plan.team1.h;
-        side: 1;
-        team: Stats2Model.team1;
-        rows: Stats2Model.team1-rows;
-        sort(k) => { root.sort(k); }
-        row-clicked(i, s) => { root.row-clicked(i, s); }
-        row-double-clicked(i, s) => { root.row-double-clicked(i, s); }
-        scrolled(s, d) => { root.scrolled(s, d); }
-    }
-    if root.page == "table" : Stats2TeamPanel {
-        x: root.plan.team2.x;
-        y: root.plan.team2.y;
-        width: root.plan.team2.w;
-        height: root.plan.team2.h;
-        side: 2;
-        team: Stats2Model.team2;
-        rows: Stats2Model.team2-rows;
-        sort(k) => { root.sort(k); }
-        row-clicked(i, s) => { root.row-clicked(i, s); }
-        row-double-clicked(i, s) => { root.row-double-clicked(i, s); }
-        scrolled(s, d) => { root.scrolled(s, d); }
-    }
-    if root.page == "table" : Stats2Awards {
-        x: root.plan.awards.x;
-        y: root.plan.awards.y;
-        width: root.plan.awards.w;
-        height: root.plan.awards.h;
+    if root.page == "table" : Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        Stats2TeamPanel {
+            x: root.plan.team1.x;
+            y: root.plan.team1.y;
+            width: root.plan.team1.w;
+            height: root.plan.team1.h;
+            side: 1;
+            team: Stats2Model.team1;
+            rows: Stats2Model.team1-rows;
+            sort(k) => { root.sort(k); }
+            row-clicked(i, s) => { root.row-clicked(i, s); }
+            row-double-clicked(i, s) => { root.row-double-clicked(i, s); }
+            scrolled(s, d) => { root.scrolled(s, d); }
+        }
+        Stats2TeamPanel {
+            x: root.plan.team2.x;
+            y: root.plan.team2.y;
+            width: root.plan.team2.w;
+            height: root.plan.team2.h;
+            side: 2;
+            team: Stats2Model.team2;
+            rows: Stats2Model.team2-rows;
+            sort(k) => { root.sort(k); }
+            row-clicked(i, s) => { root.row-clicked(i, s); }
+            row-double-clicked(i, s) => { root.row-double-clicked(i, s); }
+            scrolled(s, d) => { root.scrolled(s, d); }
+        }
+        Stats2Awards {
+            x: root.plan.awards.x;
+            y: root.plan.awards.y;
+            width: root.plan.awards.w;
+            height: root.plan.awards.h;
+        }
     }
 
-    if root.page == "details" : ScoreStatSheet {
-        x: root.plan.sheet.x;
-        y: root.plan.sheet.y;
-        width: root.plan.sheet.w;
-        height: root.plan.sheet.h;
-        heading: Stats2Model.personal-label;
-        show-subject: false;
-        lines: root.detail-lines;
-    }
-    if root.page == "details" : Stats2Subject {
-        x: root.plan.subject.x;
-        y: root.plan.subject.y;
-        width: root.plan.subject.w;
-        height: root.plan.subject.h;
+    if root.page == "details" : Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        ScoreStatSheet {
+            x: root.plan.sheet.x;
+            y: root.plan.sheet.y;
+            width: root.plan.sheet.w;
+            height: root.plan.sheet.h;
+            heading: Stats2Model.personal-label;
+            show-subject: false;
+            lines: root.detail-lines;
+        }
+        Stats2Subject {
+            x: root.plan.subject.x;
+            y: root.plan.subject.y;
+            width: root.plan.subject.w;
+            height: root.plan.subject.h;
+        }
     }
     if root.page == "details" : ScoreStatSheet {
         x: root.plan.medals.x;

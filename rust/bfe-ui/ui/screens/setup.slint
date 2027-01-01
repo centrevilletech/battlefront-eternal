@@ -351,7 +351,7 @@ component DiskArcSegment inherits Path {
     in property <float> inner-r;
     in property <float> outer-r;
     in property <color> fill-color;
-    x: 0px; y: 0px; width: 100%; height: 100%;
+    x: 0px; y: 0px;
     viewbox-x: -125; viewbox-y: -125; viewbox-width: 250; viewbox-height: 250;
     fill: root.fill-color;
     property <angle> a0: root.start-rad * 1rad;
@@ -390,20 +390,20 @@ export component SetupDisk inherits Rectangle {
     property <float> inner-turn: 1.0 - root.time * 6.2831853 / 11.4;
 
     // Outer 6 segments
-    DiskArcSegment { start-rad: 0.1 + root.outer-turn; len-rad: 1.0; inner-r: 74; outer-r: 118; fill-color: root.disk-segment; }
-    DiskArcSegment { start-rad: 1.5 + root.outer-turn; len-rad: 0.7; inner-r: 80; outer-r: 104; fill-color: root.disk-segment; }
-    DiskArcSegment { start-rad: 2.6 + root.outer-turn; len-rad: 1.1; inner-r: 66; outer-r: 96; fill-color: root.disk-segment; }
-    DiskArcSegment { start-rad: 3.9 + root.outer-turn; len-rad: 0.5; inner-r: 78; outer-r: 122; fill-color: root.disk-segment; }
-    DiskArcSegment { start-rad: 4.8 + root.outer-turn; len-rad: 0.9; inner-r: 70; outer-r: 100; fill-color: root.disk-segment; }
-    DiskArcSegment { start-rad: 5.7 + root.outer-turn; len-rad: 0.4; inner-r: 84; outer-r: 110; fill-color: root.disk-segment; }
+    DiskArcSegment { width: parent.width; height: parent.height; start-rad: 0.1 + root.outer-turn; len-rad: 1.0; inner-r: 74; outer-r: 118; fill-color: root.disk-segment; }
+    DiskArcSegment { width: parent.width; height: parent.height; start-rad: 1.5 + root.outer-turn; len-rad: 0.7; inner-r: 80; outer-r: 104; fill-color: root.disk-segment; }
+    DiskArcSegment { width: parent.width; height: parent.height; start-rad: 2.6 + root.outer-turn; len-rad: 1.1; inner-r: 66; outer-r: 96; fill-color: root.disk-segment; }
+    DiskArcSegment { width: parent.width; height: parent.height; start-rad: 3.9 + root.outer-turn; len-rad: 0.5; inner-r: 78; outer-r: 122; fill-color: root.disk-segment; }
+    DiskArcSegment { width: parent.width; height: parent.height; start-rad: 4.8 + root.outer-turn; len-rad: 0.9; inner-r: 70; outer-r: 100; fill-color: root.disk-segment; }
+    DiskArcSegment { width: parent.width; height: parent.height; start-rad: 5.7 + root.outer-turn; len-rad: 0.4; inner-r: 84; outer-r: 110; fill-color: root.disk-segment; }
 
     // Inner 6 segments (scale 0.75, offset 1 rad, reverse rotation)
-    DiskArcSegment { start-rad: 0.1 + root.inner-turn; len-rad: 1.0; inner-r: 55.5; outer-r: 88.5; fill-color: root.disk-segment; }
-    DiskArcSegment { start-rad: 1.5 + root.inner-turn; len-rad: 0.7; inner-r: 60.0; outer-r: 78.0; fill-color: root.disk-segment; }
-    DiskArcSegment { start-rad: 2.6 + root.inner-turn; len-rad: 1.1; inner-r: 49.5; outer-r: 72.0; fill-color: root.disk-segment; }
-    DiskArcSegment { start-rad: 3.9 + root.inner-turn; len-rad: 0.5; inner-r: 58.5; outer-r: 91.5; fill-color: root.disk-segment; }
-    DiskArcSegment { start-rad: 4.8 + root.inner-turn; len-rad: 0.9; inner-r: 52.5; outer-r: 75.0; fill-color: root.disk-segment; }
-    DiskArcSegment { start-rad: 5.7 + root.inner-turn; len-rad: 0.4; inner-r: 63.0; outer-r: 82.5; fill-color: root.disk-segment; }
+    DiskArcSegment { width: parent.width; height: parent.height; start-rad: 0.1 + root.inner-turn; len-rad: 1.0; inner-r: 55.5; outer-r: 88.5; fill-color: root.disk-segment; }
+    DiskArcSegment { width: parent.width; height: parent.height; start-rad: 1.5 + root.inner-turn; len-rad: 0.7; inner-r: 60.0; outer-r: 78.0; fill-color: root.disk-segment; }
+    DiskArcSegment { width: parent.width; height: parent.height; start-rad: 2.6 + root.inner-turn; len-rad: 1.1; inner-r: 49.5; outer-r: 72.0; fill-color: root.disk-segment; }
+    DiskArcSegment { width: parent.width; height: parent.height; start-rad: 3.9 + root.inner-turn; len-rad: 0.5; inner-r: 58.5; outer-r: 91.5; fill-color: root.disk-segment; }
+    DiskArcSegment { width: parent.width; height: parent.height; start-rad: 4.8 + root.inner-turn; len-rad: 0.9; inner-r: 52.5; outer-r: 75.0; fill-color: root.disk-segment; }
+    DiskArcSegment { width: parent.width; height: parent.height; start-rad: 5.7 + root.inner-turn; len-rad: 0.4; inner-r: 63.0; outer-r: 82.5; fill-color: root.disk-segment; }
 
     // Two concentric thin rings (r = 60 and r = 44)
     for ring-r in [60.0, 44.0]: Path {

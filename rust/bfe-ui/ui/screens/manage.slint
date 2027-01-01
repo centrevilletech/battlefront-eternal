@@ -46,15 +46,28 @@ component ListHeading inherits Text {
     overflow: elide;
 }
 
-component ManageAction inherits PageButton {
+// Holds a PageButton instead of inheriting it, so the compiler shares PageButton instead of
+// duplicating it into a second full control type.
+component ManageAction inherits Rectangle {
     in property <int> part;
     in property <bool> leaving;
+    in property <string> label;
+    in property <length> min-btn-width;
+    in property <bool> interactive: true;
+    preferred-width: btn.preferred-width;
+    width: self.preferred-width;
     height: max(34px, min(46px, 4.6 * Theme.vh));
-    variant: ButtonVariant.small;
-    disabled: !ManageModel.can-act;
-    highlighted: ManageModel.focus == root.part;
-    selected => { if (!root.leaving) { ManageModel.focused(root.part); } }
-    activated => { if (!root.leaving) { ManageModel.pressed(root.part); } }
+    btn := PageButton {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        variant: ButtonVariant.small;
+        label: root.label;
+        min-btn-width: root.min-btn-width;
+        interactive: root.interactive;
+        disabled: !ManageModel.can-act;
+        highlighted: ManageModel.focus == root.part;
+        selected => { if (!root.leaving) { ManageModel.focused(root.part); } }
+        activated => { if (!root.leaving) { ManageModel.pressed(root.part); } }
+    }
 }
 
 component ManageOverview inherits Rectangle {

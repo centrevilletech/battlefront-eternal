@@ -1,6 +1,6 @@
 import { Theme, ControlState, MenuSound } from "../theme.slint";
 import { Interaction } from "interaction.slint";
-import { ScrollThumb } from "scroll-thumb.slint";
+import { ConditionalScrollThumb } from "scroll-thumb.slint";
 import { FitText } from "typography.slint";
 
 export struct ListEntry { cells: [string], badge: string, disabled: bool, label-color: color }
@@ -271,7 +271,8 @@ export component PageScroll inherits Rectangle {
     }
     // The strip takes the gutter beside the rows, and reaches further where the thumb stands
     // outside them.
-    if root.overflowing: ScrollThumb {
+    ConditionalScrollThumb {
+        active: root.overflowing;
         thumb-x: root.thumb-outset > 0px ? 4px : 2px;
         x: root.width - 5px + root.thumb-outset - self.thumb-x;
         y: 0px;

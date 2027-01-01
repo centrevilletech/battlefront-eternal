@@ -13,7 +13,7 @@ import { InputField } from "../components/field.slint";
 import { OptionArrow } from "../components/option-row.slint";
 import { BackdropMovies } from "../components/media.slint";
 import { ScreenFrame, ScreenLayout } from "../components/screen-frame.slint";
-import { ScrollThumb } from "../components/scroll-thumb.slint";
+import { ConditionalScrollThumb } from "../components/scroll-thumb.slint";
 
 // One installed mod as its row shows it.
 export struct ModRowItem {
@@ -253,24 +253,28 @@ component ModChip inherits Rectangle {
     in property <bool> solid: false;
     property <color> ink: root.kind == 1 ? Theme.ping-bar-q4 : root.kind == 2 ? Theme.ping-bar-q2
         : root.kind == 3 ? Theme.tag-warn-ink : root.kind == 4 ? Theme.bfe-accent : Theme.bfe-text-dim;
-    visible: root.text != "";
     preferred-width: label.preferred-width + 12px;
     preferred-height: label.preferred-height + 4px;
     width: self.preferred-width;
     height: self.preferred-height;
-    border-width: 1px;
-    border-color: root.solid && root.kind == 0 ? Theme.bfe-pill-border : root.ink;
-    border-radius: Theme.bf2 ? 999px : Theme.bf1 ? 2px : 0px;
-    background: root.solid ? Theme.bfe-pill-bg : root.ink.transparentize(0.88);
-    label := Text {
-        text: root.text;
-        font-family: Theme.font-family;
-        font-size: max(10px, min(12px, 1.25 * Theme.vh));
-        font-weight: 700;
-        letter-spacing: 0.1 * self.font-size;
-        color: root.solid && root.kind == 0 ? Theme.bfe-text : root.ink;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    // Keep visible on an inner element so the compiler shares ModChip instead of inlining it.
+    Rectangle {
+        visible: root.text != "";
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        border-width: 1px;
+        border-color: root.solid && root.kind == 0 ? Theme.bfe-pill-border : root.ink;
+        border-radius: Theme.bf2 ? 999px : Theme.bf1 ? 2px : 0px;
+        background: root.solid ? Theme.bfe-pill-bg : root.ink.transparentize(0.88);
+        label := Text {
+            text: root.text;
+            font-family: Theme.font-family;
+            font-size: max(10px, min(12px, 1.25 * Theme.vh));
+            font-weight: 700;
+            letter-spacing: 0.1 * self.font-size;
+            color: root.solid && root.kind == 0 ? Theme.bfe-text : root.ink;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
     }
 }
 
@@ -285,9 +289,9 @@ component ModSwitch inherits Interaction {
     height: self.preferred-height;
     accessible-role: switch;
     accessible-checked: root.on;
-    opacity: root.disabled ? Theme.disabled-opacity : 1;
     Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
+        opacity: root.disabled ? Theme.disabled-opacity : 1;
         border-radius: self.height / 2;
         background: root.on ? Theme.bfe-accent : rgba(255, 255, 255, 0.14);
         border-width: root.lit || root.pointer-lit ? 2px : 0px;
@@ -316,9 +320,9 @@ component ModRowButton inherits Interaction {
     preferred-height: root.size;
     width: self.preferred-width;
     height: self.preferred-height;
-    opacity: root.disabled ? 0.28 : 1;
     Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
+        opacity: root.disabled ? 0.28 : 1;
         border-radius: Theme.bf2 ? 6px : Theme.bf1 ? 2px : 0px;
         background: root.lit ? Theme.bfe-list-selected : root.pointer-lit ? Theme.bfe-list-hover : root.backed ? Theme.bfe-pill-bg : transparent;
         border-width: root.lit ? 2px : 1px;
@@ -804,7 +808,8 @@ component ModDetail inherits Surface {
             }
         }
     }
-    if scroll.content-height > scroll.height + 6px: ScrollThumb {
+    ConditionalScrollThumb {
+        active: scroll.content-height > scroll.height + 6px;
         x: scroll.x + scroll.width - 6px;
         y: scroll.y;
         width: 9px;
@@ -1104,7 +1109,8 @@ component InstalledBody inherits Rectangle {
                 pointed-at(control) => { ModsModel.row-pointed(index, control); }
             }
         }
-        if rows-view.content-height > rows-view.height: ScrollThumb {
+        ConditionalScrollThumb {
+            active: rows-view.content-height > rows-view.height;
             x: parent.width - 8px;
             y: 0px;
             width: 8px;
@@ -1204,7 +1210,8 @@ component FeaturedBody inherits Rectangle {
             pointer-entered => { ModsModel.card-selected(index); }
         }
     }
-    if grid.content-height > grid.height: ScrollThumb {
+    ConditionalScrollThumb {
+        active: grid.content-height > grid.height;
         x: root.width - 7px;
         y: grid.y;
         width: 9px;

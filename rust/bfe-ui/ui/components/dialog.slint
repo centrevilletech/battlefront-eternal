@@ -3,7 +3,7 @@ import { Theme, ControlState, MenuSound } from "../theme.slint";
 import { Surface } from "surface.slint";
 import { PageButton, ButtonVariant } from "button.slint";
 import { PageText, TextRole } from "typography.slint";
-import { ScrollThumb } from "scroll-thumb.slint";
+import { ConditionalScrollThumb } from "scroll-thumb.slint";
 
 // Grouped release headlines under small "NEW" and "BUG FIXES" headings.
 // Either group is omitted when it has no lines.
@@ -104,13 +104,32 @@ export component ReleaseNotesList inherits VerticalLayout {
     }
 }
 
-component PopupAction inherits PageButton {
+// Holds a PageButton instead of inheriting it, so the compiler shares PageButton instead of
+// duplicating it into a second full control type.
+component PopupAction inherits Rectangle {
     in property <length> column-width;
-    variant: ButtonVariant.small;
-    focus-on-hover: false;
-    width: root.column-width > 0px ? root.column-width : self.preferred-width;
-    wrap-label: self.width < self.preferred-width;
-    height: self.wrap-label ? max(self.preferred-height, self.label-height + 8px) : self.preferred-height;
+    in property <string> label;
+    in property <bool> highlighted: false;
+    in property <MenuSound> accept-sound: MenuSound.accept;
+    callback selected();
+    callback activated();
+    preferred-width: btn.preferred-width;
+    width: root.column-width > 0px ? root.column-width : btn.preferred-width;
+    preferred-height: btn.wrap-label ? max(btn.preferred-height, btn.label-height + 8px) : btn.preferred-height;
+    height: self.preferred-height;
+    btn := PageButton {
+        x: 0px; y: 0px;
+        width: parent.width;
+        height: parent.height;
+        variant: ButtonVariant.small;
+        focus-on-hover: false;
+        label: root.label;
+        highlighted: root.highlighted;
+        accept-sound: root.accept-sound;
+        wrap-label: root.width < self.preferred-width;
+        selected => { root.selected(); }
+        activated => { root.activated(); }
+    }
 }
 
 export component PopupBox inherits Rectangle {
@@ -304,7 +323,8 @@ export component PopupBox inherits Rectangle {
                         fix-items: root.notes-fixes;
                     }
                 }
-                if root.has-notes && notes-scroll.viewport-height > notes-scroll.height + 0.5px: ScrollThumb {
+                ConditionalScrollThumb {
+                    active: root.has-notes && notes-scroll.viewport-height > notes-scroll.height + 0.5px;
                     x: parent.width - 10px;
                     y: 0px;
                     width: 10px;
@@ -441,15 +461,117 @@ export component PageDialog inherits Surface {
                 visual-state: root.accept-state != ControlState.idle ? root.accept-state : self.pressed ? ControlState.pressed : self.focus-visible ? ControlState.focused : self.hovered ? ControlState.hover : ControlState.idle;
                 activated => { root.accepted(); }
             }
-            if root.cancel-label != "": Rectangle { width: 8px; height: 1px; background: transparent; }
-            if root.cancel-label != "": PageButton {
-                height: 43px;
-                horizontal-stretch: 0;
-                label: root.cancel-label;
-                variant: ButtonVariant.dialog;
-                visual-state: root.cancel-state != ControlState.idle ? root.cancel-state : self.pressed ? ControlState.pressed : self.focus-visible ? ControlState.focused : self.hovered ? ControlState.hover : ControlState.idle;
-                accept-sound: MenuSound.back;
-                activated => { root.cancelled(); }
+            if root.cancel-label != "": HorizontalLayout {
+                spacing: 0px;
+                Rectangle { width: 8px; height: 1px; background: transparent; }
+                PageButton {
+                    height: 43px;
+                    horizontal-stretch: 0;
+                    label: root.cancel-label;
+                    variant: ButtonVariant.dialog;
+                    visual-state: root.cancel-state != ControlState.idle ? root.cancel-state : self.pressed ? ControlState.pressed : self.focus-visible ? ControlState.focused : self.hovered ? ControlState.hover : ControlState.idle;
+                    accept-sound: MenuSound.back;
+                    activated => { root.cancelled(); }
+                }
+            }
+        }
+    }
+}
+
+// The shared header, paragraphs, status line and text-fit ruler of an OfferDialog.
+// Each offer supplies its own footer buttons as children, which makes the compiler copy
+// OfferDialog into each use; keeping the body in this component lets every copy share it.
+component OfferDialogBody inherits Rectangle {
+    in property <string> eyebrow;
+    in property <string> title;
+    in property <[string]> paragraphs;
+    in property <string> status-text;
+    in property <bool> status-error: false;
+    in property <color> eyebrow-color: Theme.bfe-note;
+    in property <length> pad-y: 29px;
+    in property <length> footer-gap: 31px;
+    // A translated offer too tall for the window gets smaller letters and gaps, so its text,
+    // its status and its buttons all stay in view. Lines scale both ways: their height goes
+    // with the square of the size. Only the eyebrow and the buttons keep their 20px and 48px.
+    property <float> lines: (ruler.preferred-height) / 1px;
+    property <float> gaps: (2 * root.pad-y + root.footer-gap + 27px + (root.status-text != "" ? 14px : 0px)
+        + 16px * max(0, root.paragraphs.length - 1)) / 1px;
+    property <float> room: max(1, (Theme.viewport-height - 16px - 48px - 20px) / 1px);
+    out property <float> fit: !Theme.fit-text || root.lines + root.gaps <= root.room ? 1
+        : max(0.5, 0.97 * (sqrt(root.gaps * root.gaps + 4 * root.lines * root.room) - root.gaps) / (2 * max(1, root.lines)));
+    preferred-height: content.preferred-height;
+    height: self.preferred-height;
+    Rectangle {
+        visible: false;
+        width: parent.width;
+        ruler := VerticalLayout {
+            Text {
+                text: Theme.fit-text ? Theme.upper(root.title) : "";
+                font-family: Theme.font-family; font-size: 28px; font-weight: 800;
+                letter-spacing: 0.06 * self.font-size;
+                wrap: word-wrap;
+            }
+            for para in Theme.fit-text ? root.paragraphs : []: Text {
+                text: para;
+                font-family: Theme.font-family; font-size: 17px; font-weight: 400;
+                wrap: word-wrap;
+            }
+            if Theme.fit-text && root.status-text != "": Text {
+                text: root.status-text;
+                font-family: Theme.font-family; font-size: 15px; font-weight: 600;
+                wrap: word-wrap;
+            }
+        }
+    }
+    content := VerticalLayout {
+        x: 0px; y: 0px; width: parent.width;
+        spacing: 0px;
+        if root.eyebrow != "": VerticalLayout {
+            spacing: 0px;
+            Text {
+                height: 20px;
+                text: Theme.upper(root.eyebrow);
+                font-family: Theme.font-family;
+                font-size: 13px;
+                font-weight: 400;
+                letter-spacing: 1.3px;
+                color: root.eyebrow-color;
+                horizontal-alignment: left;
+                vertical-alignment: center;
+            }
+            Rectangle { height: 7px * root.fit; background: transparent; }
+        }
+        Text {
+            text: Theme.upper(root.title);
+            font-family: Theme.font-family;
+            font-size: 28px * root.fit;
+            font-weight: 800;
+            letter-spacing: 0.06 * self.font-size;
+            color: Theme.bfe-text;
+            wrap: word-wrap;
+        }
+        Rectangle { height: 20px * root.fit; background: transparent; }
+        VerticalLayout {
+            spacing: 16px * root.fit;
+            for para in root.paragraphs: Text {
+                text: para;
+                font-family: Theme.font-family;
+                font-size: 17px * root.fit;
+                font-weight: 400;
+                color: Theme.bfe-text;
+                wrap: word-wrap;
+            }
+        }
+        if root.status-text != "": VerticalLayout {
+            spacing: 0px;
+            Rectangle { height: 14px * root.fit; background: transparent; }
+            Text {
+                text: root.status-text;
+                font-family: Theme.font-family;
+                font-size: Theme.fit-text ? max(8px, 15px * root.fit) : 15px;
+                font-weight: 600;
+                color: root.status-error ? Theme.offer-error : Theme.bfe-text-dim;
+                wrap: word-wrap;
             }
         }
     }
@@ -474,87 +596,25 @@ export component OfferDialog inherits Surface {
     width: self.preferred-width;
     preferred-height: body-layout.preferred-height;
     height: self.preferred-height;
-    // A translated offer too tall for the window gets smaller letters and gaps, so its text,
-    // its status and its buttons all stay in view. Lines scale both ways: their height goes
-    // with the square of the size. Only the eyebrow and the buttons keep their 20px and 48px.
-    property <float> lines: (ruler.preferred-height) / 1px;
-    property <float> gaps: (2 * root.pad-y + root.footer-gap + 27px + (root.status-text != "" ? 14px : 0px)
-        + 16px * max(0, root.paragraphs.length - 1)) / 1px;
-    property <float> room: max(1, (Theme.viewport-height - 16px - 48px - 20px) / 1px);
-    property <float> fit: !Theme.fit-text || root.lines + root.gaps <= root.room ? 1
-        : max(0.5, 0.97 * (sqrt(root.gaps * root.gaps + 4 * root.lines * root.room) - root.gaps) / (2 * max(1, root.lines)));
-    Rectangle {
-        visible: false;
-        width: parent.width - 2 * root.pad-x;
-        ruler := VerticalLayout {
-            Text {
-                text: Theme.fit-text ? Theme.upper(root.title) : "";
-                font-family: Theme.font-family; font-size: 28px; font-weight: 800;
-                letter-spacing: 0.06 * self.font-size;
-                wrap: word-wrap;
-            }
-            for para in Theme.fit-text ? root.paragraphs : []: Text {
-                text: para;
-                font-family: Theme.font-family; font-size: 17px; font-weight: 400;
-                wrap: word-wrap;
-            }
-            if Theme.fit-text && root.status-text != "": Text {
-                text: root.status-text;
-                font-family: Theme.font-family; font-size: 15px; font-weight: 600;
-                wrap: word-wrap;
-            }
-        }
-    }
     fill: Theme.bfe-dialog-bg;
     chamfer: 0px;
     body-layout := VerticalLayout {
         x: 0px; y: 0px; width: parent.width;
-        padding-top: root.pad-y * root.fit; padding-bottom: root.pad-y * root.fit;
+        padding-top: root.pad-y * body.fit; padding-bottom: root.pad-y * body.fit;
         padding-left: root.pad-x; padding-right: root.pad-x;
         spacing: 0px;
-        if root.eyebrow != "": Text {
-            height: 20px;
-            text: Theme.upper(root.eyebrow);
-            font-family: Theme.font-family;
-            font-size: 13px;
-            font-weight: 400;
-            letter-spacing: 1.3px;
-            color: root.eyebrow-color;
-            horizontal-alignment: left;
-            vertical-alignment: center;
+        body := OfferDialogBody {
+            width: root.width - 2 * root.pad-x;
+            eyebrow: root.eyebrow;
+            title: root.title;
+            paragraphs: root.paragraphs;
+            status-text: root.status-text;
+            status-error: root.status-error;
+            eyebrow-color: root.eyebrow-color;
+            pad-y: root.pad-y;
+            footer-gap: root.footer-gap;
         }
-        if root.eyebrow != "": Rectangle { height: 7px * root.fit; background: transparent; }
-        Text {
-            text: Theme.upper(root.title);
-            font-family: Theme.font-family;
-            font-size: 28px * root.fit;
-            font-weight: 800;
-            letter-spacing: 0.06 * self.font-size;
-            color: Theme.bfe-text;
-            wrap: word-wrap;
-        }
-        Rectangle { height: 20px * root.fit; background: transparent; }
-        VerticalLayout {
-            spacing: 16px * root.fit;
-            for para in root.paragraphs: Text {
-                text: para;
-                font-family: Theme.font-family;
-                font-size: 17px * root.fit;
-                font-weight: 400;
-                color: Theme.bfe-text;
-                wrap: word-wrap;
-            }
-        }
-        if root.status-text != "": Rectangle { height: 14px * root.fit; background: transparent; }
-        if root.status-text != "": Text {
-            text: root.status-text;
-            font-family: Theme.font-family;
-            font-size: Theme.fit-text ? max(8px, 15px * root.fit) : 15px;
-            font-weight: 600;
-            color: root.status-error ? Theme.offer-error : Theme.bfe-text-dim;
-            wrap: word-wrap;
-        }
-        Rectangle { height: root.footer-gap * root.fit; background: transparent; }
+        Rectangle { height: root.footer-gap * body.fit; background: transparent; }
         HorizontalLayout {
             padding-right: root.width-limit == 660px ? 8px : 0px;
             spacing: root.button-spacing;

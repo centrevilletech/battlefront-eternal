@@ -4,8 +4,7 @@ import { PageButton, ButtonVariant } from "../components/button.slint";
 import { InputField, SelectField } from "../components/field.slint";
 import { PageText, Wordmark, TextRole } from "../components/typography.slint";
 import { PopupBox, PageDialog, OfferDialog } from "../components/dialog.slint";
-import { BackdropMovies } from "../components/media.slint";
-import { PageScrim, PageDim, PagePattern } from "../components/scrim.slint";
+import { PageBackdrop } from "../components/scrim.slint";
 import { ScreenFrame, ScreenLayout } from "../components/screen-frame.slint";
 
 export struct MenuRowItem {
@@ -61,13 +60,11 @@ export component GateScreen inherits Rectangle {
     in property <bool> use-underlay: true;
     in property <image> movie-frame;
     callback unlocked();
-    BackdropMovies {
+    PageBackdrop {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        current-frame: root.movie-frame;
+        movie-frame: root.movie-frame;
         use-underlay: root.use-underlay;
     }
-    if !root.use-underlay: PagePattern { x: 0px; y: 0px; width: parent.width; height: parent.height; }
-    if !root.use-underlay: PageScrim { x: 0px; y: 0px; width: parent.width; height: parent.height; }
     Wordmark {
         x: (parent.width - self.width) / 2;
         y: 16 * Theme.vh;
@@ -100,13 +97,11 @@ export component MainMenuScreen inherits Rectangle {
     callback row-selected(int);
     callback row-activated(int);
     property <length> button-width: min(400px, 30 * Theme.vw) - 16px;
-    BackdropMovies {
+    PageBackdrop {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        current-frame: root.movie-frame;
+        movie-frame: root.movie-frame;
         use-underlay: root.use-underlay;
     }
-    if !root.use-underlay: PagePattern { x: 0px; y: 0px; width: parent.width; height: parent.height; }
-    if !root.use-underlay: PageScrim { x: 0px; y: 0px; width: parent.width; height: parent.height; }
     // The logo and the rows stand together in the window, with air above and below: their
     // sizes follow the window's height, and the rows give way before the air does.
     logo := Wordmark {
@@ -178,14 +173,12 @@ export component ProfileScreen inherits Rectangle {
     callback back-activated();
     property <length> button-width: min(400px, 30 * Theme.vw) - 16px;
     property <length> rows-height: root.rows.length * Theme.button-height + max(0, root.rows.length - 1) * Theme.bfe-gap + 8px;
-    BackdropMovies {
+    PageBackdrop {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        current-frame: root.movie-frame;
+        movie-frame: root.movie-frame;
         use-underlay: root.use-underlay;
+        has-dim: true;
     }
-    if !root.use-underlay: PagePattern { x: 0px; y: 0px; width: parent.width; height: parent.height; }
-    if !root.use-underlay: PageScrim { x: 0px; y: 0px; width: parent.width; height: parent.height; }
-    if !root.use-underlay: PageDim { x: 0px; y: 0px; width: parent.width; height: parent.height; dimmed: true; }
     frame := ScreenFrame {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         title: root.title;

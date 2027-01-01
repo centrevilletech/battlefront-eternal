@@ -5,7 +5,7 @@
 import { Theme } from "../theme.slint";
 import { Surface } from "surface.slint";
 import { PageButton } from "button.slint";
-import { ScrollThumb } from "scroll-thumb.slint";
+import { ConditionalScrollThumb } from "scroll-thumb.slint";
 
 // The screen font's "line-height: normal" it.
 export global SpawnCss {
@@ -542,71 +542,74 @@ export component BattleSwapControl inherits Rectangle {
     height: 100%;
     background: transparent;
 
-    // .bfe-spawn-swap: the accent's arrows on black at .5, a 1px border of the accent at 55%, its glow.
     if root.active : Rectangle {
-        x: (root.swap-x - root.swap-size * 0.5) * 1px;
-        y: (root.swap-y - root.swap-size * 0.5) * 1px;
-        width: root.swap-size * 1px;
-        height: root.swap-size * 1px;
-        border-radius: (root.swap-size * 0.5) * 1px;
-        background: swap-touch.has-hover ? Theme.bfe-accent.with-alpha(0.28) : rgba(0, 0, 0, 0.5);
-        border-width: 1px;
-        border-color: Theme.bfe-accent.with-alpha(0.55);
-        drop-shadow-blur: 16px;
-        drop-shadow-color: Theme.bfe-accent.with-alpha(0.25);
-
-        // The "\u{21c4}" glyph at clamp(16px, 2.5vh, 26px) (CSS order).
-        BattleSwapIcon {
-            x: (parent.width - self.width) * 0.5;
-            y: (parent.height - self.height) * 0.5;
-            width: 0.8 * clamp(2.5 * Theme.vh, 16px, 26px);
-            height: 0.7 * clamp(2.5 * Theme.vh, 16px, 26px);
-            ink: Theme.bfe-accent;
-        }
-
-        swap-touch := TouchArea {
-            width: 100%;
-            height: 100%;
-            mouse-cursor: pointer;
-            clicked => { root.toggled(); }
-        }
-    }
-
-    // .bfe-spawn-teamkeys: two key caps (1.1em, line height 1.2, .1em/.4em padding, at least 1.9em wide,
-    // a 1px border in the dim text colour) and the words, .45em apart.
-    if root.active : HorizontalLayout {
-        x: 0px;
-        y: root.switch-hint-y * 1px;
-        width: parent.width;
-        height: root.hint-size * 1.54 + 2px;
-        alignment: center;
-        spacing: 0.45 * root.hint-size;
-
-        for right in [false, true] : Rectangle {
-            width: 2.09 * root.hint-size;
-            height: parent.height;
-            border-radius: 3px;
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        // .bfe-spawn-swap: the accent's arrows on black at .5, a 1px border of the accent at 55%, its glow.
+        Rectangle {
+            x: (root.swap-x - root.swap-size * 0.5) * 1px;
+            y: (root.swap-y - root.swap-size * 0.5) * 1px;
+            width: root.swap-size * 1px;
+            height: root.swap-size * 1px;
+            border-radius: (root.swap-size * 0.5) * 1px;
+            background: swap-touch.has-hover ? Theme.bfe-accent.with-alpha(0.28) : rgba(0, 0, 0, 0.5);
             border-width: 1px;
-            border-color: Theme.bfe-text-dim;
+            border-color: Theme.bfe-accent.with-alpha(0.55);
+            drop-shadow-blur: 16px;
+            drop-shadow-color: Theme.bfe-accent.with-alpha(0.25);
 
-            BattleArrow {
+            // The "\u{21c4}" glyph at clamp(16px, 2.5vh, 26px) (CSS order).
+            BattleSwapIcon {
                 x: (parent.width - self.width) * 0.5;
                 y: (parent.height - self.height) * 0.5;
-                width: 1.0 * root.hint-size;
-                height: 0.8 * root.hint-size;
-                right: right;
-                ink: Theme.bfe-text-dim;
+                width: 0.8 * clamp(2.5 * Theme.vh, 16px, 26px);
+                height: 0.7 * clamp(2.5 * Theme.vh, 16px, 26px);
+                ink: Theme.bfe-accent;
+            }
+
+            swap-touch := TouchArea {
+                width: 100%;
+                height: 100%;
+                mouse-cursor: pointer;
+                clicked => { root.toggled(); }
             }
         }
 
-        Text {
-            text: Theme.controller-confirm != "" ? (Theme.localized("D-PAD TO SWITCH TEAM")) : (Theme.localized("OR CLICK TO SWITCH TEAM"));
-            font-family: Theme.font-family;
-            font-size: root.hint-size;
-            font-weight: 800;
-            letter-spacing: 0.24 * root.hint-size;
-            color: Theme.bfe-text-faint;
-            vertical-alignment: center;
+        // .bfe-spawn-teamkeys: two key caps (1.1em, line height 1.2, .1em/.4em padding, at least 1.9em wide,
+        // a 1px border in the dim text colour) and the words, .45em apart.
+        HorizontalLayout {
+            x: 0px;
+            y: root.switch-hint-y * 1px;
+            width: parent.width;
+            height: root.hint-size * 1.54 + 2px;
+            alignment: center;
+            spacing: 0.45 * root.hint-size;
+
+            for right in [false, true] : Rectangle {
+                width: 2.09 * root.hint-size;
+                height: parent.height;
+                border-radius: 3px;
+                border-width: 1px;
+                border-color: Theme.bfe-text-dim;
+
+                BattleArrow {
+                    x: (parent.width - self.width) * 0.5;
+                    y: (parent.height - self.height) * 0.5;
+                    width: 1.0 * root.hint-size;
+                    height: 0.8 * root.hint-size;
+                    right: right;
+                    ink: Theme.bfe-text-dim;
+                }
+            }
+
+            Text {
+                text: Theme.controller-confirm != "" ? (Theme.localized("D-PAD TO SWITCH TEAM")) : (Theme.localized("OR CLICK TO SWITCH TEAM"));
+                font-family: Theme.font-family;
+                font-size: root.hint-size;
+                font-weight: 800;
+                letter-spacing: 0.24 * root.hint-size;
+                color: Theme.bfe-text-faint;
+                vertical-alignment: center;
+            }
         }
     }
 }
@@ -1832,9 +1835,10 @@ export component ScoreTeamPanel inherits Rectangle {
                 }
             }
 
-            if root.total-rows > root.visible-rows && root.total-rows > 0 : ScrollThumb {
+            ConditionalScrollThumb {
                 // The board scrolls by whole rows and shows the new ones on its next frame, so a
                 // drag counts from the row it last asked for.
+                active: root.total-rows > root.visible-rows && root.total-rows > 0;
                 property <length> row-share: self.height / max(1, root.visible-rows);
                 property <int> asked;
                 x: parent.width - 9px;

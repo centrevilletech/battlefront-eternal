@@ -677,64 +677,69 @@ component ResultsChat inherits Rectangle {
     // That height comes rounded up to a whole pixel, so a line may lack one of the empty space over
     // its letters.
     property <int> lines: max(1, floor((self.height + 1px) / self.pitch));
-    opacity: BattleModel.chat-opacity;
-    clip: true;
-    if BattleModel.chat-lines.length > 0: Rectangle {
-        x: 0px;
-        y: parent.height - self.height;
-        width: root.column;
-        height: min(log.preferred-height, root.lines * root.pitch);
+    // One inner element carries opacity and clip so the compiler shares ResultsChat
+    // across its two screens instead of copying it into each.
+    Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        opacity: BattleModel.chat-opacity;
         clip: true;
-        background: Theme.bfe-dim;
-        log := VerticalLayout {
+        if BattleModel.chat-lines.length > 0: Rectangle {
             x: 0px;
             y: parent.height - self.height;
-            width: parent.width;
-            height: self.preferred-height;
-            padding-left: 6px;
-            padding-right: 6px;
-            for line in BattleModel.chat-lines: Rectangle {
-                height: max(sender.height, body.y + body.preferred-height);
-                // Keep short prefixes inline. A wide sender gets at most one line,
-                // or just over half the width when the whole strip is one line tall.
-                sender := Text {
-                    x: 0px;
-                    y: 0px;
-                    width: root.lines == 1 ? min(self.preferred-width, parent.width * 0.55) : parent.width;
-                    text: line.prefix;
-                    color: line.color;
-                    font-family: Theme.font-family;
-                    font-size: root.size;
-                    font-weight: 400;
-                    visible: root.lines == 1 || self.preferred-width > self.width;
-                    height: self.visible ? self.preferred-height : 0px;
-                    overflow: elide;
-                }
-                body := Text {
-                    // A name cut short has lost the space after it.
-                    x: root.lines > 1 ? 0px
-                        : sender.width + (sender.preferred-width > sender.width ? root.size * 0.35 : 0px);
-                    y: root.lines == 1 ? 0px : sender.height;
-                    width: parent.width - self.x;
-                    height: self.preferred-height;
-                    text: sender.visible ? line.text : line.prefix + line.text;
-                    color: line.color;
-                    font-family: Theme.font-family;
-                    font-size: root.size;
-                    font-weight: 400;
-                    wrap: word-wrap;
-                    max-lines: sender.visible ? max(1, root.lines - 1) : root.lines;
-                    overflow: elide;
+            width: root.column;
+            height: min(log.preferred-height, root.lines * root.pitch);
+            clip: true;
+            background: Theme.bfe-dim;
+            log := VerticalLayout {
+                x: 0px;
+                y: parent.height - self.height;
+                width: parent.width;
+                height: self.preferred-height;
+                padding-left: 6px;
+                padding-right: 6px;
+                for line in BattleModel.chat-lines: Rectangle {
+                    height: max(sender.height, body.y + body.preferred-height);
+                    // Keep short prefixes inline. A wide sender gets at most one line,
+                    // or just over half the width when the whole strip is one line tall.
+                    sender := Text {
+                        x: 0px;
+                        y: 0px;
+                        width: root.lines == 1 ? min(self.preferred-width, parent.width * 0.55) : parent.width;
+                        text: line.prefix;
+                        color: line.color;
+                        font-family: Theme.font-family;
+                        font-size: root.size;
+                        font-weight: 400;
+                        visible: root.lines == 1 || self.preferred-width > self.width;
+                        height: self.visible ? self.preferred-height : 0px;
+                        overflow: elide;
+                    }
+                    body := Text {
+                        // A name cut short has lost the space after it.
+                        x: root.lines > 1 ? 0px
+                            : sender.width + (sender.preferred-width > sender.width ? root.size * 0.35 : 0px);
+                        y: root.lines == 1 ? 0px : sender.height;
+                        width: parent.width - self.x;
+                        height: self.preferred-height;
+                        text: sender.visible ? line.text : line.prefix + line.text;
+                        color: line.color;
+                        font-family: Theme.font-family;
+                        font-size: root.size;
+                        font-weight: 400;
+                        wrap: word-wrap;
+                        max-lines: sender.visible ? max(1, root.lines - 1) : root.lines;
+                        overflow: elide;
+                    }
                 }
             }
         }
-    }
-    if BattleModel.chat-open: ChatEntry {
-        x: parent.width - self.width;
-        y: parent.height - self.height;
-        width: root.column;
-        compact: true;
-        size: root.size;
+        if BattleModel.chat-open: ChatEntry {
+            x: parent.width - self.width;
+            y: parent.height - self.height;
+            width: root.column;
+            compact: true;
+            size: root.size;
+        }
     }
 }
 
@@ -817,48 +822,51 @@ export component BattleScoreboardScreen inherits Rectangle {
         }
     }
 
-    if BattleModel.score-page == "table" : ScoreTeamPanel {
-        x: root.edge;
-        y: root.body-y;
-        width: root.col-w;
-        height: root.body-h;
-        team-id: 1;
-        team-name: BattleModel.score-team1-name;
-        tickets: BattleModel.score-team1-tickets;
-        tone: BattleModel.score-team1-tone;
-        show-ping: BattleModel.score-show-ping;
-        sort-key: BattleModel.score-sort-key;
-        sort-asc: BattleModel.score-sort-asc;
-        rows: BattleModel.score-team1-rows;
-        scroll-offset: BattleModel.score-team1-scroll;
-        total-rows: BattleModel.score-team1-total;
-        visible-rows: BattleModel.score-team1-visible;
-        sort-clicked(k) => { BattleModel.score-sort-clicked(k); }
-        row-clicked(slot, tid) => { BattleModel.score-row-clicked(slot, tid); }
-        row-double-clicked(slot, tid) => { BattleModel.score-row-double-clicked(slot, tid); }
-        scrolled(tid, dir) => { BattleModel.score-team-scrolled(tid, dir); }
-    }
+    if BattleModel.score-page == "table" : Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        ScoreTeamPanel {
+            x: root.edge;
+            y: root.body-y;
+            width: root.col-w;
+            height: root.body-h;
+            team-id: 1;
+            team-name: BattleModel.score-team1-name;
+            tickets: BattleModel.score-team1-tickets;
+            tone: BattleModel.score-team1-tone;
+            show-ping: BattleModel.score-show-ping;
+            sort-key: BattleModel.score-sort-key;
+            sort-asc: BattleModel.score-sort-asc;
+            rows: BattleModel.score-team1-rows;
+            scroll-offset: BattleModel.score-team1-scroll;
+            total-rows: BattleModel.score-team1-total;
+            visible-rows: BattleModel.score-team1-visible;
+            sort-clicked(k) => { BattleModel.score-sort-clicked(k); }
+            row-clicked(slot, tid) => { BattleModel.score-row-clicked(slot, tid); }
+            row-double-clicked(slot, tid) => { BattleModel.score-row-double-clicked(slot, tid); }
+            scrolled(tid, dir) => { BattleModel.score-team-scrolled(tid, dir); }
+        }
 
-    if BattleModel.score-page == "table" : ScoreTeamPanel {
-        x: root.edge + root.col-w + root.col-gap;
-        y: root.body-y;
-        width: root.col-w;
-        height: root.body-h;
-        team-id: 2;
-        team-name: BattleModel.score-team2-name;
-        tickets: BattleModel.score-team2-tickets;
-        tone: BattleModel.score-team2-tone;
-        show-ping: BattleModel.score-show-ping;
-        sort-key: BattleModel.score-sort-key;
-        sort-asc: BattleModel.score-sort-asc;
-        rows: BattleModel.score-team2-rows;
-        scroll-offset: BattleModel.score-team2-scroll;
-        total-rows: BattleModel.score-team2-total;
-        visible-rows: BattleModel.score-team2-visible;
-        sort-clicked(k) => { BattleModel.score-sort-clicked(k); }
-        row-clicked(slot, tid) => { BattleModel.score-row-clicked(slot, tid); }
-        row-double-clicked(slot, tid) => { BattleModel.score-row-double-clicked(slot, tid); }
-        scrolled(tid, dir) => { BattleModel.score-team-scrolled(tid, dir); }
+        ScoreTeamPanel {
+            x: root.edge + root.col-w + root.col-gap;
+            y: root.body-y;
+            width: root.col-w;
+            height: root.body-h;
+            team-id: 2;
+            team-name: BattleModel.score-team2-name;
+            tickets: BattleModel.score-team2-tickets;
+            tone: BattleModel.score-team2-tone;
+            show-ping: BattleModel.score-show-ping;
+            sort-key: BattleModel.score-sort-key;
+            sort-asc: BattleModel.score-sort-asc;
+            rows: BattleModel.score-team2-rows;
+            scroll-offset: BattleModel.score-team2-scroll;
+            total-rows: BattleModel.score-team2-total;
+            visible-rows: BattleModel.score-team2-visible;
+            sort-clicked(k) => { BattleModel.score-sort-clicked(k); }
+            row-clicked(slot, tid) => { BattleModel.score-row-clicked(slot, tid); }
+            row-double-clicked(slot, tid) => { BattleModel.score-row-double-clicked(slot, tid); }
+            scrolled(tid, dir) => { BattleModel.score-team-scrolled(tid, dir); }
+        }
     }
 
     if BattleModel.score-page == "details" : ScoreStatSheet {

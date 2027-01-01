@@ -508,14 +508,16 @@ export component GameUi inherits Window {
             closing: !MpModel.direct-active && root.dialog-closing == "direct";
         }
 
-        if root.shell-visible && !root.gameplay: PasswordModal {
+        if root.shell-visible && !root.gameplay: Rectangle {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
-            closing: !MpModel.password-active && root.dialog-closing == "password";
-        }
-
-        if root.shell-visible && !root.gameplay: OnlineNoticeModal {
-            x: 0px; y: 0px; width: parent.width; height: parent.height;
-            closing: !MpModel.notice-active && root.dialog-closing == "notice";
+            PasswordModal {
+                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                closing: !MpModel.password-active && root.dialog-closing == "password";
+            }
+            OnlineNoticeModal {
+                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                closing: !MpModel.notice-active && root.dialog-closing == "notice";
+            }
         }
 
         if root.shell-visible && !root.gameplay && (root.active-screen == "mods" || ModsModel.join-open) && ModsModel.sheet != "": ModsSheetOverlay {

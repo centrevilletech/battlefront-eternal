@@ -3,10 +3,9 @@ import { Theme, ControlState } from "../theme.slint";
 import { PageButton } from "../components/button.slint";
 import { PopupBox, ReleaseNotesList } from "../components/dialog.slint";
 import { PageList, ListEntry, PageScroll } from "../components/list.slint";
-import { BackdropMovies } from "../components/media.slint";
 import { OptionRow, OptionKind } from "../components/option-row.slint";
 import { ScreenFrame, ScreenLayout } from "../components/screen-frame.slint";
-import { PageScrim, PageDim, PagePattern } from "../components/scrim.slint";
+import { PageBackdrop } from "../components/scrim.slint";
 import { Surface } from "../components/surface.slint";
 import { PageTab, TabStrip } from "../components/tab.slint";
 import { PageText, PageTitle, TextRole } from "../components/typography.slint";
@@ -455,15 +454,11 @@ export component OptionsScreenHost inherits Rectangle {
     // True while a battle-pause option page stays mounted to fade out back to the pause options list.
     in property <bool> panel-leaving: false;
 
-    if root.backdrop: BackdropMovies {
+    if root.backdrop: PageBackdrop {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        current-frame: root.movie-frame;
+        movie-frame: root.movie-frame;
         use-underlay: root.use-underlay;
-    }
-    if root.backdrop && !root.use-underlay: PagePattern { x: 0px; y: 0px; width: parent.width; height: parent.height; }
-    if root.backdrop && !root.use-underlay: PageScrim { x: 0px; y: 0px; width: parent.width; height: parent.height; }
-    if !root.use-underlay && root.backdrop: PageDim {
-        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        has-dim: true;
         dimmed: OptionsModel.dim-behind;
     }
 

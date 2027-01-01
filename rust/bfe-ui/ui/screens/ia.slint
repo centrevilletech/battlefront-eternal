@@ -6,8 +6,8 @@ import { PageButton, ButtonVariant } from "../components/button.slint";
 import { PageText, TextRole, LoadingPlanetText, LoadingWordText } from "../components/typography.slint";
 import { PageList, ListEntry } from "../components/list.slint";
 import { SelectField } from "../components/field.slint";
-import { BackdropMovies, PreviewFrame } from "../components/media.slint";
-import { PageScrim, PageDim, PagePattern } from "../components/scrim.slint";
+import { PreviewFrame } from "../components/media.slint";
+import { PageBackdrop } from "../components/scrim.slint";
 import { MenuRowItem } from "main.slint";
 import { MatchSetup, PickTick, SettingRow } from "../components/match-setup.slint";
 
@@ -102,13 +102,11 @@ export component SingleplayerScreen inherits Rectangle {
     property <length> rows-height: IaModel.sp-rows.length * Theme.button-height + max(0, IaModel.sp-rows.length - 1) * Theme.bfe-gap + 8px;
     property <int> watch-sp: IaModel.sp-selected;
     changed watch-sp => { IaModel.sp-back-focused = false; }
-    BackdropMovies {
+    PageBackdrop {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        current-frame: root.movie-frame;
+        movie-frame: root.movie-frame;
         use-underlay: root.use-underlay;
     }
-    if !root.use-underlay: PagePattern { x: 0px; y: 0px; width: parent.width; height: parent.height; }
-    if !root.use-underlay: PageScrim { x: 0px; y: 0px; width: parent.width; height: parent.height; }
     sp-frame := ScreenFrame {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         title: Theme.localized("SINGLEPLAYER");
@@ -144,15 +142,13 @@ export component SingleplayerScreen inherits Rectangle {
 export component InstantActionScreen inherits Rectangle {
     in property <bool> use-underlay: true;
     in property <image> movie-frame;
-    BackdropMovies {
+    PageBackdrop {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        current-frame: root.movie-frame;
+        movie-frame: root.movie-frame;
         wide: true;
         use-underlay: root.use-underlay;
+        has-dim: true;
     }
-    if !root.use-underlay: PagePattern { x: 0px; y: 0px; width: parent.width; height: parent.height; }
-    if !root.use-underlay: PageScrim { x: 0px; y: 0px; width: parent.width; height: parent.height; }
-    if !root.use-underlay: PageDim { x: 0px; y: 0px; width: parent.width; height: parent.height; dimmed: true; }
     frame := ScreenFrame {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         title: Theme.localized("INSTANT ACTION");
