@@ -52,7 +52,7 @@ export component TouchControls inherits Rectangle {
             x: 0.12 * button.radius;
             width: parent.width - 2 * self.x;
             height: parent.height;
-            text: Theme.localized(button.label);
+            text: Theme.localized-in("TOUCH", button.label);
             color: button.held ? Theme.bfe-accent : Theme.bfe-text;
             font-family: Theme.font-family;
             font-size: 0.36 * button.radius;

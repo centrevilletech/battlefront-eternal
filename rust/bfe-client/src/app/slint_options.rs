@@ -1,5 +1,5 @@
 //! Slint model synchronization and action dispatch for the Options screen stack.
-use super::text_language::{caption, told};
+use super::text_language::{caption, caption_in, told};
 use super::{
     settings::AppSettingsStore,
     shell::{ShellHost, ShellTransition},
@@ -269,6 +269,11 @@ fn value_caption(value: &str, translate: impl FnOnce(&str) -> &str) -> slint::Sh
     }
 }
 
+/// "ENHANCED, EQUAL-POWER PANNING": the setting, then how the sound reaches the speakers.
+fn in_parts(value: &str) -> slint::SharedString {
+    value.split_once(", ").map_or_else(|| told(value), |(style, how)| format!("{}, {}", told(style), told(how))).into()
+}
+
 /// Whether a page shows tabs and a list of bindings (CONTROL OPTIONS, CONTROLLER BUTTONS).
 fn has_bindings(screen: &MenuScreen) -> bool {
     screen.widgets.iter().any(|w| matches!(w, Widget::List(_)))
@@ -411,7 +416,11 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
                     option_rows.push(OptionsRowItem {
                         id: item.id.as_str().into(),
                         label: told(&item.label).into(),
-                        value_text: value_caption(&item.value_text, caption),
+                        value_text: match item.id.as_str() {
+                            id if id.starts_with("speaker-") => caption_in("SPEAKER", &item.value_text).into(),
+                            "rendering" => in_parts(&item.value_text),
+                            _ => value_caption(&item.value_text, caption),
+                        },
                         kind: map_option_kind(item),
                         fraction: item.ratio as f32,
                         // The earlier build never dims a fixed row (only a keyboard skip), so it only reads as disabled when it is.

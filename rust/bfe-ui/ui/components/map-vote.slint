@@ -11,7 +11,7 @@ export global VoteModel {
     pure callback vote-count(int) -> string;
     public pure function count-label(n: int) -> string {
         return Theme.text-language != "en" && self.vote-count(n) != "" ? self.vote-count(n)
-            : n + " " + Theme.localized(n == 1 ? "vote" : "votes");
+            : n + (n == 1 ? " vote" : " votes");
     }
     in property <bool> active;
     in property <bool> scores;
@@ -248,8 +248,8 @@ export component VotePanel inherits Rectangle {
             text: VoteModel.failed ? Theme.localized("Vote not sent. Try again.") :
                 Theme.controller-confirm == ""
                     ? Theme.localized("Arrows") + "   " + Theme.localized("Move")
-                        + "       Enter   " + Theme.localized("Vote") + "       V   " + Theme.localized("Scoreboard")
-                    : "D-pad   " + Theme.localized("Move") + "       " + Theme.controller-confirm + "   " + Theme.localized("Vote")
+                        + "       " + (Theme.text-language == "en" ? "Enter" : Theme.localized-in("KEY", "ENTER")) + "   " + Theme.localized("Vote") + "       V   " + Theme.localized("Scoreboard")
+                    : Theme.localized("D-pad") + "   " + Theme.localized("Move") + "       " + Theme.controller-confirm + "   " + Theme.localized("Vote")
                         + "       " + VoteModel.pad-toggle + "   " + Theme.localized("Scoreboard");
         }
     }

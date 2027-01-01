@@ -1447,7 +1447,7 @@ impl ShellHost {
             pending_load: None,
             battle_loading_kind: loading_screen_for(GameFamily::Swbf1),
             loading_planet: "BATTLEFRONT ETERNAL".to_string(),
-            loading_text: "PREPARING CONTENT".to_string(),
+            loading_text: super::text_language::caption("PREPARING CONTENT").to_owned(),
             loading_time: 0.0,
             loading_frames: 0,
             loading_peak_ms: 0.,
@@ -2486,7 +2486,7 @@ impl ShellHost {
         } else {
             server_name.to_string()
         };
-        self.draw_loading_status(dt, &format!("STARTING HOSTED SERVER: {shown}"));
+        self.draw_loading_status(dt, &say!("STARTING HOSTED SERVER: {name}", name = shown));
     }
 
     fn draw_loading_status(&mut self, dt: f64, status: &str) {

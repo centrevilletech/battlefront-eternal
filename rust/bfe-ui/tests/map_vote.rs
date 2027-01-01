@@ -219,7 +219,7 @@ fn vote_text_is_never_cut_off_with_six_cards_and_five_controls() {
             vote.set_cards(ModelRc::new(VecModel::from(rows)));
         };
         let labels = [
-            format!("{} (2\u{a0}{})", say("Other Scenarios"), say("left")),
+            format!("{} ({})", say("Other Scenarios"), 2),
             say("Play Again"), say("Random"), say("Abstain"), say("Scoreboard"),
         ];
         let buttons = |edit: bool| {

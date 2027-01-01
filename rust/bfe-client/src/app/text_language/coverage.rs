@@ -5,6 +5,8 @@
 //! with its file and line. Add the text to the catalogues, or to one of the lists below when no
 //! player reads it on a page.
 use super::language;
+use bfe_family::GameFamily;
+use bfe_interface::hotkeys::{hotkey_rows_for, tabs_for};
 use bfe_render::hud_model2::message;
 use std::{
     collections::HashSet,
@@ -14,7 +16,9 @@ use std::{
 
 /// Sentences of the other crates that stay English, by how they begin: the account commands
 /// answer in a terminal, products keep their names, and the rest only reach a log or a file.
-const UNSEEN: [&str; 16] = [
+const UNSEEN: [&str; 34] = [
+    "Invalid {}: {e}",
+    "Failed reading {}",
     "NVIDIA DLSS",
     "APPLE METALFX",
     "AMD FSR",
@@ -31,6 +35,22 @@ const UNSEEN: [&str; 16] = [
     "Invitation issued.",
     "ANGLE (",
     "PLAYER 1",
+    "Unsupported binary VDF",
+    "Unsupported ZIP compression method",
+    "Unsupported archive compression method",
+    "MENU THEME: {",
+    "BATTLE SIZE: {",
+    "DIFFICULTY: {",
+    "RESOLUTION: NATIVE",
+    "ANTIALIASING: HIGH",
+    "SHADOWS: HIGH",
+    "WATER QUALITY: ULTRA",
+    "MASTER VOLUME: {",
+    "MUSIC VOLUME: {",
+    "EFFECTS VOLUME: {",
+    "INTERFACE VOLUME: {",
+    "MOUSE SENSITIVITY: {",
+    "INVERT Y AXIS: {",
 ];
 
 /// Files of the client whose sentences are the battle's own or go to a log or a command line.
@@ -58,6 +78,35 @@ const COMPOSED: [&str; 14] = [
     "BATTLEFRONT ETERNAL\nA fan-made mod",
 ];
 
+/// Words in capitals that no page shows: names of variables, files, formats and programs, and
+/// names that every language writes the same.
+const CODES: [&str; 66] = [
+    "OMARCHY", "USERPROFILE", "REALLY ", "PAGEUP", "PAGEDOWN", "RETURN", "KEY: {plain}", "RIFF", "WEBP", "VALLEY", "APPIMAGE",
+    "IOKIT", "XINPUT", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "FOLDERS", "GOG", "BATTLEFRONT", "THE", "STAR", "WARS", "AND", "BFII",
+    "BATTLEFRONT\n(2004)", "BATTLEFRONT\nII\n(2005)", "AGX", "BFESERVER ({host}:{})", "BATTLEFRONT ETERNAL", "WINDIR", "STEAMCMD",
+    "PATH", "APPDIR", "IHDR", "TMPDIR", "TMP", "TEMP", "ERROR", "DISPATCH", "LOCALAPPDATA", "PYTHONUTF8", "PYTHONDONTWRITEBYTECODE",
+    "SWBF2", "PYTHONUNBUFFERED", "PYTHONIOENCODING", "PYTHONHOME", "PYTHONPATH", "APPDATA", "INFO", "BODY", "BF2RPAK1", "BF2RBIN1",
+    "POST", "HTTP {status}", "RECOMPLAUNCHER", "SIDE", "SYSTEM.CNF", "DATA", "PROGRAMFILES(X86)", "PROGRAMFILES", "BLOCKED",
+    "INACTIVE", "SIM {sim_num} ✓", "BFP?", "BFP!", "IPV4", "IPV6", "EXIT TO ",
+];
+
+/// Texts of the page files that stay as they are: fonts, product names, badges, and the controls
+/// that only a test page shows.
+const AS_IS: [&str; 17] = [
+    "BATTLEFRONT",    "BATTLEFRONT ETERNAL",
+    "Saira Thin", "DejaVu Sans Mono", "INPUT AND COMPOSITING", "ACTIVATE", "ACTIVATED ", "DRAG", "Input stays in this window",
+    "Eternal", "Ag", "My Battlefront server", "Enter", "Esc", "REP", "IMP", "REB",
+];
+
+/// How an error with a file begins: each is told by one of a few texts of the catalogue.
+const WORK: [&str; 2] = ["Failed ", "Could not "];
+
+/// How the names of speakers begin.
+const CHANNEL: [&str; 9] = ["LEFT", "RIGHT", "CENTRE", "LFE", "SURROUND", "FRONT", "BACK", "SIDE", "TOP"];
+
+/// Files whose words in capitals are short labels with an entry of their own ("TOUCH: FIRE").
+const PLACES: [(&str, &str); 2] = [("input/touch.rs", "TOUCH"), ("online/sound_output.rs", "SPEAKER")];
+
 fn crates() -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_owned() }
 
 fn files(dir: &Path, extension: &str, out: &mut Vec<PathBuf>) {
@@ -65,7 +114,7 @@ fn files(dir: &Path, extension: &str, out: &mut Vec<PathBuf>) {
         let path = entry.path();
         if path.is_dir() {
             files(&path, extension, out);
-        } else if path.extension().is_some_and(|e| e == extension) && !path.to_string_lossy().contains("test") {
+        } else if path.extension().is_some_and(|e| e == extension) && !path.to_string_lossy().contains("test") && !path.ends_with("gallery.slint") {
             out.push(path);
         }
     }
@@ -127,6 +176,21 @@ fn literals(source: &str) -> Vec<(usize, String)> {
     out
 }
 
+/// The statement or element a place of a page file belongs to, up to that place.
+fn statement(source: &str, at: usize) -> &str {
+    let start = source[..at].rfind([';', '{', '}']).map_or(0, |end| end + 1);
+    source[start..at].trim_start()
+}
+
+/// Is this literal of a page file drawn without a look into the catalogue?
+fn drawn_raw(statement: &str) -> bool {
+    let looked_up = ["localized", "format-label"].iter().filter_map(|call| statement.rfind(call)).any(|call| {
+        let inside = &statement[call..];
+        inside.matches('(').count() > inside.matches(')').count()
+    });
+    statement.starts_with("text:") && !looked_up
+}
+
 /// A text with its values unnamed, since the other crates name them their own way.
 fn unnamed(text: &str) -> String {
     let mut inside = false;
@@ -157,32 +221,55 @@ fn on_a_page(text: &str, rows: bool) -> bool {
     let fixed = unnamed(text);
     let sentence = text.contains(' ') && text.ends_with(['.', '?']) && text.starts_with(|c: char| c == '{' || c.is_ascii_uppercase());
     let row = rows && letters(text) > 2 && text.starts_with(|c: char| c.is_ascii_uppercase())
-        && !fixed.contains(['=', '#', '\\', '_', '<']) && !fixed.chars().any(char::is_lowercase);
-    sentence || row
+        && !fixed.contains(['=', '#', '\\', '_', '<', '/']) && !fixed.chars().any(char::is_lowercase) && !CODES.contains(&text);
+    // The work on a file that failed, in the words of whoever did it.
+    let failed = ["Failed ", "Could not ", "Invalid ", "Unsupported ", "Cannot "].iter().any(|start| text.starts_with(start));
+    sentence || row || failed
 }
 
 #[test]
 fn every_text_the_menus_show_is_in_each_complete_catalogue() {
     let root = crates();
     let mut shown: Vec<(String, String)> = Vec::new();
+    let mut raw = Vec::new();
     let mut add = |path: &Path, source: &str, at: usize, text: String| {
         let line = source[..at].matches('\n').count() + 1;
         shown.push((text, format!("{}:{line}", path.strip_prefix(&root).unwrap().display())));
     };
-    for (dir, extension) in [("bfe-client/src", "rs"), ("bfe-ui/ui", "slint")] {
+    for (dir, extension) in [("bfe-client/src", "rs"), ("bfe-client/ui", "slint"), ("bfe-ui/ui", "slint")] {
         let mut paths = Vec::new();
         files(&root.join(dir), extension, &mut paths);
-        assert!(paths.len() > 5, "{dir}");
+        assert!(paths.len() > 2, "{dir}");
         for path in paths {
             let source = shipped(&path);
             let name = path.file_name().unwrap().to_string_lossy();
+            let place = PLACES.iter().find(|(file, _)| path.ends_with(file)).map(|(_, place)| *place);
+            let mut word_of = None;
             let menus = path.parent().is_some_and(|dir| dir.ends_with("app")) && !NO_PAGE.iter().any(|start| name.starts_with(start));
             let mut plural = false;
             for (at, text) in literals(&source) {
                 let call = source[..at].trim_end_matches(|c: char| c.is_whitespace() || c == '&');
+                // `caption_in("PAGE", "Next")`: the first text says which of its meanings the second has.
+                if call.ends_with("caption_in(") || call.ends_with("localized-in(") { word_of = Some(text); continue; }
+                if let Some(place) = word_of.take() {
+                    if call.ends_with("\",") { add(&path, &source, at, format!("{place}: {text}")); continue; }
+                }
+                if let Some(place) = place.filter(|_| on_a_page(&text, true)) {
+                    add(&path, &source, at, if place == "SPEAKER" && !CHANNEL.iter().any(|part| text.starts_with(part)) { text } else { format!("{place}: {text}") });
+                    continue;
+                }
+                if extension == "slint" {
+                    let words = letters(&text) > 1 && text.starts_with(|c: char| c.is_ascii_uppercase()) && !text.starts_with("M 0") && !text.starts_with("M 1");
+                    let statement = statement(&source, at);
+                    let compared = call.ends_with(['=']) && !call.ends_with(" =") || source[at + 1 + text.len()..].starts_with("\" ==");
+                    if !words || compared || statement.starts_with("export") || statement.starts_with("import") || AS_IS.contains(&text.as_str()) { continue; }
+                    if drawn_raw(statement) { raw.push(format!("{}: {text:?}", path.display())); }
+                    add(&path, &source, at, text);
+                    continue;
+                }
                 let translated = ["say!(", "counted!(", "caption(", "told(", "browser_label(", ".localized("];
                 let wanted = translated.iter().any(|name| call.ends_with(name)) && letters(&text) > 0
-                    || menus && on_a_page(&text, false) && !LOGS.iter().any(|name| call.ends_with(name));
+                    || (menus || path.parent().is_some_and(|dir| dir.ends_with("gamepad"))) && on_a_page(&text, true) && !LOGS.iter().any(|name| call.ends_with(name));
                 // The second text of a counted message is its English singular, which no catalogue holds.
                 let singular = plural && call.ends_with("\",");
                 plural = call.ends_with("counted!(");
@@ -190,16 +277,17 @@ fn every_text_the_menus_show_is_in_each_complete_catalogue() {
             }
         }
     }
-    for (dir, rows) in [("bfe-desktop/src", false), ("bfe-online/src", false), ("bfe-interface/src", true), ("bfe-shell/src/screens", false)] {
+    for dir in ["bfe-desktop/src", "bfe-online/src", "bfe-interface/src", "bfe-shell/src/screens"] {
         let mut paths = Vec::new();
         files(&root.join(dir), "rs", &mut paths);
         assert!(paths.len() > 5, "{dir}");
         for path in paths {
             let source = shipped(&path);
             for (at, text) in literals(&source) {
-                let left_out = UNSEEN.iter().chain(&COMPOSED).any(|start| text.starts_with(start))
-                    || message::DAMAGED.iter().any(|start| text.starts_with(start));
-                if on_a_page(&text, rows) && !left_out { add(&path, &source, at, text); }
+                let call = source[..at].trim_end();
+                let left_out = LOGS.iter().any(|name| call.ends_with(name)) || text.contains(": {") && WORK.iter().any(|start| text.starts_with(start)) || UNSEEN.iter().chain(&COMPOSED).any(|start| text.starts_with(start))
+                    || message::CAUSES.iter().any(|(start, _)| text.starts_with(start));
+                if on_a_page(&text, true) && !left_out { add(&path, &source, at, text); }
             }
         }
     }
@@ -213,7 +301,16 @@ fn every_text_the_menus_show_is_in_each_complete_catalogue() {
             shown.push((text.to_owned(), format!("match setting {}", control.id)));
         }
     }
-    shown.push((message::DAMAGED_TEXT.to_owned(), "a damaged archive".into()));
+    for game in [GameFamily::Swbf1, GameFamily::Swbf2] {
+        for tab in tabs_for(game) {
+            shown.push((tab.label.to_owned(), format!("the controls of {game:?}")));
+            shown.extend(hotkey_rows_for(game, tab.id, &Default::default(), &Default::default()).into_iter().map(|row| (row.label, format!("the controls of {game:?}"))));
+        }
+    }
+    shown.push(("SERVER: NEXT".into(), "what a server plays next".into()));
+    shown.push(("Some files could not be handled: {error}".into(), "an error with a file".into()));
+    assert!(raw.is_empty(), "drawn without a look into the catalogue, use Theme.localized:\n{}", raw.join("\n"));
+    shown.extend(message::CAUSES.iter().map(|(start, key)| (key.to_string(), format!("an error that begins with {start:?}"))));
     assert!(shown.len() > 1500, "only {} texts were found", shown.len());
 
     for lang in language::ALL.iter().filter(|lang| lang.code() != "en" && lang.complete()) {
@@ -235,6 +332,9 @@ fn the_source_reader_sees_what_a_page_would_show() {
     assert_eq!(texts, ["A \"b\"\n{x} c.", "One two"]);
     let known = HashSet::from(["One.".to_owned(), "Two {}: three.".to_owned()]);
     assert!(sentences_known(&known, "{} One. Two {}: three.\n\nOne.") && !sentences_known(&known, "One. Two."));
+    let page = "text: wide ? \"Yes\" : Theme.localized(\"No\");";
+    let raw: Vec<bool> = literals(page).iter().map(|(at, _)| drawn_raw(statement(page, *at))).collect();
+    assert_eq!(raw, [true, false]);
     assert_eq!(unnamed("Part {n} of {}"), "Part {} of {}");
     assert!(on_a_page("{} is not set up.", false) && !on_a_page("options-controls", true) && on_a_page("SHOW MAP", true));
 }

@@ -17,6 +17,16 @@ pub(crate) fn caption(text: &str) -> &str {
     translated_for(language::active(), text)
 }
 
+/// A word with several meanings, by where it is shown: the entry "SPEAKER: LEFT" and, without one,
+/// that of "LEFT". Translators see the place in the entry; nobody else does.
+pub(crate) fn caption_in(context: &str, text: &str) -> String {
+    meaning(language::active(), context, text)
+}
+
+fn meaning(lang: language::Language, context: &str, text: &str) -> String {
+    lang.lookup(&format!("{context}: {text}")).unwrap_or_else(|| translated_for(lang, text)).to_owned()
+}
+
 /// [`caption`], and for a sentence with values in it that another part of the program wrote in
 /// English, [`message::told`](bfe_render::hud_model2::message::told). Where text is drawn only:
 /// a log or a comparison keeps the English.
@@ -135,6 +145,10 @@ mod tests {
         assert_eq!(german.code(), "de");
         assert_eq!(binding_keys_in(german, "SPACE, W, PAGEUP, MOUSE BUTTON 1"), "LEERTASTE, W, BILD AUF, LINKE MAUSTASTE");
         assert_eq!(translated_for(german, "SPACE"), "WELTRAUM");
+        // A word with two meanings has two entries; one with a single meaning needs no second.
+        assert_eq!((meaning(german, "PAGE", "Next"), translated_for(german, "Next")), ("Weiter".into(), "Danach"));
+        assert_eq!(meaning(german, "SPEAKER", "ALL IN TURN"), translated_for(german, "ALL IN TURN"));
+        assert_eq!(meaning(language::ALL[0], "PAGE", "Next"), "Next");
     }
 
     #[test]

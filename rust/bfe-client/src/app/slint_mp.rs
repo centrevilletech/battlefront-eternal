@@ -3,7 +3,7 @@
 //! Feeds `MultiplayerScreen`, `HostScreen`, `DirectConnectModal`, and
 //! `OnlineNoticeModal` via `MpModel` from `ShellHost` (`ShellApp` + `LiveServerBrowser`)
 //! and routes UI callbacks back to the existing shell state machine.
-use super::text_language::{caption, told};
+use super::text_language::{caption, caption_in, told};
 
 /// A label of the server list or of hosting in the player's language. These come from the browser
 /// and the server tools in English, some in lower case where the page draws capitals. A battle's
@@ -1239,7 +1239,7 @@ impl SlintHost {
                 .facts
                 .iter()
                 .map(|(k, v)| FactItem {
-                    label: caption(k).into(),
+                    label: caption_in("SERVER", k).into(),
                     value: browser_label(v),
                 })
                 .collect();

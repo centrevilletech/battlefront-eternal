@@ -154,13 +154,31 @@ fn told_in(lang: Language, text: &str) -> String {
 }
 
 /// Values that are themselves sentences of the program, so they are translated too.
-const SPOKEN: [&str; 17] = ["games", "relay", "button", "reason", "message", "step", "what", "where", "status", "details", "detail", "copy", "how", "label", "time", "text", "advice"];
+const SPOKEN: [&str; 19] = ["output", "asked", "games", "relay", "button", "reason", "message", "step", "what", "where", "status", "details", "detail", "copy", "how", "label", "time", "text", "advice"];
 
 /// Values that are whole numbers.
-const NUMBERS: [&str; 6] = ["n", "total", "players", "minutes", "hours", "percent"];
+const NUMBERS: [&str; 7] = ["channels", "n", "total", "players", "minutes", "hours", "percent"];
 
-/// English singulars of counted messages that another part of the program writes.
-const ONE: [(&str, &str); 5] = [
+/// What another part of the program writes for a key of the catalogues: the English singular of a
+/// counted message, and the many ways to say that the work on a file failed.
+const WRITTEN: [(&str, &str); 22] = [
+    ("Failed {what}: {error}", "Some files could not be handled: {error}"),
+    ("Could not {what}: {error}", "Some files could not be handled: {error}"),
+    ("Failed creating {file}: {error}", "Could not create {file}: {error}"),
+    ("Failed opening {file}: {error}", "Could not open {file}: {error}"),
+    ("Failed to open {file} for writing: {error}", "Could not write {file}: {error}"),
+    ("Failed to open archive {file}: {error}", "Could not open {file}: {error}"),
+    ("Failed reading {file}: {error}", "Could not read {file}: {error}"),
+    ("Failed writing {file}: {error}", "Could not write {file}: {error}"),
+    ("Failed to write {file}: {error}", "Could not write {file}: {error}"),
+    ("Failed saving {file}: {error}", "Could not write {file}: {error}"),
+    ("Failed copying {file}: {error}", "Could not copy {file}: {error}"),
+    ("Failed replacing {file}: {error}", "Could not replace {file}: {error}"),
+    ("Failed removing {file}: {error}", "Could not remove {file}: {error}"),
+    ("Unsupported archive compression method for {file}", "{file} is compressed in a way that cannot be read here."),
+    ("Unsupported ZIP compression method ({method}) for {file}", "{file} is compressed in a way that cannot be read here."),
+    ("Invalid {file}: {error}", "Could not read {file}: {error}"),
+    ("Failed reading {file}", "Could not read {file}."),
     ("{n} BATTLE", "{n} BATTLES"),
     ("{n} BATTLE, {games}", "{n} BATTLES, {games}"),
     ("Account age of at least {n} day.", "Account age of at least {n} days."),
@@ -168,19 +186,42 @@ const ONE: [(&str, &str); 5] = [
     ("Left out {n} program file: Battlefront Eternal never runs programs from a mod.", "Left out {n} program files: Battlefront Eternal never runs programs from a mod."),
 ];
 
-/// How the archive readers begin to say what is wrong inside a file. Players read one text.
-pub const DAMAGED: [&str; 3] = ["Archive ", "Damaged 7z archive", "End of central directory"];
-pub const DAMAGED_TEXT: &str = "This file is damaged or incomplete: copy or download it again.";
+const DAMAGED: &str = "This file is damaged or incomplete: copy or download it again.";
+const UPDATE: &str = "The update could not be checked. Try again later.";
+
+/// How technical errors begin, and the one text players read for them. A log keeps the details.
+pub const CAUSES: [(&str, &str); 20] = [
+    ("Archive ", DAMAGED),
+    ("Damaged 7z archive", DAMAGED),
+    ("End of central directory", DAMAGED),
+    ("Invalid archive", DAMAGED),
+    ("Invalid checksum", DAMAGED),
+    ("Invalid content", DAMAGED),
+    ("Invalid mod ", DAMAGED),
+    ("Invalid script", DAMAGED),
+    ("Invalid source", DAMAGED),
+    ("Invalid sound record", DAMAGED),
+    ("Invalid Ed25519", UPDATE),
+    ("Invalid base64", UPDATE),
+    ("Invalid blob", UPDATE),
+    ("Invalid file hash", UPDATE),
+    ("Invalid hash", UPDATE),
+    ("Invalid update", UPDATE),
+    ("Unsupported Ed25519", UPDATE),
+    ("Unsupported update", UPDATE),
+    ("Failed to allocate Zstandard", UPDATE),
+    ("Failed to capture prepar", "The preparation tools could not be started."),
+];
 
 /// The named values a sentence holds.
 type Fields<'a> = Vec<(&'a str, &'a str)>;
 
 fn recognised(lang: Language, text: &str, depth: usize) -> Option<String> {
     if let Some(known) = lang.lookup(text) { return Some(known.to_owned()); }
-    if DAMAGED.iter().any(|start| text.starts_with(start)) { return lang.lookup(DAMAGED_TEXT).map(str::to_owned); }
+    if let Some((_, key)) = CAUSES.iter().find(|(start, _)| text.starts_with(start)) { return lang.lookup(key).map(str::to_owned); }
     let mut best: Option<(usize, &str, Fields)> = None;
     let patterns = patterns(lang).iter().map(|(key, letters)| (key.as_str(), key.as_str(), *letters));
-    for (pattern, key, letters) in patterns.chain(ONE.iter().map(|(one, key)| (*one, *key, one.len()))) {
+    for (pattern, key, letters) in patterns.chain(WRITTEN.iter().map(|(said, key)| (*said, *key, fixed(said)))) {
         if best.as_ref().is_some_and(|(most, ..)| *most >= letters) { continue; }
         if let Some(values) = values_of(pattern, text) { best = Some((letters, key, values)); }
     }
@@ -204,17 +245,19 @@ fn spoken(lang: Language, text: &str, depth: usize) -> String {
     })
 }
 
+/// How many letters a pattern holds outside its values: the more, the surer the match.
+fn fixed(pattern: &str) -> usize {
+    let mut inside = false;
+    pattern.chars().filter(|c| {
+        if matches!(c, '{' | '}') { inside = *c == '{'; }
+        !inside && c.is_alphabetic()
+    }).count()
+}
+
 /// The chosen catalogue's keys that hold values, with how many letters each fixes.
 fn patterns(lang: Language) -> &'static [(String, usize)] {
     static TABLES: [OnceLock<Vec<(String, usize)>>; language::ALL.len()] = [const { OnceLock::new() }; language::ALL.len()];
     TABLES[lang.index()].get_or_init(|| {
-        let fixed = |key: &str| {
-            let mut inside = false;
-            key.chars().filter(|c| {
-                if matches!(c, '{' | '}') { inside = *c == '{'; }
-                !inside && c.is_alphabetic()
-            }).count()
-        };
         lang.keys().filter(|key| key.contains('{') && !key.contains('|'))
             .map(|key| (key.to_owned(), fixed(key)))
             .filter(|(key, letters)| *letters > 4 || NUMBERS.iter().any(|name| key.contains(&format!("{{{name}}}"))))
@@ -336,7 +379,15 @@ mod tests {
             let parts = ["This ZIP is damaged or incomplete: download it again.", "Keep it zipped."];
             assert_eq!(told_in(lang, &parts.join(" ")), parts.map(|part| hears(lang, part)).join(" "));
             assert_eq!(told_in(lang, &parts.join("\n")), parts.map(|part| hears(lang, part)).join("\n"));
-            assert_eq!(told_in(lang, "Archive is truncated."), hears(lang, DAMAGED_TEXT));
+            assert_eq!(told_in(lang, "Archive is truncated."), hears(lang, DAMAGED));
+            // The most exact form wins; an error nobody listed still says that it is about files.
+            let error = |key: &str| hears(lang, key).replace("{file}", "C:\\mods\\a.lvl").replace("{error}", "denied");
+            assert_eq!(told_in(lang, "Failed reading C:\\mods\\a.lvl: denied"), error("Could not read {file}: {error}"));
+            assert_eq!(told_in(lang, "Could not read C:\\mods\\a.lvl: denied"), error("Could not read {file}: {error}"));
+            assert_eq!(told_in(lang, "Failed rolling back C:\\mods\\a.lvl: denied"), error("Some files could not be handled: {error}"));
+            assert_eq!(told_in(lang, "Invalid update signature length"), hears(lang, UPDATE));
+            let output = told_in(lang, "STEREO SPEAKERS, 2 CHANNELS, 48000 HZ (7.1 SURROUND NOT AVAILABLE ON THIS DEVICE)");
+            assert!(output.contains(hears(lang, "STEREO SPEAKERS")) && output.contains(hears(lang, "7.1 SURROUND")), "{output}");
             // What no catalogue holds stays as it was said.
             assert_eq!(told_in(lang, "Quux frobnicated 7 zorbs."), "Quux frobnicated 7 zorbs.");
         }

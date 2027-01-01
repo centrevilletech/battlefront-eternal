@@ -754,7 +754,7 @@ export component MultiplayerScreen inherits Rectangle {
                     spacing: 1.2 * Theme.vh;
 
                     Text {
-                        text: MpModel.browser-error != "" ? MpModel.browser-error : "THE SERVER LIST COULD NOT BE LOADED";
+                        text: MpModel.browser-error != "" ? MpModel.browser-error : Theme.localized("THE SERVER LIST COULD NOT BE LOADED");
                         font-family: Theme.font-family;
                         font-size: min(17px, max(13px, 1.8 * Theme.vh));
                         font-weight: 800;
