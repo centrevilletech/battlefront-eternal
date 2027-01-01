@@ -145,7 +145,7 @@ impl Voting {
 
 impl Ballot {
     pub fn seconds(&self, now: f64) -> u32 {
-        ((self.ends - now) / 1000.).ceil() as u32
+        super::rotation::countdown_seconds(self.ends, now)
     }
 
     fn command(&mut self, slot: usize, now: f64) -> Option<Vec<u8>> {
@@ -282,6 +282,18 @@ mod tests {
             round: round(), set, left: VOTE_MS, counts, offer,
         }}))
         .unwrap()
+    }
+
+    #[test]
+    fn the_vote_keeps_its_last_fraction_of_a_second() {
+        let mut voting = Voting::new(&round());
+        let now = 14_384.020_014;
+        voting.receive(&event(1, Some(offer()), Counts::default()), now);
+        let b = voting.ballot.as_mut().unwrap();
+        b.ends = now + 2_000.;
+        assert_eq!(b.seconds(now), 2);
+        assert!(b.command(0, b.ends - 0.000_1).is_some());
+        assert!(b.command(0, b.ends).is_none());
     }
 
     #[test]

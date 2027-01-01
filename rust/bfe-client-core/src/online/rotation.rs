@@ -52,6 +52,19 @@ pub struct Tally {
     /// The wait is over and the server is still loading the battle.
     pub loading: bool,
 }
+
+/// Whole seconds to show for a vote or the next battle. Round the difference
+/// in milliseconds to microseconds first so adding a whole number of seconds
+/// to a fractional clock cannot show an extra second. Only an expired clock
+/// may show zero, as voting still accepts input until the deadline.
+pub fn countdown_seconds(ends: f64, now: f64) -> u32 {
+    if ends > now {
+        (((ends - now) * 1000.).round() / 1_000_000.).ceil().max(1.) as u32
+    } else {
+        0
+    }
+}
+
 impl NextMatch {
     // NetworkSession.receive clamps the server's delay and requires a fresh
     // match token. A malformed message never discards the displayed end table.
@@ -392,6 +405,16 @@ mod tests {
             assert_eq!(next.ready_at, 3042.);
             assert!(receiver.error().is_none());
         }
+    }
+
+    #[test]
+    fn results_keep_the_announced_seconds_across_a_clock_boundary() {
+        let query = "?map=yard&side=rep&match=0123456789abcdef0123456789abcdef";
+        let now = 6_384.020_014;
+        let next = NextMatch::new(query.into(), Some(10_000.), now).unwrap();
+        assert_eq!(countdown_seconds(next.ready_at, now), 10);
+        assert_eq!(countdown_seconds(next.ready_at, now - 0.001), 11);
+        assert_eq!(countdown_seconds(next.ready_at, next.ready_at), 0);
     }
 
     #[test]

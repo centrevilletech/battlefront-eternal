@@ -1,7 +1,7 @@
 //! What an online battle's results say of the next one: NEXT, who is ready, the time left, then
 //! the battle that is loading. The line never stands still while the player waits.
 use super::text_language::caption;
-use crate::online::rotation::{NextMatch, Tally};
+use crate::online::rotation::{countdown_seconds, NextMatch, Tally};
 use bfe_battle_ui::scoreboard::NextFoot;
 
 /// The foot last built, kept until one of the things it says changes.
@@ -19,7 +19,7 @@ impl Foot {
             *self = Self::default();
             return;
         };
-        let left = ((next.ready_at - now) / 1000.).ceil().clamp(0., 999.) as u16;
+        let left = countdown_seconds(next.ready_at, now).min(999) as u16;
         let language = bfe_render::hud_model2::language::active().index();
         if language == self.language && self.said.as_ref().is_some_and(|(tally, at, query)| *tally == next.tally && *at == left && *query == next.query) {
             return;
