@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import types
 import unittest
 from unittest import mock
 
@@ -80,10 +81,14 @@ class MainTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, folder)
         cargo = folder / "cargo"
         cargo.write_text(FAKE_CARGO.replace("\\\\x1b", "\\x1b"))
-        cargo.chmod(0o755)
-        environment = {"PATH": f"{folder}{os.pathsep}{os.environ['PATH']}", "CARGO_TERM_COLOR": "always"}
+        # Started through Python: Windows runs no script by its first line.
+        stand_in = types.SimpleNamespace(
+            PIPE=subprocess.PIPE,
+            run=lambda command, **options: subprocess.run([sys.executable, cargo, *command[1:]], **options),
+            Popen=lambda command, **options: subprocess.Popen([sys.executable, cargo, *command[1:]], **options))
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.dict(os.environ, environment), \
+        with mock.patch.dict(os.environ, {"CARGO_TERM_COLOR": "always"}), \
+                mock.patch.object(deps_only, "subprocess", stand_in), \
                 mock.patch.object(deps_only, "build_wrapper", return_value=folder / "wrapper"), \
                 contextlib.redirect_stdout(out), mock.patch.object(sys, "stderr", err):
             code = deps_only.main(["--", "build", "--release", "-p", "bfe-client"])
