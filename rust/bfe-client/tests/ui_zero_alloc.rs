@@ -8,7 +8,7 @@ use bfe_family::GameFamily;
 use bfe_online::browser::{
     compatible, row_tag, FilterUpdate, ServerBrowser, ServerBrowserService, ServerContract, ServerEntry,
 };
-use bfe_render::hud_model2::{catalog::Catalog, Layout};
+use bfe_render::hud_model2::{catalog::Catalog, language, Layout};
 use bfe_shell::data::ShellMap;
 use bfe_test_alloc::Counting;
 use std::hint::black_box;
@@ -118,8 +118,10 @@ fn chat_beside_a_burst_of_kills_costs_no_allocation_per_frame() {
                 Message::Chat { sender: Some(&name), text: &long }
             } else if sequence < 7 {
                 Message::Chat { sender: Some("Cedar"), text: "hold the ford until the others are back" }
+            } else if sequence % 5 == 0 {
+                Message::Notice(Caption::Key("TIME BOMB"))
             } else {
-                Message::Kill { killer: "Kestrel", victim: "Wren", weapon: "", weapon_name: None }
+                Message::Kill { killer: if sequence % 3 == 0 { "" } else { "Kestrel" }, victim: "Wren", weapon: "", weapon_name: Some("TIME BOMB") }
             },
         })
         .collect();
@@ -135,8 +137,12 @@ fn chat_beside_a_burst_of_kills_costs_no_allocation_per_frame() {
             surface.batch.begin();
             screens.draw(&mut surface, black_box(&view), [1280., 720.], 0.5);
         };
-        frame();
-        assert_eq!(counted(frame), 0, "enhanced {enhanced}, headset {tracked}");
+        // A language chosen during the battle may cost its first frame only.
+        for code in ["en", "fr", "de", "en"] {
+            language::preview(language::available().find(|l| l.code() == code).unwrap());
+            frame();
+            assert_eq!(counted(&mut frame), 0, "{code}, enhanced {enhanced}, headset {tracked}");
+        }
         assert!(surface.batch.count > 50);
     }
 }

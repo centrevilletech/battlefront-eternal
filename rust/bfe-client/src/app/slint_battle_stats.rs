@@ -530,7 +530,7 @@ pub(super) fn sync(
                     ping_meter(row.ping.filter(|_| peek_online));
                 Stats2Row {
                     index: index as i32,
-                    name: row.name.as_str().into(),
+                    name: row.name.to_uppercase().into(),
                     team: SharedString::default(),
                     tone: tone(side as i32),
                     points: row.points.to_string().into(),
@@ -572,7 +572,7 @@ pub(super) fn sync(
                 let (ping_text, ping_bars, ping_tone) = ping_meter(player.ping);
                 Stats2Row {
                     index: index as i32,
-                    name: player.name.as_str().into(),
+                    name: player.name.to_uppercase().into(),
                     team: team_name(player.team),
                     tone: tone(player.team),
                     points: SharedString::default(),
@@ -605,7 +605,7 @@ pub(super) fn sync(
                     value: if empty {
                         "-".into()
                     } else {
-                        text.into()
+                        text.to_uppercase().into()
                     },
                     empty,
                     tag: SharedString::default(),
@@ -626,7 +626,7 @@ pub(super) fn sync(
         let row = model.lists[usize::from(subject.side == 2)]
             .iter()
             .find(|r| r.slot == subject.slot);
-        screen.set_subject_name(subject.name.as_str().into());
+        screen.set_subject_name(subject.name.to_uppercase().into());
         screen.set_subject_team(team_name(subject.side as i32));
         screen.set_subject_tone(tone(subject.side as i32));
         screen.set_subject_points(row.map_or(0, |r| r.points).to_string().into());
@@ -647,7 +647,7 @@ pub(super) fn sync(
                     } else if empty {
                         "-".into()
                     } else {
-                        text.into()
+                        uppercase(text).into()
                     },
                     empty,
                     tag: SharedString::default(),

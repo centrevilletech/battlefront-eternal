@@ -341,7 +341,7 @@ pub(super) fn sync_battle(root: &GameUi, lists: &BattleLists, battle: &mut Battl
     if bm.get_spawn_page_opacity() != fade {
         bm.set_spawn_page_opacity(fade);
     }
-    let mode = battle.scene.spectator.as_ref().filter(|_| !pause_open && !scoreboard_visible).map_or("", |s| caption(s.label()));
+    let mode = battle.scene.spectator.as_ref().filter(|_| !pause_open && !scoreboard_visible).map_or("", |s| s.label());
     if bm.get_spectator_mode().as_str() != mode { bm.set_spectator_mode(mode.into()); }
     let free_camera = battle.free_camera_active();
     if bm.get_free_camera_active() != free_camera { bm.set_free_camera_active(free_camera); }
@@ -875,7 +875,7 @@ fn sync_scoreboard_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut
                     slot: idx as i32,
                     team_id: side as i32,
                     rank: (idx + 1).to_string().into(),
-                    name: row.name.as_str().into(),
+                    name: row.name.to_uppercase().into(),
                     kills: row.kills.to_string().into(),
                     deaths: row.deaths.to_string().into(),
                     cp: row.points.to_string().into(),
@@ -917,7 +917,7 @@ fn sync_scoreboard_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut
             let team_name = model.titles[side_idx]
                 .as_ref()
                 .map_or_else(String::new, |t| uppercase(caption(t.name.as_str())));
-            bm.set_score_subject_name(subject.name.as_str().into());
+            bm.set_score_subject_name(subject.name.to_uppercase().into());
             bm.set_score_subject_team(team_name.into());
             bm.set_score_subject_tone(tone_for(subject.side as i32));
             bm.set_score_subject_kills(row.map_or(0, |r| r.kills).to_string().into());
@@ -935,7 +935,7 @@ fn sync_scoreboard_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut
                         value: if empty {
                             "-".into()
                         } else {
-                            trimmed.into()
+                            uppercase(trimmed).into()
                         },
                         empty,
                         tag: SharedString::default(),
@@ -966,7 +966,7 @@ fn sync_scoreboard_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut
                     value: if empty {
                         "-".into()
                     } else {
-                        trimmed.into()
+                        trimmed.to_uppercase().into()
                     },
                     empty,
                     tag,

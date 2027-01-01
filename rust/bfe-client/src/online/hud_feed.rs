@@ -37,7 +37,8 @@ impl Sink for HudModel {
     fn text(&mut self, value: &str) -> u32 {
         self.add_text(value, true)
     }
-    fn player_name(&mut self, name: &str) -> u32 { self.add_text(name, false) }
+    // Capitals as every line of this feed, but not the text language's: its rules are not the name's.
+    fn player_name(&mut self, name: &str) -> u32 { self.add_text(&name.to_uppercase(), false) }
     fn sighted(&self, unit: usize, generation: f64) -> bool {
         HudModel::sighted(self, unit, generation)
     }
@@ -368,7 +369,7 @@ pub struct Feed {
     pub(super) squad_lines: [String; 4],
     units: HashMap<u32, UnitState>,
     // A player can be named exactly like a caption. Keep the two handles
-    // separate so the feed never changes the spelling of a player's name.
+    // separate so a caption's wording or casing rules never reach a player's name.
     texts: HashMap<String, u32>,
     names: HashMap<String, u32>,
     // Shots whose unit this client does not have yet, with their expiry tick.

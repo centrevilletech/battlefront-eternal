@@ -108,7 +108,7 @@ fn bind_keyboard_hints(screens: &mut Screens, settings: &bfe_interface::Settings
         [Infantry, Vehicle, Jedi, Starfighter].map(|context| context.bindings(settings));
     let catalog = &screens.catalog;
     let bind = |id: &str, bindings: &std::collections::BTreeMap<String, Vec<String>>, actions: &[(&str, &str)]| {
-        let pattern = catalog.localized(id).unwrap_or_default();
+        let pattern = catalog.localized(id);
         let keys: Vec<_> = actions.iter().map(|&(action, named)| {
             let codes = bindings.get(action).map_or(&[][..], Vec::as_slice);
             codes.iter().find(|code| *code == named).or(codes.first()).map_or_else(
@@ -125,10 +125,10 @@ fn bind_keyboard_hints(screens: &mut Screens, settings: &bfe_interface::Settings
                 _ if id == tips::DEFS[LAND].text => bfe_render::say!("Land: [{key}]", key = key),
                 _ if id == tips::DEFS[SWITCH_SEATS].text => bfe_render::say!("Switch seats: [{next}] / [{previous}]",
                     next = key, previous = keys.get(1).map_or("", String::as_str)),
-                _ => tips::bind(pattern, &keys),
+                _ => pattern.map_or_else(String::new, |pattern| tips::bind(pattern, &keys)),
             };
         }
-        tips::bind(pattern, &keys)
+        pattern.map_or_else(String::new, |pattern| tips::bind(pattern, &keys))
     };
     let use_key = [("presses.use", "KeyE")];
     screens.change_unit_hint = bind(CHANGE_UNIT, &infantry, &use_key);
@@ -203,6 +203,14 @@ mod tests {
             assert_eq!(screens.change_unit_hint, "Changer [X]");
             assert_eq!(screens.pad_hints, ["Pad"]);
         }
+    }
+
+    #[test]
+    fn a_hint_the_tables_do_not_hold_shows_nothing_rather_than_a_bare_key() {
+        use bfe_battle_ui::battle2::tips::slot::{ENTER_TURRET, TAKE_OFF};
+        let mut screens = Screens::new(Default::default());
+        apply_screen_bindings(&mut screens, &bfe_interface::Settings::new());
+        assert_eq!([&screens.keyboard_hints[TAKE_OFF], &screens.keyboard_hints[ENTER_TURRET], &screens.change_unit_hint], ["", "", ""]);
     }
 
     #[test]

@@ -130,7 +130,6 @@ impl<'a> Caption<'a> {
                     "common.vehiclepositions.passenger" => "Passenger",
                     "ifs.controls.General.Land_Takeoff" => "Land/Takeoff",
                     "game.tooltips.leaving_battlefield" => "Leaving Battlefield",
-                    _ if key.contains('.') || (key.len() == 8 && key.bytes().all(|c| c.is_ascii_hexdigit())) => "",
                     _ => key,
                 };
                 caption(fallback)
@@ -833,6 +832,14 @@ pub fn point(p: super::Point, f: f32) -> [f64; 2] {
 mod line_tests {
     use super::*;
     use bfe_render::interface::Glyph;
+
+    #[test]
+    fn a_notice_the_tables_do_not_know_stays_as_the_script_wrote_it() {
+        let catalog = Catalog::default();
+        for text in ["Hold the line. Help is near.", "level.yard.goal", "deadbeef", "Turret limit reached"] {
+            assert_eq!(Caption::Key(text).resolve(&catalog), text);
+        }
+    }
 
     #[test]
     fn a_name_ending_in_a_line_end_draws_no_marks() {
