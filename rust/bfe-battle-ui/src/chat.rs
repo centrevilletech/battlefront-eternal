@@ -172,12 +172,24 @@ impl ChatLog {
             time: now_ms,
             tick: None,
         };
-        // Evict the oldest message once the 8-line feed is full.
+        self.push(msg.clone());
+        Some(msg)
+    }
+
+    /// Transfer the receiver's sanitized lines to the battle clock. Preserve
+    /// the original system text needed to re-render after a language change.
+    pub fn append_received(&mut self, received: &mut Self, now_ms: f64) {
+        for mut message in received.messages.drain(..) {
+            message.time = now_ms;
+            self.push(message);
+        }
+    }
+
+    fn push(&mut self, message: ChatMessage) {
         if self.messages.len() >= 8 {
             self.messages.remove(0);
         }
-        self.messages.push(msg.clone());
-        Some(msg)
+        self.messages.push(message);
     }
 
     /// Returns messages visible at `now_ms` (all messages while `chat_open` is `true`,

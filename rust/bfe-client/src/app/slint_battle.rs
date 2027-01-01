@@ -29,6 +29,7 @@ use std::{cell::RefCell, rc::Rc};
 pub(super) struct BattleLists {
     // The server changes this line once a second during a countdown.
     notice: RefCell<(usize, String)>,
+    pub(super) spectator_language: std::cell::Cell<usize>,
     chat_lines: Rc<VecModel<BattleChatLine>>,
     chat_caret: slint::Timer,
     prompt: std::cell::Cell<Option<(usize, bfe_battle_ui::ChatChannel)>>,
@@ -52,6 +53,7 @@ impl BattleLists {
         let bm = root.global::<BattleModel>();
         let lists = Self {
             notice: Default::default(),
+            spectator_language: Default::default(),
             chat_lines: Rc::default(),
             chat_caret: slint::Timer::default(),
             prompt: Default::default(),
@@ -339,11 +341,11 @@ pub(super) fn sync_battle(root: &GameUi, lists: &BattleLists, battle: &mut Battl
     if bm.get_spawn_page_opacity() != fade {
         bm.set_spawn_page_opacity(fade);
     }
-    let mode = battle.scene.spectator.as_ref().filter(|_| !pause_open && !scoreboard_visible).map_or("", |s| s.label());
+    let mode = battle.scene.spectator.as_ref().filter(|_| !pause_open && !scoreboard_visible).map_or("", |s| caption(s.label()));
     if bm.get_spectator_mode().as_str() != mode { bm.set_spectator_mode(mode.into()); }
     let free_camera = battle.free_camera_active();
     if bm.get_free_camera_active() != free_camera { bm.set_free_camera_active(free_camera); }
-    let status = battle.playback.as_ref().map(|p| p.label(match &battle.authority { super::battle::BattleAuthority::InstantAction { world,.. }=>world.latest_tick() as u32, _=>0 })).unwrap_or_default();
+    let status = battle.playback.as_mut().map(|p| p.label(match &battle.authority { super::battle::BattleAuthority::InstantAction { world,.. }=>world.latest_tick() as u32, _=>0 })).unwrap_or_default();
     if bm.get_replay_status().as_str() != status { bm.set_replay_status(status.into()); }
     bm.set_scoreboard_visible(scoreboard_visible);
     // Classic draws its own board, but both its peek and end screens use Slint chat.

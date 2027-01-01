@@ -678,7 +678,9 @@ impl SlintHost {
     }
 
     pub fn sync_spectator_scores(&self, board: Option<&crate::online::lobby::Board>, can_play: bool) {
-        let first = !self.root.get_score_spectator();
+        let language = bfe_render::hud_model2::language::active().index();
+        let changed = self.battle_lists.spectator_language.replace(language) != language;
+        let first = changed || !self.root.get_score_spectator();
         if first {
             self.root.set_score_spectator(true);
             let hint = if can_play { "[F6] Play     [Esc] Leave" } else { "[Esc] Leave" };
@@ -693,7 +695,7 @@ impl SlintHost {
             }
             return;
         };
-        if self.root.get_spectator_board_tick() == board.tick as i32 { return; }
+        if !first && self.root.get_spectator_board_tick() == board.tick as i32 { return; }
         self.root.set_spectator_board_tick(board.tick as i32);
         let column = |index| {
             let Some(team): Option<&crate::online::lobby::Team> = board.teams.get(index) else { return (String::new(), String::new()); };

@@ -354,6 +354,12 @@ fn flight_prompts_minimap_range_and_localized_kill_feed_are_native() {
     h.input[H::KILL_TEMPLATES + 3] = template as f64;
     command(&mut h, 15., [3., killer as f64, victim as f64, 2.]);
     assert_eq!(String::from_utf16(&h.messages[0].line[..h.messages[0].len]).unwrap(), "PILOT KILLED DROID");
+    let template = h.add_text("{victim} / {killer}", false);
+    let killer = h.add_text("{victim}", false);
+    let victim = h.add_text("Droid", false);
+    h.input[H::KILL_TEMPLATES + 3] = template as f64;
+    command(&mut h, 15., [3., killer as f64, victim as f64, 2.]);
+    assert!(h.messages.iter().any(|line| String::from_utf16(&line.line[..line.len]).unwrap() == "Droid / {victim}"));
 }
 #[test]
 fn switched_off_tooltips_hide_the_2004_hints_and_keep_every_flight_warning() {

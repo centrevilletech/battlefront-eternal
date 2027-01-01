@@ -4140,7 +4140,13 @@ impl StandaloneWindowApp {
                             ui.sync_shell_frame(shell, true);
                             if let Some(board)=&mut self.score_replay {
                                 match board.advance(dt) {
-                                    Ok(())=>{ui.sync_spectator_scores(board.board.as_ref(), false);ui.root.set_spectator_hint(board.label().into());}
+                                    Ok(()) => {
+                                        ui.sync_spectator_scores(board.board.as_ref(), false);
+                                        let hint = board.label();
+                                        if ui.root.get_spectator_hint().as_str() != hint {
+                                            ui.root.set_spectator_hint(hint.into());
+                                        }
+                                    }
                                     Err(error)=>{self.score_replay=None;ui.root.set_score_spectator(false);shell.app.popup=Some(bfe_shell::screens::PopupState::Notice{message:error});}
                                 }
                                 score_tape = true;

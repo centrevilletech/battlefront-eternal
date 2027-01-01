@@ -4842,14 +4842,7 @@ impl BattleController {
             self.page_battle.closed();
         }
         if let BattleAuthority::Online { client, .. } = &mut self.authority {
-            for message in client.receiver.chat.messages.drain(..) {
-                self.chat.log.receive(
-                    message.channel.name(),
-                    &message.name,
-                    &message.text,
-                    self.elapsed_s * 1000.0,
-                );
-            }
+            self.chat.log.append_received(&mut client.receiver.chat, self.elapsed_s * 1000.0);
         }
         // A 2005 battle's end display keeps its own clock, whichever screen is drawn.
         if let (Some(screen), Some(replicas)) = (&mut self.mission_screen, &self.scene.online) {
@@ -5733,9 +5726,7 @@ impl BattleController {
                         if let Err(error) =
                             client.chat(&text, channel == bfe_battle_ui::ChatChannel::Team)
                         {
-                            self.chat
-                                .log
-                                .receive("server", "", &error, self.elapsed_s * 1000.0);
+                            crate::online::chat::notice(&mut self.chat.log, &error, self.elapsed_s * 1000.0);
                         }
                     } else {
                         self.chat.log.receive(

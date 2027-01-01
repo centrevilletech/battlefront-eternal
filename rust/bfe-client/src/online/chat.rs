@@ -51,26 +51,29 @@ pub fn receive(bytes: &[u8], log: &mut ChatLog, now: f64) -> Result<(), &'static
     } else {
         "global"
     };
-    let added = log.receive(
-        channel,
-        if message.admin { "" } else { &message.sender },
-        &message.text,
-        now,
-    );
-    if message.admin && (message.system || message.waiting.is_some()) && added.is_some() {
-        if let Some(last) = log.messages.last_mut() {
-            // The paired list rows start with a number and contain a player name.
-            if !last.text.starts_with(|ch: char| ch.is_ascii_digit()) {
-                last.system = Some(std::mem::take(&mut last.text));
-                relabel(last);
-            }
-        }
+    if message.admin && (message.system || message.waiting.is_some()) {
+        notice(log, &message.text, now);
+    } else {
+        log.receive(channel, if message.admin { "" } else { &message.sender }, &message.text, now);
     }
     Ok(())
 }
 
+pub(crate) fn notice(log: &mut ChatLog, text: &str, now: f64) {
+    if log.receive("server", "", text, now).is_none() { return; }
+    let Some(last) = log.messages.last_mut() else { return };
+    // Numbered roster rows contain a player's own name.
+    if last.text.starts_with(|ch: char| ch.is_ascii_digit()) { return; }
+    last.system = Some(std::mem::take(&mut last.text));
+    relabel(last);
+}
+
 pub(crate) fn relabel(line: &mut bfe_battle_ui::ChatMessage) {
     let Some(text) = line.system.as_deref() else { return };
+    if text == "Battle starts in 1 second ..." {
+        line.text = counted!("Battle starts in {n} seconds ...", "Battle starts in {n} second ...", 1);
+        return;
+    }
     // The slash-command alternatives use literal pipes, also used for plural suffixes.
     if let Some((page, _)) = text.strip_prefix("Players ").and_then(|s| s.split_once(". /report list ")) {
         if let Some((page, pages)) = page.split_once('/') {
@@ -99,6 +102,11 @@ mod tests {
         receive(br#"{"sender":"VICTORY","text":"Vote received.","team":true}"#, &mut log, 1.).unwrap();
         receive(br#"{"sender":"Host","text":"Vote received.","team":false,"admin":true}"#, &mut log, 2.).unwrap();
         receive(br#"{"sender":"Server","text":"Vote received.","team":false,"admin":true,"system":true}"#, &mut log, 3.).unwrap();
+        let mut received = log;
+        let mut log = ChatLog::new();
+        log.append_received(&mut received, 17.);
+        assert_eq!(log.messages[2].time, 17.);
+        assert!(received.messages.is_empty());
         for code in ["fr", "de", "en"] {
             let lang = language::available().find(|lang| lang.code() == code).unwrap();
             language::preview(lang);
