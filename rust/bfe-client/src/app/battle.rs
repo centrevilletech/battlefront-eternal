@@ -6500,6 +6500,7 @@ mod tests {
         });
         let launch = bfe_shell::screens::resolve_server_join(&entry, bfe_shell::screens::MultiplayerKind::Online, "Pilot");
         assert_eq!(launch.direct_targets().len(), 1);
+        let direct = format!("online join: {}: ", launch.direct_targets()[0]);
         // The player has prepared no map, so this battle is sat out and nothing is loaded.
         let content = std::path::PathBuf::from(std::env::var("XDG_DATA_HOME").unwrap()).join("no-content");
         let settings = AppSettingsStore::load(crate::app::settings::current_desktop_paths());
@@ -6507,6 +6508,13 @@ mod tests {
         let started = std::time::Instant::now();
         let mut joined = BattleController::prepare_online(&content, launch, None, &settings, textures, Default::default(), |_, _| {}).unwrap();
         assert!(started.elapsed() < std::time::Duration::from_secs(8), "{:?}", started.elapsed());
+        // A single failed direct round must be followed by directory fallback.
+        // A retry within the time allowance must still fail this test.
+        let log = crate::client_log::text();
+        let mut attempts = log.lines().filter(|line| line.starts_with(&direct));
+        assert!(attempts.next().is_some() && attempts.next().is_none(), "{log}");
+        let (_, after) = log.split_once(direct.as_str()).expect("one attempt");
+        assert!(after.lines().any(|line| line == "online join: the listed address does not answer; asking the server through the online service"), "{log}");
         assert_eq!(joined.target, format!("{}{id}", crate::online::info::LISTED));
         while !joined.endpoint.ready() {
             assert!(started.elapsed() < std::time::Duration::from_secs(15), "{:?}", joined.endpoint.waiting_reason());
