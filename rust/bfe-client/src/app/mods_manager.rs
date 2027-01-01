@@ -1803,7 +1803,7 @@ impl ModsManager {
                             p.fraction = 1.0;
                             p.indeterminate = false;
                             p.eta = None;
-                            p.title = "INSTALLED".to_string();
+                            p.title = super::text_language::caption("INSTALLED").to_string();
                             let incomplete = current.release_conflict().is_some() || !current.missing_parts.is_empty();
                             let package = self.catalogue.iter().find(|entry| incomplete && entry.id == id)
                                 .and_then(|entry| package_fact(entry, &current.record.parts));
@@ -1904,7 +1904,7 @@ impl ModsManager {
                                     .unwrap_or_default(),
                             };
                             if let Some(Sheet::Progress(p)) = &mut self.sheet {
-                                p.title = "INSTALL STOPPED".to_string();
+                                p.title = super::text_language::caption("INSTALL STOPPED").to_string();
                                 let text = failure_text(&headline, kept.is_some(), p.nothing_to_prepare);
                                 // Headline first, then what it needs, then the reasons: the
                                 // sheet shows the first few of these and counts the rest.
@@ -2134,7 +2134,7 @@ impl ModsManager {
         // A direct link starts its own install, separate from any page download.
         self.stop_waiting();
         self.add_note = None;
-        let mut progress = Progress::new("DOWNLOADING".to_string(), url.clone(), true);
+        let mut progress = Progress::new(super::text_language::caption("DOWNLOADING").to_string(), url.clone(), true);
         progress.mark = "\u{2913}".to_string();
         self.sheet = Some(Sheet::Progress(progress));
         let (tx, rx) = mpsc::channel();
@@ -4108,7 +4108,9 @@ mod tests {
         let installed = manager.installed[0].clone();
         manager.sheet = Some(Sheet::Progress(Progress::new("INSTALLING".into(), "Ridge".into(), false)));
         manager.job_event(JobEvent::Installed(Ok(Box::new(installed))));
-        assert!(matches!(manager.sheet, Some(Sheet::Progress(ref p)) if p.detail.ends_with(expected)));
+        let Some(Sheet::Progress(progress)) = &manager.sheet else { panic!("finished install") };
+        assert_eq!(progress.title, crate::app::text_language::caption("INSTALLED"));
+        assert!(progress.detail.ends_with(expected), "{}", progress.detail);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
