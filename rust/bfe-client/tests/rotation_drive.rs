@@ -523,11 +523,21 @@ fn vote_reaches_playing_and_sitting_clients_and_follows_one_match() {
         }).unwrap();
         assert_eq!(sitting.step(), Ok(None));
     };
-    let wait = |poll: &mut Poll, player: &mut bfe_transport::endpoint::Endpoint, receiver: &mut Receiver,
+    let mut step = 0;
+    let mut wait = |poll: &mut Poll, player: &mut bfe_transport::endpoint::Endpoint, receiver: &mut Receiver,
                 sitting: &mut SitOut, set, slot: usize, total| {
-        until(5, "same ballot and total on both clients", || {
-            poll.sync(&mut first.udp.lock().unwrap());
+        step += 1;
+        let what = format!("same ballot and total on both clients (step {step}, set {set}, slot {slot}, total {total})");
+        let mut reported = false;
+        until(5, &what, || {
+            let closed = poll.sync(&mut first.udp.lock().unwrap());
             pump(player, receiver, sitting);
+            if let Some(tally) = closed.filter(|_| !reported) {
+                eprintln!("{what} closed with {tally:?}, player {:?}, sitting {:?}",
+                    receiver.voting.ballot.as_ref().map(|b| (b.set, b.counts.votes)),
+                    sitting.client.lobby.voting.ballot.as_ref().map(|b| (b.set, b.counts.votes)));
+                reported = true;
+            }
             let one = receiver.voting.ballot.as_ref()?;
             let two = sitting.client.lobby.voting.ballot.as_ref()?;
             (one.set == set && two.set == set && one.offer == two.offer && one.counts.votes == two.counts.votes
