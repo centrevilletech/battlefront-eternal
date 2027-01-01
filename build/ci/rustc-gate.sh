@@ -89,7 +89,10 @@ fi
 # every test binary (not only the memory-gated ones), keeping the normal
 # linker for shipped programs and the memory gate for both linkers.
 if [[ "${harness}" == 1 && "${RUNNER_OS:-}" == Linux && "${RUNNER_ARCH:-}" == ARM64 ]]; then
-  sysroot="$("${rustc}" --print sysroot)" || exit 1
+  # With both Cargo wrappers active, the workspace wrapper precedes rustc.
+  compiler="${rustc}"
+  if [[ -x "${1:-}" ]]; then compiler="$1"; fi
+  sysroot="$("${compiler}" --print sysroot)" || exit 1
   lld="${sysroot}/lib/rustlib/aarch64-unknown-linux-gnu/bin/gcc-ld"
   if [[ -x "${lld}/ld.lld" ]]; then
     set -- "$@" -C "link-arg=-B${lld}/" -C link-arg=-fuse-ld=lld

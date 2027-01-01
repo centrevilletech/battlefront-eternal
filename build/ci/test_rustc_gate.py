@@ -353,6 +353,16 @@ class GateTests(unittest.TestCase):
             got = run_case(["--crate-name", crate, "--edition=2021", "--emit=dep-info,link", "--test"])
             self.assertEqual(got[-4:], want, crate)
 
+        # An outer wrapper receives the workspace wrapper, then the compiler.
+        wrapper = self.dir / "nested"
+        wrapper.write_text('#!/bin/sh\nexec "$@"\n')
+        wrapper.chmod(0o755)
+        args_log.unlink()
+        subprocess.run(["bash", str(GATE), str(wrapper), str(self.rustc),
+                        "--crate-name", "small_test", "--emit=link", "--test"],
+                       env=arm_env, check=True, timeout=15)
+        self.assertEqual(args_log.read_text().strip().split()[-4:], want)
+
         # Shipped binaries (no --test), checks (no link emit), and x64 do not.
         for extra, override in [
             (["--crate-name", "bfe_server", "--edition=2021", "--emit=dep-info,link"], None),
