@@ -1578,7 +1578,7 @@ mod beam_tests {
         fn owner_key(&mut self, _: ItemOwner) -> String { String::new() }
         fn drop_roll(&mut self) -> f64 { 1.0 }
         fn explode(&mut self, _: &Field, _: Vec3, _: ItemOwner) {}
-        fn watch(&mut self, _: usize, _: f64) -> Watched { Watched { relation: 0.0, center: [0.0; 3], radius: 0.0, velocity: [0.0; 3] } }
+        fn watch(&mut self, _: usize, _: f64) -> Watched { Watched { relation: 0.0, immune: false, center: [0.0; 3], radius: 0.0, velocity: [0.0; 3] } }
         fn standing(&mut self, _: usize) -> Vec3 { [0.0; 3] }
         fn give(&mut self, _: usize, _: DefId) -> bool { false }
         fn pickup(&mut self, _: DefId, _: Vec3) {}
@@ -2104,7 +2104,7 @@ mod beam_tests {
             fn owner_key(&mut self, _: ItemOwner) -> String { String::new() }
             fn drop_roll(&mut self) -> f64 { 1.0 }
             fn explode(&mut self, _: &Field, _: Vec3, _: ItemOwner) {}
-            fn watch(&mut self, _: usize, _: f64) -> Watched { Watched { relation: 0.0, center: [0.0; 3], radius: 0.0, velocity: [0.0; 3] } }
+            fn watch(&mut self, _: usize, _: f64) -> Watched { Watched { relation: 0.0, immune: false, center: [0.0; 3], radius: 0.0, velocity: [0.0; 3] } }
             fn standing(&mut self, _: usize) -> Vec3 { [0.0; 3] }
             fn give(&mut self, _: usize, _: DefId) -> bool { false }
             fn pickup(&mut self, _: DefId, _: Vec3) {}

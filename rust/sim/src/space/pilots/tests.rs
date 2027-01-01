@@ -3426,8 +3426,7 @@ fn a_bot_flies_and_fires_a_six_weapon_fighter_without_panicking() {
 }
 
 /// A person's craft aloft at `at` with a bot in a gunner's seat, and with the
-/// other person aboard too when `both`. Left empty off its pad it is gone in
-/// two seconds.
+/// other person aboard too when `both`.
 fn crewed_by_a_person(at: [f64; 3], both: bool) -> (Box<World>, Vec<F3UnitKey>) {
     let (mut w, keys) = three_seats();
     assert_eq!(w.space_board_person(&keys[1], 0).map(|s| s.seat), Some(0));
@@ -3439,8 +3438,6 @@ fn crewed_by_a_person(at: [f64; 3], both: bool) -> (Box<World>, Vec<F3UnitKey>) 
         assert_eq!(w.space_board_person(&keys[2], 0).map(|s| s.seat), Some(1));
         assert_eq!(seat_of(&w, &keys[0]), Some(2), "the bot makes room");
     }
-    let pad = &mut w.space_mut().unwrap().pads[0];
-    (pad.expire_time_enemy, pad.expire_time_field, pad.decay_time) = (1.0, 1.0, 1.0);
     fly(&mut w, 0, at);
     (w, keys)
 }

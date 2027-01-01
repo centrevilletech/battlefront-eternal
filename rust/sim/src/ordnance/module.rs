@@ -1098,7 +1098,7 @@ impl World for JsWorld<'_, '_> {
         if crate::units::f3::active_in(&self.w.units) { return crate::units::f3_items::watch_in(self.w, index,team); }
         let relation = self.relation(index, team);
         let t = self.target(index);
-        Watched { relation, center: t.center, radius: t.radius, velocity: t.velocity }
+        Watched { relation, immune: false, center: t.center, radius: t.radius, velocity: t.velocity }
     }
 
     fn standing(&mut self, index: usize) -> Vec3 {

@@ -469,11 +469,45 @@ changes:
 
 Both games have this rule.
 
-`Vehicle.pad_team` is the side the pad sent it for, and never changes in its life.
-Three rules ask that instead: a bot takes an empty vehicle only from a pad of its own
-side, the mission's destruction credit goes by it, and so does the timer of an
-abandoned vehicle. A pad whose post is captured sends its next vehicle for the
-new side.
+`Vehicle.pad_team` is the side the pad sent it for. It changes in its life only when a
+2005 post is captured whose pad makes the same vehicle for the new side (below).
+Two rules ask that instead: a bot takes an empty vehicle only from a pad of its own
+side, and the mission's destruction credit goes by it. A pad whose post is captured
+sends its next vehicle for the new side.
+
+## When an empty vehicle breaks down
+
+After Preview 508 both games follow the originals' one rule (`rust/sim`,
+`vehicles::abandoned`; the pads' part is `vehicles/module/f2/abandoned.rs`, the space
+craft's `space/abandoned.rs`). Classic and Enhanced are the same. A pad's vehicle
+that nobody sits in stands in one of three ways:
+
+- **Kept**, its count of seconds at 0: inside the map's boundary, while it is
+  somebody's (a mobile command post keeps its side) or its pad has no post.
+- **At home**, its count resting: in its post's `ControlRegion` (not the capture
+  region), while the pad makes the same class for whoever holds the post now. A 2005
+  vehicle then counts as the new side's (`pad_team`); a 2004 one stays its first side's.
+- **Left** otherwise. In the post's `ControlRegion` when the post makes another
+  vehicle, or none because it is nobody's, it breaks down after 10 counted seconds.
+  Anywhere else, with a destroyed post or outside the map, after 20.
+
+The count goes up once a second, but not while a person on foot who could board stands
+near: his sphere within 10 m of the vehicle's. Bots, droidekas and people in seats do not
+hold it. Past the limit the vehicle loses `MaxHealth` / `DecayTime` (the pad's, 10 where it
+names none) once a second, credited to nobody. A person near it stops that too, and somebody boarding
+starts the count afresh. In 2004 the count is the pad's and outlasts the vehicle; in 2005
+each vehicle has its own.
+
+A pad's `ExpireTimeEnemy` and `ExpireTimeField` do nothing, as in the original.
+
+The pad's next vehicle comes its `SpawnTime` after the last one was lost. When the post
+changes hands, is lost to nobody or is destroyed in that time, the time starts afresh.
+
+A 2005 mission's script can change who holds a post or destroy it on the first ticks.
+Ground pads wait for that setup. They take back an empty vehicle placed for the wrong
+side and can then make the new side's vehicle. A hangar pad has a single side and
+class. If its post is lost, replacement craft wait until that side holds the post
+again, then take the full spawn time.
 
 ## Boarding, leaving and seat controls
 
@@ -1475,11 +1509,7 @@ What differs from a 2004 battle, put behind the family:
   turn has come waits while any soldier on foot stands where its hull would appear.
 - A soldier who is told to board walks straight to the seat's reach, on his own side of the hull: a pad often lies
   off the planning graph, and a planned route to a point inside the hull's body does not exist.
-- A pad's `ExpireTimeEnemy` and `ExpireTimeField` are the times an empty hull may stand away from its pad before it
-  decays: past the enemy time while it stands on the ground of a command post an enemy holds, past the field time
-  anywhere else. It then loses its health over the pad's `DecayTime` and the pad starts its respawn time when it is gone.
-  A hull held by anyone, or within 8 m of its pad, never expires. This is read from the keys' names and the space
-  battlefield's rule for its craft, which is the same.
+- An empty hull breaks down by the rule of both games ("When an empty vehicle breaks down").
 
 ## 2005 space battlefields
 

@@ -37,10 +37,6 @@ pub const PROVISIONAL_PILOTLESS_DRAG: f64 = 0.08;
 /// Provisional rule for crew forced out of a destroyed airborne hull in open space.
 pub const PROVISIONAL_SPACE_EJECT_KILLS_PILOT: bool = true;
 
-/// How near its own pad an empty landed craft must stand to wait there
-/// without expiring (metres, ground plane).
-pub const PROVISIONAL_HOME_RADIUS: f64 = 2.5;
-
 /// How far off a flipping craft the missiles that home on it steer.
 const FLIP_DODGE_M: f64 = 10.0;
 /// The same for a rolling one.
@@ -934,7 +930,8 @@ pub struct SpaceFighter {
     /// negative while it is inside or empty.
     pub oob_timer: f64,
     pub oob_warning: bool,
-    pub empty_timer: f64,
+    /// The seconds it was left empty ([`crate::vehicles::abandoned`]).
+    pub(crate) left: crate::vehicles::abandoned::Clock,
     pub pilot: Option<SpacePilotId>,
     pub gunners: [Option<SpacePilotId>; 5],
     pub gunner_inputs: [SpacePilotInput; 5],
@@ -2655,7 +2652,7 @@ impl SpaceFighter {
             eject_timer: 0.0,
             oob_timer: -1.0,
             oob_warning: false,
-            empty_timer: 0.0,
+            left: Default::default(),
             pilot: None,
             gunners: [None; 5],
             gunner_inputs: [SpacePilotInput::default(); 5],
@@ -3622,40 +3619,6 @@ impl SpaceFighter {
             self.energy = v8math::min(profile.energy_bar, self.energy + profile.energy_auto_restore * dt);
         }
 
-        // Abandonment expiry timer when unoccupied away from home pad.
-        if self.alive && !self.occupied() {
-            // Home is its own pad, not anywhere near it: a craft parked off
-            // its pad (its hull may cover the next pad) is abandoned as any other.
-            let at_home = v8math::hypot(self.position[0] - pad.position[0], self.position[2] - pad.position[2]) < PROVISIONAL_HOME_RADIUS
-                && self.state == SpaceFlightState::Landed;
-            if !at_home {
-                self.empty_timer += dt;
-                let in_enemy_hangar = zone_idx.is_some_and(|idx| {
-                    let zteam = bounds.landing_zones[idx].team;
-                    zteam != 0 && zteam != self.team
-                });
-                let expire = if in_enemy_hangar {
-                    pad.expire_time_enemy
-                } else {
-                    pad.expire_time_field
-                };
-                if expire > 0.0 && self.empty_timer > expire {
-                    let decay_rate = if pad.decay_time > 0.0 {
-                        self.max_health / pad.decay_time
-                    } else {
-                        self.max_health
-                    };
-                    if self.apply_damage(decay_rate * dt) {
-                        notice.destroyed = true;
-                    }
-                }
-            } else {
-                self.empty_timer = 0.0;
-            }
-        } else {
-            self.empty_timer = 0.0;
-        }
-
         // The ship may have crossed a hangar threshold during this step.
         notice.weapons_enabled = self.weapons_enabled(profile, bounds);
         self.step_weapon_timers(profile, notice.weapons_enabled, dt);
@@ -3689,7 +3652,8 @@ impl SpaceFighter {
         m.bits(self.trick_progress);
         m.bits(self.trick_cooldown);
         m.bits(self.oob_timer);
-        m.bits(self.empty_timer);
+        m.bits(self.left.idle);
+        m.bits(self.left.sample);
         m.small(self.mobile_spawn_active);
         m.option_count(self.landed_zone);
         for value in [
@@ -3867,13 +3831,31 @@ pub fn step_vehicle_pads(
     soldiers: &[super::objects::SpaceSoldierTarget],
     wait_for_soldiers: bool,
 ) {
+    step_vehicle_pads_if(dt, pads, fighters, profiles, bounds, collision, collision_world, flags, soldiers, wait_for_soldiers, |_, _| true);
+}
+
+/// A hangar can only replace craft while its post offers them.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn step_vehicle_pads_if(
+    dt: f64,
+    pads: &mut [SpaceVehiclePad],
+    fighters: &mut [SpaceFighter],
+    profiles: &[SpaceFlightProfile],
+    bounds: &SpaceBounds,
+    collision: &mut CollisionOwner,
+    collision_world: usize,
+    flags: &mut [u8],
+    soldiers: &[super::objects::SpaceSoldierTarget],
+    wait_for_soldiers: bool,
+    offers: impl Fn(usize, &SpaceVehiclePad) -> bool,
+) {
     for (pad_idx, pad) in pads.iter_mut().enumerate() {
         let active_for_pad = fighters
             .iter()
             .filter(|f| f.pad_index == pad_idx && f.alive)
             .count() as u32;
         // A pad with no room starts its next craft's time afresh when it has room again, as the game sets it then.
-        if active_for_pad >= pad.spawn_count {
+        if active_for_pad >= pad.spawn_count || !offers(pad_idx, pad) {
             pad.respawn_timer = pad.spawn_time;
             continue;
         }
@@ -5906,26 +5888,6 @@ mod tests {
 
     // An empty craft parked off its own pad (its hull may reach over the next
     // pad) is abandoned as any other: it expires and decays. On its pad it waits.
-    #[test]
-    fn an_empty_craft_parked_off_its_pad_expires() {
-        let (mut coll, world_id, bounds, mut flags) = synthetic_world();
-        let profile = synthetic_fighter_profile();
-        let pad = SpaceVehiclePad {
-            name: "pad".into(), team: 1, profile_index: 0, control_zone: String::new(), position: [0.0, 0.0, 0.0],
-            yaw: 0.0, matrix: Matrix4::default().elements, spawn_count: 1, spawn_time: 5.0, expire_time_enemy: 1.0,
-            expire_time_field: 1.0, decay_time: 1.0, respawn_timer: 5.0, floor_y: 0.0,
-        };
-        let mut home = SpaceFighter::spawned_on_pad(0, 1, 0, &pad, 0, &profile, 0.0, Some(0), None);
-        let mut off = home.clone();
-        off.position[0] += 6.0;
-        for _ in 0..240 {
-            home.step_tick(1.0 / 60.0, &profile, &pad, &bounds, &mut coll, world_id, &mut flags);
-            off.step_tick(1.0 / 60.0, &profile, &pad, &bounds, &mut coll, world_id, &mut flags);
-        }
-        assert!(home.alive && home.health == home.max_health, "on its pad it waits");
-        assert!(!off.alive || off.health < off.max_health, "6 m off its pad it decays: {}", off.health);
-    }
-
     #[test]
     fn a_craft_rests_and_lands_at_its_landed_height() {
         let (mut coll, world_id, bounds, mut flags) = synthetic_world();

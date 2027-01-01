@@ -14,6 +14,7 @@
 //! `building_index`, and owns indestructible interior proximity doors
 //! (`SpaceDoor`), starfighters, pads, hangar bounds, and space ordnance.
 
+mod abandoned;
 pub mod aim;
 pub mod bounds;
 mod digest;
@@ -44,6 +45,7 @@ use crate::combat::impacts::team_damage;
 use crate::gen::{Attacker, OrdnanceOwner, UnitBody};
 use crate::units::infantry::contact::BladeMark;
 use crate::units::{f3, f3_props};
+use crate::store::Ref;
 use crate::world::admit::rows::Cx;
 use crate::world::owner::World;
 use bfe_content::content::Content;
@@ -58,7 +60,7 @@ use combat::{
     PROVISIONAL_GUIDED_TURN_RATE,
 };
 use flight::{
-    attach_vehicle_pack_to_profile, parse_flight_profile, placed_prop_ci, step_vehicle_pads,
+    attach_vehicle_pack_to_profile, parse_flight_profile, placed_prop_ci, step_vehicle_pads_if,
     HullMeets, SpaceFighter, SpaceFlightProfile, SpaceFlightState, EXIT_HULL_TOP_PAD, SpaceLockTargetKind, SpaceOrdnanceKind,
     SpacePilotId, SpacePilotInput, SpaceTrick, SpaceVehiclePad,
 };
@@ -317,6 +319,8 @@ pub struct SpaceBattlefield {
     pub world_anims: SpaceWorldAnims,
     pub profiles: Vec<SpaceFlightProfile>,
     pub pads: Vec<SpaceVehiclePad>,
+    /// Each pad's post, whose control region its craft are at home in.
+    pad_homes: Vec<Option<Ref<crate::gen::Post>>>,
     pub fighters: Vec<SpaceFighter>,
     /// Space attachments aligned 1-to-1 with canonical `f3_props` buildings.
     pub buildings: Vec<SpaceBuildingAttachment>,
@@ -1326,6 +1330,7 @@ impl SpaceBattlefield {
             bounds,
             world_anims,
             profiles,
+            pad_homes: abandoned::pad_homes(world, &pads),
             pads,
             fighters,
             buildings,
@@ -1429,6 +1434,7 @@ impl SpaceBattlefield {
             bounds,
             world_anims,
             profiles,
+            pad_homes: Vec::new(),
             pads,
             fighters,
             buildings,
@@ -2620,7 +2626,7 @@ impl SpaceBattlefield {
                 self.show_hulls(&mut world.collision, HullMeets::Craft);
             }
             let airborne_from = (self.fighters[idx].state != SpaceFlightState::Landed).then_some(self.fighters[idx].position);
-            let notice = self.fighters[idx].step_tick_with_motion(
+            let mut notice = self.fighters[idx].step_tick_with_motion(
                 dt,
                 &self.profiles[profile_idx],
                 &self.pads[pad_idx],
@@ -2630,6 +2636,7 @@ impl SpaceBattlefield {
                 world.movement.flags_mut(),
                 &self.world_anims,
             );
+            notice.destroyed |= self.left_craft(world, idx, dt);
             if sweeps {
                 self.show_hulls(&mut world.collision, HullMeets::Shots);
             }
@@ -2755,7 +2762,7 @@ impl SpaceBattlefield {
         // 7. Step hangar vehicle spawner pads (Enhanced: a ready craft waits a moment for a player's soldier
         //    to step out of its place).
         let enhanced = crate::battle::f4_tail::enhanced(&world.battle);
-        step_vehicle_pads(
+        step_vehicle_pads_if(
             dt,
             &mut self.pads,
             &mut self.fighters,
@@ -2766,6 +2773,9 @@ impl SpaceBattlefield {
             world.movement.flags_mut(),
             &self.soldier_cache,
             enhanced,
+            |idx, pad| self.pad_homes.get(idx).copied().flatten().is_none_or(|r| {
+                world.sim.store.post.get(r).is_some_and(|post| post.active && post.team == f64::from(pad.team))
+            }),
         );
         self.free_enclosed_soldiers(world);
 

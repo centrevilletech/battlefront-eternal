@@ -762,6 +762,7 @@ fn space_battles_leave_script_death_and_damage_regions_inert() {
 
 mod destruction;
 mod host;
+mod left_vehicle;
 mod properties;
 mod spawn_protection;
 mod vehicle_side;

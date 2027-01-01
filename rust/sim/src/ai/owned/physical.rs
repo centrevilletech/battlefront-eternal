@@ -78,7 +78,7 @@ pub fn damage<F:super::callbacks::Factory>(factory:&F,core:&mut crate::ai::contr
     recon:&mut crate::recon::Authority,queries:&mut crate::battle::live::Queries,hull:Obj,amount:f64) {
     let Some(Entity::Hull(reference))=rows.state.entities.get(hull) else{return};
     if !row_store_mut!(rows).vehicle.contains(reference) {return;}
-    // VehicleAI decay uses Vehicle.damage with its default null attacker.
+    // Vehicle.damage with its default null attacker.
     // F3's impact owner keeps crew deaths and F4 hooks in that same call.
     super::callbacks::with_services(factory,core,rows,random,combat,settings,facts,recon,queries,
         |w,services|crate::units::f3_hulls::mutate_in(w,reference,amount,Some(crate::gen::OrdnanceOwner::Null),services));

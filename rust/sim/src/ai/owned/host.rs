@@ -47,7 +47,7 @@ impl<V:Voice,I:OwnedItems,const GOALS:bool> super::navigation::Environment for S
 }
 // The shared algorithm traits also describe agent actions. A passive query
 // frame cannot perform those actions: World creates Active before invoking an
-// agent, mounted pattern, recovery or decay. Reject a scope violation at that
+// agent, mounted pattern or recovery. Reject a scope violation at that
 // call instead of acquiring a second Core or invoking a foreign AI method.
 fn active()->! {unreachable!("native AI action requires its active Core scope")}
 fn helper(rows:&Rows<'_,F3,Live>,agent:Obj)->Option<ctl::agents::Helper> {

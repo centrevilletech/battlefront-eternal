@@ -1,6 +1,6 @@
 //! VehicleAI reads canonical owners through one native frame. Scoped AI
 //! edits and F2 intent writes finish before boarding or damage reenters Core.
-use super::rows::{row_buildings,row_context,row_seats,row_seats_mut,row_store,row_store_mut};
+use super::rows::{row_buildings,row_seats,row_seats_mut,row_store,row_store_mut};
 use super::{arsenals::Mounted,frame::{Frame as CombatFrame,Hooks as CombatHooks,Settings as CombatSettings},rows::Rows,weapons::Changes,entities::Entity,scratch::List};
 use crate::{ai::{vehicles::world::*,combat::binding::CombatAi,phase::RandomState},vehicles::{BodyId,Hit}};
 use three::Vector3;
@@ -75,19 +75,12 @@ impl<C:Changes+?Sized,M:Mounted,H:Hooks<C,M>> World for Frame<'_,'_,C,M,H> {
  fn turrets(&self) -> List<Obj> {let mut out=self.rows.state.buffers.units.take();for turret in &row_seats!(self.rows).crews.turrets {if let Some(obj)=self.rows.state.entities.find(Entity::Turret(turret.turret)) {out.push_reserved(obj);}}out}
  fn tow_weapon(&self,control:Obj)->Option<(usize,f64)> {self.rows.tow_weapon(control)}
  fn reinforcements(&self, team: f64) -> Option<f64> {super::world::counted(row_store!(self.rows),team)}
- fn human_units(&mut self) -> List<Obj> {let mut out=self.rows.state.buffers.units.take();for index in 0..self.rows.state.roster.handles().len() {
-        let Some(reference)=self.rows.state.roster.reference(row_context!(self.rows),self.rows.characters,index) else{continue};
-        let character=row_store_mut!(self.rows).character.get(reference).unwrap();if !character.human {continue;}
-        if let Some(unit)=character.unit.filter(|r|row_store_mut!(self.rows).unit.get(*r).is_some_and(|u|u.alive)) {out.push_reserved(self.rows.state.entities.find(Entity::Unit(unit)).expect("prepared human identity"));}
-        }out}
  fn has_planner(&self) -> bool {self.navigation}
  fn has_graph(&self) -> bool {self.navigation&&self.rows.state.navigation.nav.graph.is_some()}
  fn nav(&mut self) -> Option<&mut crate::ai::nav::Nav> {self.navigation.then_some(&mut self.rows.state.navigation.nav)}
  fn support_holds(&self, agent: Obj) -> Option<f64> {Hooks::support_holds(self.hooks,self.rows,agent)}
  fn hint_link(&self, hint: Obj) -> Option<Obj> {let Entity::Hint(index)=self.rows.state.entities.get(hint)? else{return None};let next=self.rows.state.navigation.nav.hints.list.get(index as usize)?.link?;self.rows.state.entities.find(Entity::Hint(next as u32))}
  fn edit_steer<R>(&mut self, control: Obj, f: impl FnOnce(&mut Option<Steer>) -> R) -> R {self.rows.vehicle_steer(control,f).expect("current native vehicle steering")}
- fn read_decay(&mut self, hull: Obj) -> Option<crate::ai::vehicles::service::Decay> {let Entity::Hull(reference)=self.rows.state.entities.get(hull)? else{return None};self.rows.state.mounts.decay(reference).flatten()}
- fn write_decay(&mut self, hull: Obj, value: crate::ai::vehicles::service::Decay) {let Some(Entity::Hull(reference))=self.rows.state.entities.get(hull) else{panic!("current native hull")};assert!(self.rows.state.mounts.write_decay(reference,value));}
  fn write_vehicle_intent(&mut self, control: Obj, value: SeatIntent) {self.rows.vehicle_fields(control,value);}
  fn cast(&mut self, origin: &Vector3, direction: &Vector3, far: f64, ignore: Option<BodyId>) -> Option<Hit> {Hooks::cast(self.hooks,self.rows,self.random,self.combat,origin,direction,far,ignore)}
  fn query(&mut self,center:&Vector3,radius:f64,filter:QueryFilter)->List<Obj> {
