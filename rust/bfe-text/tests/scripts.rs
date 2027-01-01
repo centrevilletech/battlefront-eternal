@@ -1,6 +1,6 @@
 //! Every display language can be written: each letter of its alphabet and each character of
 //! its catalogue has a glyph, without any font of the computer.
-use bfe_text::{advance, breaks, cluster, glyph, lower, set_language, title, upper, words};
+use bfe_text::{advance, breaks, cluster, glyph, lower, set_language, upper, words};
 use std::sync::Mutex;
 
 #[global_allocator]
@@ -53,7 +53,7 @@ fn every_alphabet_and_catalogue_has_its_glyphs() {
         let Ok(raw) = std::fs::read_to_string(&path) else { continue };
         let map: std::collections::BTreeMap<String, String> = serde_json::from_str(&raw).unwrap();
         for text in map.values() {
-            for shown in [text.clone(), upper(text), lower(text), title(text)] {
+            for shown in [text.clone(), upper(text), lower(text)] {
                 assert_eq!(missing(&shown), "", "{code}: {shown}");
             }
         }
@@ -126,11 +126,10 @@ fn case_follows_the_language() {
     set_language("tr");
     assert_eq!(upper("ışık piyade"), "IŞIK PİYADE");
     assert_eq!(lower("IŞIK PİYADE"), "ışık piyade");
-    assert_eq!(title("IŞIK İLE OYNA"), "Işık İle Oyna");
     set_language("en");
     assert_eq!((upper("infantry"), lower("INFANTRY")), ("INFANTRY".into(), "infantry".into()));
     for same in ["ยินดีต้อนรับสู่", "戦場へようこそ", "전장"] {
-        assert_eq!((upper(same), lower(same), title(same)), (same.into(), same.into(), same.into()));
+        assert_eq!((upper(same), lower(same)), (same.into(), same.into()));
     }
 }
 

@@ -59,7 +59,7 @@ fn every_language_is_drawn_in_our_own_fonts() {
         let words: std::collections::BTreeMap<String, String> =
             words.map(|raw| serde_json::from_str(&raw).unwrap()).unwrap_or_default();
         let letters: std::collections::BTreeSet<char> = words.values().map(String::as_str).chain([line])
-            .flat_map(|text| [text.to_owned(), bfe_text::upper(text), bfe_text::title(text)])
+            .flat_map(|text| [text.to_owned(), bfe_text::upper(text), bfe_ui::format_label(text, false, code)])
             .flat_map(|text| text.chars().collect::<Vec<_>>()).filter(|c| !c.is_whitespace()).collect();
         for ch in letters {
             let drawn = family(ch).unwrap_or_default();

@@ -7,6 +7,7 @@ publish = false
 description = "Typefaces, glyphs on demand, casing and line breaks for every display language"
 
 [dependencies]
+bfe-family = { path = "../bfe-family" }
 # The versions Slint's own text layout uses, so nothing is linked twice.
 fontique = { version = "0.11.1", default-features = false, features = ["std"] }
 harfrust = { version = "0.12", default-features = false, features = ["std"] }

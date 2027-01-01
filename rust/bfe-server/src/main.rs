@@ -270,7 +270,7 @@ impl OperatorControl for ServiceControl {
             let name = scenario.for_display().display_name;
             if !name.is_empty() { title = format!("{name} ({title})"); }
         }
-        local.announce(&if restart { "The host is restarting this battle.".to_string() }
+        local.announce_system(&if restart { "The host is restarting this battle.".to_string() }
             else { format!("The host is changing the battle. Next: {title}") });
         next.announce(local);
         eprintln!("battle change by the operator: query={} delayMs={}", next.query, next.delay_ms);
@@ -1201,7 +1201,9 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
     // A signal stops the service too: say so on `/admin` and `/healthz` while it winds down.
     *control.status.write().unwrap_or_else(|e| e.into_inner()) = "stopping".to_string();
     println!("bfeserver stopping: unregistering service and closing sessions");
-    control.announce("This server is shutting down.");
+    if let Some(local) = control.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        local.announce_system("This server is shutting down.");
+    }
     // Step 1: If registered with the online master directory, send `DELETE /v1/servers/:id` and close the signaling WebSocket.
     let online = control.online.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(online) = online {

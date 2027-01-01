@@ -625,7 +625,7 @@ impl StartupContentState {
             }
             Err(err) => {
                 let mut model = super::first_run::Setup::missing(false);
-                model.message = Some(format!("Battlefront Eternal could not look for its game files: {err}"));
+                model.message = Some(say!("Battlefront Eternal could not look for its game files: {error}", error = err));
                 Self::FirstRun(Box::new(model))
             }
         }
@@ -1296,7 +1296,7 @@ pub fn plain_failure(message: &str) -> String {
         "Preparation stopped before it finished. The work done so far is kept: TRY AGAIN continues where it stopped. If it stops again, SHOW DETAILS has the log to send with a bug report.".into()
     } else if message.starts_with("Preparation stopped with an error (") {
         // The tools ended without an error event: their last words, then what was kept.
-        format!("{message} The work done so far is kept: TRY AGAIN continues where it stopped.")
+        say!("{message} The work done so far is kept: TRY AGAIN continues where it stopped.", message)
     } else {
         message.to_string()
     }

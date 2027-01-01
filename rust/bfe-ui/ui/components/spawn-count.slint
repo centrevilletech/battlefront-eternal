@@ -197,7 +197,7 @@ export component SpawnWaveCount inherits Rectangle {
             key-label := Text {
                 width: 100%;
                 height: 100%;
-                text: Theme.controller-back != "" ? Theme.controller-back : Theme.bf2 ? "Esc" : "ESC";
+                text: Theme.controller-back != "" ? Theme.controller-back : Theme.text-language == "en" && Theme.bf2 ? "Esc" : Theme.localized-in("KEY", "ESC");
                 font-family: Theme.font-family;
                 font-size: root.key-size;
                 font-weight: 700;

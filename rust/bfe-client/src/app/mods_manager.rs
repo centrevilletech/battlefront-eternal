@@ -280,7 +280,7 @@ pub(super) fn package_fact(entry: &CatalogueEntry, parts: &[bfe_desktop::mods::M
             }
         }
         if present {
-            found.push(if item.optional { format!("{} (optional)", item.name) } else { item.name.clone() });
+            found.push(if item.optional { say!("{name} (optional)", name = item.name) } else { item.name.clone() });
         } else if !item.optional {
             missing.push(item.name.as_str());
         }
@@ -288,20 +288,24 @@ pub(super) fn package_fact(entry: &CatalogueEntry, parts: &[bfe_desktop::mods::M
     let mut line = if found.is_empty() {
         "No package parts recognized.".to_string()
     } else {
-        format!("Found {}.", found.join(", "))
+        say!("Found {names}.", names = found.join(", "))
     };
     if !missing.is_empty() {
-        line.push_str(&format!(" Missing {}.", missing.join(", ")));
+        line.push_str(&format!(" {}", say!("Missing {names}.", names = missing.join(", "))));
     }
     let warn = !missing.is_empty() || releases.len() != 1 || !releases.contains(expected);
     if releases.len() > 1 {
         line.push_str(" Main parts are from different releases. Preparation waits until they match.");
     } else if let Some(other) = releases.first().filter(|v| **v != expected) {
-        let said = if other.is_empty() { "give no release number".to_string() } else { format!("report {other}") };
-        line.push_str(&format!(" Main parts {said}. The featured release is {expected}."));
+        line.push(' ');
+        line.push_str(&if other.is_empty() {
+            say!("Main parts give no release number. The featured release is {version}.", version = expected)
+        } else {
+            say!("Main parts report {found}. The featured release is {version}.", found = other, version = expected)
+        });
     }
     if warn {
-        line.push_str(&format!(" Put {file} in a folder by itself. Select it in ADD A MOD, still zipped."));
+        line.push_str(&format!(" {}", say!("Put {file} in a folder by itself. Select it in ADD A MOD, still zipped.", file)));
     }
     Some(Fact { label: "PACKAGE".into(), value: line, warn })
 }
@@ -405,9 +409,9 @@ impl Progress {
         self.indeterminate = p.total_bytes <= 0.0 && p.fraction <= 0.0;
         self.fraction = p.fraction;
         self.detail = if p.total_bytes > 0.0 && p.phase == ModInstallPhase::Downloading {
-            format!("{} of {}", size_text(p.done_bytes), size_text(p.total_bytes))
+            say!("{done} of {total}", done = size_text(p.done_bytes), total = size_text(p.total_bytes))
         } else if p.phase == ModInstallPhase::Downloading && p.done_bytes > 0.0 {
-            format!("{} so far", size_text(p.done_bytes))
+            say!("{done} so far", done = size_text(p.done_bytes))
         } else if !p.detail.is_empty() {
             format!("{}: {}", p.phase_label, p.detail)
         } else {
@@ -418,7 +422,7 @@ impl Progress {
 
     pub(super) fn eta_text(&self) -> String {
         match self.eta {
-            Some(s) if s >= 90.0 => format!("About {} min left", (s / 60.0).round() as u32),
+            Some(s) if s >= 90.0 => say!("About {n} min left", n = (s / 60.0).round() as u32),
             Some(s) if s >= 1.0 => "Less than a minute left".to_string(),
             _ => String::new(),
         }
@@ -495,13 +499,10 @@ fn inspect_mod(
             let identified = ctx.catalogue_part_entry(path);
             if let Some(other) = identified.as_ref().filter(|other| other.id != expected.id) {
                 let retry = expected.main_zip().map_or(expected.name.as_str(), |(file, _)| file);
-                return Err(format!("This file belongs to {}. Add it separately, then try {retry} again.", other.name));
+                return Err(say!("This file belongs to {name}. Add it separately, then try {file} again.", name = other.name, file = retry));
             }
             if let Some((file, _)) = expected.main_zip().filter(|_| identified.is_none()) {
-                return Err(format!(
-                    "This doesn't match {}. Choose {file}, still zipped. To add another mod, use ADD A MOD separately.",
-                    expected.name
-                ));
+                return Err(say!("This doesn't match {name}. Choose {file}, still zipped. To add another mod, use ADD A MOD separately.", name = expected.name, file));
             }
             Some(expected)
         }
@@ -672,10 +673,10 @@ pub(super) fn initials(name: &str) -> String {
 pub(super) fn byline(authors: &[String]) -> String {
     match authors.len() {
         0 => String::new(),
-        1 => format!("by {}", authors[0]),
-        2 => format!("by {} and {}", authors[0], authors[1]),
-        3 => format!("by {}, {} and {}", authors[0], authors[1], authors[2]),
-        n => format!("by {}, {} and {} others", authors[0], authors[1], n - 2),
+        1 => say!("by {name}", name = authors[0]),
+        2 => say!("by {first} and {second}", first = authors[0], second = authors[1]),
+        3 => say!("by {first}, {second} and {third}", first = authors[0], second = authors[1], third = authors[2]),
+        n => counted!("by {first}, {second} and {n} others", "by {first}, {second} and {n} other", n - 2, first = authors[0], second = authors[1]),
     }
 }
 
@@ -691,7 +692,7 @@ pub(super) fn kinds_label(kinds: &[ModKind]) -> String {
             ModKind::Other => "Other files",
         })
         .collect();
-    names.join(", ")
+    names.into_iter().map(super::text_language::caption).collect::<Vec<_>>().join(", ")
 }
 
 /// A replaced file as a player reads it: `side/rep.lvl` -> `rep`.
@@ -701,9 +702,15 @@ fn short_target(target: &str) -> String {
 }
 
 pub(super) fn part_line(part: &bfe_desktop::mods::ModPart) -> String {
-    let version = part.version.as_deref().unwrap_or("unversioned");
-    let source = part.inside.as_ref().map(|archive| format!(" in {archive}")).unwrap_or_default();
-    format!("{}{} ({version})", part.file_name, source)
+    let version = part.version.as_deref().unwrap_or(super::text_language::caption("unversioned"));
+    let file = part.inside.as_ref().map_or_else(|| part.file_name.clone(), |archive| say!("{names} in {archive}", names = part.file_name, archive));
+    format!("{file} ({version})")
+}
+
+/// The first names of a list, and how many follow.
+fn and_more(shown: &[&str], more: usize) -> String {
+    let names = shown.join(", ");
+    if more > 0 { say!("{names} and {n} more", names, n = more) } else { names }
 }
 
 pub(super) fn replaces_line(replaces: &[bfe_desktop::mods::ModReplacement]) -> String {
@@ -720,8 +727,7 @@ pub(super) fn replaces_line(replaces: &[bfe_desktop::mods::ModReplacement]) -> S
         .map(|(kind, names)| {
             let shown: Vec<&str> = names.iter().take(8).map(String::as_str).collect();
             let more = names.len().saturating_sub(8);
-            let tail = if more > 0 { format!(" and {more} more") } else { String::new() };
-            format!("{}: {}{tail}", kinds_label(&[kind]), shown.join(", "))
+            format!("{}: {}", kinds_label(&[kind]), and_more(&shown, more))
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -743,7 +749,7 @@ pub(super) fn missions_line(missions: &[bfe_desktop::mods::ModMission]) -> Strin
     }
     let mut lines: Vec<String> = maps.iter().take(6).map(|(n, modes)| format!("{n}: {}", modes.join(", "))).collect();
     if maps.len() > 6 {
-        lines.push(format!("and {} more maps", maps.len() - 6));
+        lines.push(counted!("and {n} more maps", "and {n} more map", maps.len() - 6));
     }
     lines.join("\n")
 }
@@ -896,7 +902,7 @@ impl ModsManager {
     }
 
     pub(super) fn check_note(&self) -> Option<String> {
-        self.opening.as_ref().filter(|o| o.listed).map(|o| format!("Checking the files of your mods... {} so far", o.work.files()))
+        self.opening.as_ref().filter(|o| o.listed).map(|o| say!("Checking the files of your mods... {size} so far", size = o.work.files()))
     }
 
     fn select_initial_tab(&mut self) {
@@ -1068,7 +1074,7 @@ impl ModsManager {
                             .iter()
                             .find(|c| c.id == *req_val)
                             .map_or(req_val.as_str(), |c| c.label.as_str());
-                        Some(format!("Set {} to {} to change {}.", req_group.label, req_choice, group.label))
+                        Some(say!("Set {option} to {value} to change {name}.", option = req_group.label, value = req_choice, name = group.label))
                     })
                     .unwrap_or_else(|| "This option depends on another setting above.".to_string());
                 req_label
@@ -1167,9 +1173,9 @@ impl ModsManager {
                             .iter()
                             .find(|c| c.id == *req_val)
                             .map_or(req_val.as_str(), |c| c.label.as_str());
-                        Some(format!("Set {} to {} first.", req_group.label, req_choice))
+                        Some(say!("Set {option} to {value} first.", option = req_group.label, value = req_choice))
                     })
-                    .unwrap_or_else(|| format!("{} is currently disabled.", group.label));
+                    .unwrap_or_else(|| say!("{name} is currently disabled.", name = group.label));
                 (
                     record.id.clone(),
                     group.id.clone(),
@@ -1230,7 +1236,7 @@ impl ModsManager {
                         .insert(group_id, next_id);
                 }
                 let msg = if scope == ModOptionScope::ServerChoice {
-                    format!("{group_label}: {next_label} (server decides online).")
+                    say!("{option}: {value} (server decides online).", option = group_label, value = next_label)
                 } else {
                     format!("{group_label}: {next_label}.")
                 };
@@ -1257,7 +1263,7 @@ impl ModsManager {
             Ok(()) => {
                 self.changed = true;
                 self.option_values.remove(&mod_id);
-                self.status = Some((format!("{mod_name} options reset to defaults."), false));
+                self.status = Some((say!("{name} options reset to defaults.", name = mod_name), false));
                 self.clamp_installed_detail();
             }
             Err(e) => self.status = Some((e, true)),
@@ -1332,7 +1338,7 @@ impl ModsManager {
     pub(super) fn stop_waiting(&mut self) {
         if let Some(w) = self.waiting.take() {
             self.then = None;
-            self.status = Some((format!("Stopped waiting for {}.", entry_display_name(&w.entry)), false));
+            self.status = Some((say!("Stopped waiting for {name}.", name = entry_display_name(&w.entry)), false));
         }
     }
 
@@ -1349,7 +1355,7 @@ impl ModsManager {
             return Some(("WAITING FOR THE MAIN ZIP".to_string(), text));
         }
         let name = entry_display_name(&w.entry);
-        let title = format!("WAITING FOR {}", name.to_uppercase());
+        let title = say!("WAITING FOR {name}", name = name.to_uppercase());
         let text = match &w.watch {
             Some(_) => "Its page is open in your browser: download it there. It is picked up from your Downloads folder the moment it lands, or drop the file onto this window.".to_string(),
             None => "Its page is open in your browser: download it there, then drop the file onto this window or choose it on ADD A MOD.".to_string(),
@@ -1363,7 +1369,7 @@ impl ModsManager {
             if let Some(page) = entry.page_url.as_deref().and_then(https_url) {
                 self.open_pages.push(page);
             }
-            self.status = Some((format!("{} is coming: the game cannot load it yet (needs {reason}). Its page is open in your browser.", entry_display_name(&entry)), false));
+            self.status = Some((say!("{name} is coming: the game cannot load it yet (needs {reason}). Its page is open in your browser.", name = entry_display_name(&entry), reason), false));
         } else if entry.is_one_click() {
             self.install_featured(entry);
         } else {
@@ -1672,7 +1678,7 @@ impl ModsManager {
                     match answer {
                         Ok(Some(path)) => self.inspect_path(path),
                         Ok(None) => {}
-                        Err(e) => self.add_note = Some((format!("The file chooser could not open ({e}). Drop the file onto this window instead."), true)),
+                        Err(e) => self.add_note = Some((say!("The file chooser could not open ({error}). Drop the file onto this window instead.", error = e), true)),
                     }
                     changed = true;
                 }
@@ -1787,7 +1793,7 @@ impl ModsManager {
                         if let Some(next) = self.then.take() {
                             // What it needed is in: go on with the mod the player chose.
                             self.sheet = None;
-                            self.status = Some((format!("{name} is installed. Now {}.", entry_display_name(&next)), false));
+                            self.status = Some((say!("{name} is installed. Now {step}.", name, step = entry_display_name(&next)), false));
                             self.go(next);
                             return;
                         }
@@ -1803,21 +1809,21 @@ impl ModsManager {
                             p.detail = if let Some(problem) = package.filter(|f| f.warn) {
                                 problem.value
                             } else if current.release_conflict().is_some() {
-                                format!("{name} has parts from different releases. Use ADD A MOD to add the matching main package.")
+                                say!("{name} has parts from different releases. Use ADD A MOD to add the matching main package.", name)
                             } else if needs_prep {
-                                format!("{name} is installed. It still needs preparing before it can be played: choose PREPARE on the Installed tab.")
+                                say!("{name} is installed. It still needs preparing before it can be played: choose PREPARE on the Installed tab.", name)
                             } else if !enabled {
-                                format!("{name} is installed and off. Turn it on in the Installed tab when you want to play it.")
+                                say!("{name} is installed and off. Turn it on in the Installed tab when you want to play it.", name)
                             } else if self.classic_only {
-                                format!("{name} is installed and on. Classic only is set, so it waits until you turn Classic only off.")
+                                say!("{name} is installed and on. Classic only is set, so it waits until you turn Classic only off.", name)
                             } else {
-                                format!("{name} is installed and on.")
+                                say!("{name} is installed and on.", name)
                             };
                             let lost = current.record.problems.iter().filter(|p| p.starts_with(bfe_desktop::mods::MAP_LEFT_OUT)).count();
                             match lost {
                                 0 => {}
                                 1 => p.detail.push_str(" 1 map was left out. See NOTES."),
-                                _ => p.detail.push_str(&format!(" {lost} maps were left out. See NOTES.")),
+                                _ => p.detail.push_str(&format!(" {}", counted!("{n} maps were left out. See NOTES.", "{n} map was left out. See NOTES.", lost))),
                             }
                             p.outcome = Some(Ok(name));
                             p.installed_id = Some(id.clone());
@@ -1853,15 +1859,9 @@ impl ModsManager {
                             let stopped = prepares.or(preparing).or(arrived.map(|(id, _)| id));
                             let kept = stopped.as_ref().and_then(|id| self.installed.iter().find(|m| m.record.id == *id));
                             self.status = Some((match kept {
-                                Some(m) if m.enabled && m.record.needs_swbf2_refresh() && self.waits_for(&m.record.id) => format!(
-                                    "Cancelled. {} still needs preparing. To play your other Battlefront II mods without it, turn it off.",
-                                    m.record.name
-                                ),
-                                Some(m) if m.needs_prepare() => format!(
-                                    "Stopped. {} is installed and what is prepared so far is kept. Choose PREPARE on the Installed tab to continue.",
-                                    m.record.name
-                                ),
-                                Some(m) => format!("Cancelled. {} stays as it was. PREPARE AGAIN goes on from here.", m.record.name),
+                                Some(m) if m.enabled && m.record.needs_swbf2_refresh() && self.waits_for(&m.record.id) => say!("Cancelled. {name} still needs preparing. To play your other Battlefront II mods without it, turn it off.", name = m.record.name),
+                                Some(m) if m.needs_prepare() => say!("Stopped. {name} is installed and what is prepared so far is kept. Choose PREPARE on the Installed tab to continue.", name = m.record.name),
+                                Some(m) => say!("Cancelled. {name} stays as it was. PREPARE AGAIN goes on from here.", name = m.record.name),
                                 None => "Cancelled. Nothing was installed.".to_string(),
                             }, false));
                         } else {
@@ -1971,8 +1971,8 @@ impl ModsManager {
         self.then = None;
         self.sheet = Some(Sheet::Message {
             eyebrow: "PREPARE THE GAME FIRST".to_string(),
-            title: format!("This is a {game} mod"),
-            text: format!("{game} is not prepared on this computer yet. Choose ADD A GAME on the main menu to prepare it, then add this mod again."),
+            title: say!("This is a {game} mod", game),
+            text: say!("{game} is not prepared on this computer yet. Choose ADD A GAME on the main menu to prepare it, then add this mod again.", game),
             error: true,
         });
     }
@@ -2001,18 +2001,18 @@ impl ModsManager {
         if let Some(installed) = catalogue_entry.as_ref().and_then(|e| self.installed.iter().find(|m| m.record.id == e.id)) {
             let incomplete = inspection.warnings.iter().any(|warning| bfe_desktop::mods::is_failure(warning));
             let line = match (&installed.record.package_version, inspection.release.clone().filter(|_| !incomplete)) {
-                (Some(old), Some(new)) if old != &new => format!("Replaces the installed release ({old}) with release {new}."),
+                (Some(old), Some(new)) if old != &new => say!("Replaces the installed release ({old}) with release {new}.", old, new),
                 _ => "Replaces the copy installed now.".to_string(),
             };
-            facts.push(fact("UPDATE", format!("{line} Your choices for it are kept.")));
+            facts.push(fact("UPDATE", format!("{line} {}", super::text_language::caption("Your choices for it are kept."))));
         }
         let kinds = kinds_label(&inspection.kinds);
         let game = if *choose_game { "a game its files do not name" } else { inspection.game.title() };
-        facts.push(fact("WHAT IT IS", format!("{} for {game}", if kinds.is_empty() { "A mod".to_string() } else { kinds })));
+        facts.push(fact("WHAT IT IS", say!("{kind} for {game}", kind = if kinds.is_empty() { super::text_language::caption("A mod").to_string() } else { kinds }, game = super::text_language::caption(game))));
         if !inspection.addon_dirs.is_empty() {
             let names: Vec<String> = inspection.addon_dirs.iter().map(|d| short_target(d.trim_end_matches('/')).to_uppercase()).collect();
             let n = names.len();
-            facts.push(fact("ADDS", format!("{n} add-on folder{} ({})", if n == 1 { "" } else { "s" }, names.join(", "))));
+            facts.push(fact("ADDS", counted!("{n} add-on folders ({names})", "{n} add-on folder ({names})", n, names = names.join(", "))));
         }
         for part in &inspection.parts {
             facts.push(fact("PART", part_line(part)));
@@ -2020,7 +2020,7 @@ impl ModsManager {
         if !inspection.replaces.is_empty() {
             facts.push(fact("REPLACES", replaces_line(&inspection.replaces)));
         }
-        facts.push(fact("SIZE", format!("{} in {} files", size_text(inspection.total_bytes), inspection.file_count)));
+        facts.push(fact("SIZE", counted!("{size} in {n} files", "{size} in {n} file", inspection.file_count, size = size_text(inspection.total_bytes))));
         let needs = self.ctx.install_needs(inspection);
         if let Some(needs) = &needs {
             facts.push(fact("NEEDS", needs.text()));
@@ -2050,20 +2050,12 @@ impl ModsManager {
         if !inspection.left_out.is_empty() {
             let shown: Vec<&str> = inspection.left_out.iter().take(4).map(String::as_str).collect();
             let more = inspection.left_out.len().saturating_sub(4);
-            warnings.push(format!(
-                "Left out, never installed (programs are never run): {}{}",
-                shown.join(", "),
-                if more > 0 { format!(" and {more} more") } else { String::new() }
-            ));
+            warnings.push(say!("Left out, never installed (programs are never run): {names}", names = and_more(&shown, more)));
         }
         if let Some(free) = self.free_bytes() {
             let need = needs.map_or(0.0, |n| n.bytes).max(inspection.total_bytes * 2.0) + 256.0 * 1024.0 * 1024.0;
             if free < need {
-                warnings.push(format!(
-                    "Your disk is nearly full: {} free, and about {} is needed. Free some space first or the install will stop.",
-                    size_text(free),
-                    size_text(need)
-                ));
+                warnings.push(say!("Your disk is nearly full: {free} free, and about {needed} is needed. Free some space first or the install will stop.", free = size_text(free), needed = size_text(need)));
             }
         }
         (facts, warnings)
@@ -2192,7 +2184,7 @@ impl ModsManager {
             .or_else(|| meta.as_ref().and_then(|m| m.name.clone()))
             .unwrap_or_else(|| inspection.suggested_name.clone());
         let download = matches!(source, Source::Downloaded(..));
-        let mut progress = Progress::new(format!("INSTALLING {}", name.to_uppercase()), name, download);
+        let mut progress = Progress::new(say!("INSTALLING {name}", name = name.to_uppercase()), name, download);
         // Files are checked before unpacking. A folder goes straight to unpacking.
         progress.current = progress.steps.iter().position(|s| *s == "CHECK").unwrap_or(0);
         self.sheet = Some(Sheet::Progress(progress));
@@ -2231,13 +2223,13 @@ impl ModsManager {
             self.then = None;
             self.sheet = Some(Sheet::Message {
                 eyebrow: "PREPARE THE GAME FIRST".to_string(),
-                title: format!("{} is a {} mod", entry.name, entry.game.title()),
-                text: format!("{} is not prepared on this computer yet. Choose ADD A GAME on the main menu to prepare it, then install this mod.", entry.game.title()),
+                title: say!("{name} is a {game} mod", name = entry.name, game = entry.game.title()),
+                text: say!("{game} is not prepared on this computer yet. Choose ADD A GAME on the main menu to prepare it, then install this mod.", game = entry.game.title()),
                 error: true,
             });
             return;
         }
-        let mut progress = Progress::new(format!("INSTALLING {}", entry.name.to_uppercase()), entry.name.clone(), true);
+        let mut progress = Progress::new(say!("INSTALLING {name}", name = entry.name.to_uppercase()), entry.name.clone(), true);
         progress.mark = initials(&entry.name);
         self.sheet = Some(Sheet::Progress(progress));
         let (tx, rx) = mpsc::channel();
@@ -2276,7 +2268,7 @@ impl ModsManager {
     }
 
     fn start_prepare(&mut self, id: String, name: String) {
-        let mut progress = Progress::new(format!("PREPARING {}", name.to_uppercase()), name, false);
+        let mut progress = Progress::new(say!("PREPARING {name}", name = name.to_uppercase()), name, false);
         progress.current = 2;
         self.sheet = Some(Sheet::Progress(progress));
         let (tx, rx) = mpsc::channel();
@@ -2358,11 +2350,11 @@ impl ModsManager {
         let total = gate.plan.missing_total_bytes;
         let count = gate.plan.missing.len();
         let mut progress = Progress::new(
-            format!("GETTING {count} MOD{}", if count == 1 { "" } else { "S" }),
+            counted!("GETTING {n} MODS", "GETTING {n} MOD", count),
             gate.server.clone(),
             true,
         );
-        progress.detail = if total > 0.0 { format!("{} in all", size_text(total)) } else { String::new() };
+        progress.detail = if total > 0.0 { say!("{size} in all", size = size_text(total)) } else { String::new() };
         self.sheet = Some(Sheet::Progress(progress));
         let (tx, rx) = mpsc::channel();
         let ctx = self.ctx.clone();
@@ -2375,7 +2367,7 @@ impl ModsManager {
             let mut last = Err("Nothing to get.".to_string());
             for m in &gate.plan.missing {
                 let Some(entry) = m.catalogue_entry.as_ref().filter(|e| m.verified_in_catalogue && e.is_one_click()) else {
-                    last = Err(format!("{} is not verified in the featured list.", m.server_mod.name));
+                    last = Err(say!("{name} is not verified in the featured list.", name = m.server_mod.name));
                     break;
                 };
                 last = ctx.install_from_catalogue(entry, &worker_cancel, |p| {
@@ -2390,7 +2382,7 @@ impl ModsManager {
                             .rev()
                             .find(|p| p.starts_with("Preparation: "))
                             .cloned())
-                            .unwrap_or_else(|| format!("{} could not be prepared for this game.", installed.record.name));
+                            .unwrap_or_else(|| say!("{name} could not be prepared for this game.", name = installed.record.name));
                         last = Err(problem);
                     }
                 }
@@ -2423,10 +2415,12 @@ impl ModsManager {
         self.changed |= result.is_ok();
         match result {
             Ok(()) if !needed_by.is_empty() => {
-                let verb = if needed_by.len() == 1 { "needs" } else { "need" };
-                self.status = Some((format!("{name} is off. {} {verb} it: turn it on again to play them as made.", needed_by.join(", ")), true));
+                self.status = Some((match needed_by.as_slice() {
+                    [other] => say!("{name} is off. {other} needs it: turn it on again to play that mod as made.", name, other),
+                    names => say!("{name} is off. {names} need it: turn it on again to play them as made.", name, names = names.join(", ")),
+                }, true));
             }
-            Ok(()) => self.status = Some((format!("{name} is {}.", if on { "off" } else { "on" }), false)),
+            Ok(()) => self.status = Some((if on { say!("{name} is off.", name) } else { say!("{name} is on.", name) }, false)),
             Err(e) => self.status = Some((e, true)),
         }
         self.relist();
@@ -2438,7 +2432,7 @@ impl ModsManager {
                 .map(|m| m.record.name.clone())
                 .collect();
             if !also.is_empty() {
-                self.status = Some((format!("{name} is on, with {} it needs.", also.join(", ")), false));
+                self.status = Some((say!("{name} is on, with {names}, which it needs.", name, names = also.join(", ")), false));
             }
         }
         if let Some(pos) = self.shown_rows().iter().position(|m| m.record.id == id) {
@@ -2701,7 +2695,7 @@ impl ModsManager {
             Sheet::Remove { id, name, .. } => {
                 if button == 0 {
                     self.changed = true;
-                    self.status = Some((format!("Removing {name}..."), false));
+                    self.status = Some((say!("Removing {name}...", name), false));
                     self.repairs.retain(|queued| queued != &id);
                     self.installed.retain(|m| m.record.id != id);
                     self.row = self.row.min(self.shown_rows().len().saturating_sub(1));
@@ -3685,7 +3679,7 @@ mod tests {
         // Turning on the mod turns on what carries what it needs, before it.
         let era_row = row_of(&manager, "era-pack");
         manager.toggle_row(era_row);
-        assert_eq!(manager.status.as_ref().map(|(text, _)| text.as_str()), Some("Era Pack is on, with Big Package it needs."));
+        assert_eq!(manager.status.as_ref().map(|(text, _)| text.as_str()), Some("Era Pack is on, with Big Package, which it needs."));
         let wants = catalogue_entry(r#"{"id":"dune-pack","game":"swbf2","name":"Dune Pack","requires":["base-patch"],"page_url":"https://mods.example.org/dune","file_names":["Dune.7z"]}"#);
         assert!(manager.missing_requirements(&wants).is_empty(), "an installed mod carrying it meets it");
         // Removing what it needs asks with its name.

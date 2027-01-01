@@ -18,7 +18,7 @@ where
     follow_language(component);
     let theme = component.global::<Theme>();
     theme.on_sound_requested(sound);
-    theme.on_format_label(|text, uppercase| format_label(&text, uppercase).into());
+    theme.on_format_label(|text, uppercase| format_label(&text, uppercase, "en").into());
 }
 
 /// Give every text our own fonts for the scripts Saira lacks, before the computer's, with the
@@ -51,13 +51,25 @@ where
     }
 }
 
-/// A button's label in its look's casing: upper case, or each word capitalized.
+/// A button's label in its look's casing: upper case, or each word capitalized, as the
+/// text language `language` writes its letters.
 /// Punctuation and whitespace are kept as they are.
-pub fn format_label(text: &str, uppercase: bool) -> String {
+pub fn format_label(text: &str, uppercase: bool, language: &str) -> String {
+    use bfe_family::casing;
     if uppercase {
-        return bfe_text::upper(text);
+        return casing::uppercase(text, language);
     }
-    let result = bfe_text::title(text);
+    let mut result = String::with_capacity(text.len());
+    let mut start = true;
+    for c in casing::lowercase(text, language).chars() {
+        if start {
+            result.push_str(&casing::uppercase(c.encode_utf8(&mut [0; 4]), language));
+        } else {
+            result.push(c);
+        }
+        // A combining mark or an apostrophe belongs to the word it stands in.
+        start = !c.is_alphanumeric() && c != '\'' && c != '’' && !bfe_text::joins(c);
+    }
     // Initialisms the games write in capitals in their own menus.
     // "OS" for "Pop!_OS" in the exit row.
     const KEPT: [&str; 5] = ["CTF", "XL", "AI", "LAN", "OS"];
@@ -91,18 +103,20 @@ mod tests {
     #[test]
     fn button_casing_keeps_browser_word_boundaries() {
         assert_eq!(
-            super::format_label("STEAM & DISCORD", false),
+            super::format_label("STEAM & DISCORD", false, "en"),
             "Steam & Discord"
         );
-        assert_eq!(super::format_label("1ST/3RD VIEW", false), "1st/3rd View");
-        assert_eq!(super::format_label("Enter/exit", true), "ENTER/EXIT");
-        assert_eq!(super::format_label("2-FLAG CTF", false), "2-Flag CTF");
-        assert_eq!(super::format_label("AI UNITS", false), "AI Units");
-        assert_eq!(super::format_label("SUMMIT", false), "Summit");
-        assert_eq!(super::format_label("EXIT TO POP!_OS", false), "Exit To Pop!_OS");
-        assert_eq!(super::format_label("EXIT TO MACOS", false), "Exit To macOS");
-        assert_eq!(super::format_label("EXIT TO OPENSUSE", false), "Exit To openSUSE");
-        assert_eq!(super::format_label("EXIT TO ENDEAVOUROS", false), "Exit To EndeavourOS");
-        assert_eq!(super::format_label("EXIT TO MACOS", true), "EXIT TO MACOS");
+        assert_eq!(super::format_label("1ST/3RD VIEW", false, "en"), "1st/3rd View");
+        assert_eq!(super::format_label("GİRİŞ IŞIĞI", false, "tr"), "Giriş Işığı");
+        assert_eq!(super::format_label("L’ÉCRAN D'ACCUEIL", false, "fr"), "L’écran D'accueil");
+        assert_eq!(super::format_label("Enter/exit", true, "en"), "ENTER/EXIT");
+        assert_eq!(super::format_label("2-FLAG CTF", false, "en"), "2-Flag CTF");
+        assert_eq!(super::format_label("AI UNITS", false, "en"), "AI Units");
+        assert_eq!(super::format_label("SUMMIT", false, "en"), "Summit");
+        assert_eq!(super::format_label("EXIT TO POP!_OS", false, "en"), "Exit To Pop!_OS");
+        assert_eq!(super::format_label("EXIT TO MACOS", false, "en"), "Exit To macOS");
+        assert_eq!(super::format_label("EXIT TO OPENSUSE", false, "en"), "Exit To openSUSE");
+        assert_eq!(super::format_label("EXIT TO ENDEAVOUROS", false, "en"), "Exit To EndeavourOS");
+        assert_eq!(super::format_label("EXIT TO MACOS", true, "en"), "EXIT TO MACOS");
     }
 }

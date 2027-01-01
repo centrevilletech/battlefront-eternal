@@ -33,7 +33,7 @@ fn results_chat_keeps_the_title_tabs_and_scores_clear() {
     // The board's title, in the player's language, or blank to find what it covers.
     let title = Rc::new(RefCell::new(""));
     let theme = ui.global::<Theme>();
-    theme.set_french_text(true);
+    theme.set_text_language("fr".into());
     let shown = title.clone();
     theme.on_localized_label(move |text| if text == "STATS" { (*shown.borrow()).into() } else { "".into() });
 
@@ -81,12 +81,12 @@ fn results_chat_keeps_the_title_tabs_and_scores_clear() {
             pixels
         };
         *title.borrow_mut() = " ";
-        theme.set_french_text(false);
-        theme.set_french_text(true);
+        theme.set_text_language("en".into());
+        theme.set_text_language("fr".into());
         let untitled = render();
         *title.borrow_mut() = stats;
-        theme.set_french_text(false);
-        theme.set_french_text(true);
+        theme.set_text_language("en".into());
+        theme.set_text_language("fr".into());
         let empty = render();
         let covered = empty.iter().zip(&untitled).enumerate().filter(|(_, (p, old))| p != old);
         let (left, right) = covered.fold((w, 0), |(left, right), (i, _)| {

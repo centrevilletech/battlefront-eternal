@@ -632,7 +632,7 @@ pub(super) struct Pad {
     /// A button row waiting for its new button on CONTROLLER BUTTONS: game, seat, row.
     rebind: Option<(bfe_family::GameFamily, bfe_interface::hotkeys::ControlContext, usize)>,
     browser: Option<browser::Browser>,
-    battle_captions: Option<[&'static str; 3]>,
+    battle_captions: Option<(usize, [&'static str; 3])>,
     last_hint: Option<(Face, bool, u8, usize, usize)>,
     axes: [f32; 4],
     active: bool,
@@ -1120,6 +1120,17 @@ impl StandaloneWindowApp {
                 w.set_cursor_visible(false);
             }
         }
+        if self.choosing_language() {
+            if down {
+                if self.pad.pointer && menu_key == Key::South {
+                    self.pad_click(true, el);
+                } else if let Some(code) = menu_key.menu() {
+                    self.pad.pointer = false;
+                    self.language_key(code, key == Key::Lb);
+                }
+            }
+            return;
+        }
         if let Some(browser) = &mut self.pad.browser {
             if down && browser.press(menu_key) {
                 self.pad.browser = None;
@@ -1406,14 +1417,15 @@ impl StandaloneWindowApp {
                     (Infantry, Key::Right),
                 ]
                 .map(|(seat, key)| self.pad.profile.caption(game, seat, key, face));
-                if self.pad.battle_captions != Some(captions) {
+                let stamp = (bfe_render::hud_model2::language::active().index(), captions);
+                if self.pad.battle_captions != Some(stamp) {
                     let hints = if game == bfe_family::GameFamily::Swbf2 {
                         settings::hint_texts(&self.pad.profile, face, b.craft_entry_pattern())
                     } else {
                         Vec::new()
                     };
                     b.set_pad_captions(captions, hints);
-                    self.pad.battle_captions = Some(captions);
+                    self.pad.battle_captions = Some(stamp);
                 }
             }
         } else {
@@ -1762,72 +1774,72 @@ impl StandaloneWindowApp {
             let start = settings::glyph(Key::Start, self.pad.face());
             let shoulder = settings::glyph(Key::Rb, self.pad.face());
             let hint = if mode == 6 {
-                format!("D-pad Browse    {a} Choose    {b} Cancel")
+                say!("D-pad Browse    {a} Choose    {b} Cancel", a, b)
             } else if mode == 5 {
-                format!("Press the new button    {start} Keep it as it is")
+                say!("Press the new button    {start} Keep it as it is", start)
             } else if mode == 9 {
                 let lb = settings::glyph(Key::Lb, self.pad.face());
-                format!("{lb} {shoulder} Next area    D-pad Move    {a} Change button    {b} Back")
+                say!("{lb} {rb} Next area    D-pad Move    {a} Change button    {b} Back", lb, rb = shoulder, a, b)
             } else if mode == 10 {
-                format!("D-pad Choose and adjust    {a} Select    {b} Back")
+                say!("D-pad Choose and adjust    {a} Select    {b} Back", a, b)
             } else if mode == 4 {
-                format!("{a} Select    {b} Back    {start} Controller options")
+                say!("{a} Select    {b} Back    {start} Controller options", a, b, start)
             } else if mode == 11 || mode == 12 {
                 let lb = settings::glyph(Key::Lb, self.pad.face());
-                let quick = if mode == 12 { "Install" } else { "On or off" };
-                format!("{lb} {shoulder} Tabs    D-pad Move    {a} Select    {x} {quick}    {b} Back")
+                let quick = super::text_language::caption(if mode == 12 { "Install" } else { "On or off" });
+                say!("{lb} {rb} Tabs    D-pad Move    {a} Select    {x} {action}    {b} Back", lb, rb = shoulder, a, x, action = quick, b)
             } else if mode == 13 {
-                format!("D-pad Choose    {a} Select    {b} Cancel")
+                say!("D-pad Choose    {a} Select    {b} Cancel", a, b)
             } else if mode == 14 {
-                format!("D-pad Move    {a} Select    {b} Close")
+                say!("D-pad Move    {a} Select    {b} Close", a, b)
             } else if mode == 15 {
                 let lb = settings::glyph(Key::Lb, self.pad.face());
-                format!("{lb} {shoulder} Tabs    D-pad Move    {a} Select    {b} Back")
+                say!("{lb} {rb} Tabs    D-pad Move    {a} Select    {b} Back", lb, rb = shoulder, a, b)
             } else if mode == 17 {
-                format!("{a} Awards    {b} Done    {y_button} Details    {start} Pause    R stick Pointer")
+                say!("{a} Awards    {b} Done    {y} Details    {start} Pause    R stick Pointer", a, b, y = y_button, start)
             } else if mode == 20 {
-                format!("{a} Awards    {b} Next    {y_button} Details    {start} Pause    R stick Pointer")
+                say!("{a} Awards    {b} Next    {y} Details    {start} Pause    R stick Pointer", a, b, y = y_button, start)
             } else if mode == 21 {
-                format!("{a} Awards    {y_button} Details    {start} Pause    R stick Pointer")
+                say!("{a} Awards    {y} Details    {start} Pause    R stick Pointer", a, y = y_button, start)
             } else if mode == 18 {
-                format!("{b} Back    {start} Pause    R stick Pointer")
+                say!("{b} Back    {start} Pause    R stick Pointer", b, start)
             } else if mode == 19 {
                 let lb = settings::glyph(Key::Lb, self.pad.face());
-                format!("{lb} {shoulder} Fields    {a} Select    {b} Back    R stick Pointer")
+                say!("{lb} {rb} Fields    {a} Select    {b} Back    R stick Pointer", lb, rb = shoulder, a, b)
             } else if mode == 0 {
                 String::new()
             } else if mode == 7 {
-                format!("D-pad Choose    {a} Done")
+                say!("D-pad Choose    {a} Done", a)
             } else if mode == 8 {
                 let lb = settings::glyph(Key::Lb, self.pad.face());
                 // With a mod installed, Y is CLASSIC ONLY on this screen.
                 if self.shell.as_ref().is_some_and(|s| s.mod_status.0 > 0) {
-                    format!("D-pad Map    {x} Add    {a} Launch    {lb} {shoulder} Game    {y_button} Classic only    {b} Back")
+                    say!("D-pad Map    {x} Add    {a} Launch    {lb} {rb} Game    {y} Classic only    {b} Back", x, a, lb, rb = shoulder, y = y_button, b)
                 } else {
-                    format!("D-pad Map    {x} Add    {a} Launch    {lb} {shoulder} Game    {b} Back")
+                    say!("D-pad Map    {x} Add    {a} Launch    {lb} {rb} Game    {b} Back", x, a, lb, rb = shoulder, b)
                 }
             } else if self.pad_text() {
                 let actions = if host {
                     let lb = settings::glyph(Key::Lb, self.pad.face());
-                    format!("{lb} {shoulder} Fields    {start} Next")
+                    say!("{lb} {rb} Fields    {start} Next", lb, rb = shoulder, start)
                 } else if direct {
                     let lb = settings::glyph(Key::Lb, self.pad.face());
-                    format!("{lb} {shoulder} Fields    {start} Connect")
+                    say!("{lb} {rb} Fields    {start} Connect", lb, rb = shoulder, start)
                 } else {
-                    format!("{start} Done")
+                    say!("{start} Done", start)
                 };
-                format!(
-                    "◀ {} ▶    ↑↓ Group    {a} Type    {x} Delete    {actions}",
-                    char::from(LETTERS[self.pad.alphabet][self.pad.letter])
+                say!(
+                    "◀ {letter} ▶    ↑↓ Group    {a} Type    {x} Delete    {actions}",
+                    letter = char::from(LETTERS[self.pad.alphabet][self.pad.letter]), a, x, actions
                 )
             } else if matches!(&self.state, AppState::Battle(b) if b.overlay_route().spawn_visible() && !b.pause_menu.is_open)
             {
             {
                 let lb = settings::glyph(Key::Lb, self.pad.face());
-                format!("{a} Deploy    {lb} {shoulder} Post    {start} Pause")
+                say!("{a} Deploy    {lb} {rb} Post    {start} Pause", a, lb, rb = shoulder, start)
             }
             } else {
-                format!("{a} Select    {b} Back    R stick Pointer")
+                say!("{a} Select    {b} Back    R stick Pointer", a, b)
             };
             if ui.root.get_pad_hint() != hint.as_str() {
                 ui.root.set_pad_hint(hint.into());

@@ -362,7 +362,7 @@ pub fn personal_stats(
             let named = e.label.clone().or_else(|| label_fn(kind, &e.key));
             if let Some(n) = named {
                 if !n.is_empty() {
-                    return format!("{} {}", n, clock(e.time));
+                    return format!("{} {}", bfe_render::hud_model2::captions::caption(&n), clock(e.time));
                 }
             }
         }
@@ -840,7 +840,7 @@ impl ScoreboardPort for WorldScoreboardPort {
             rows.push(PersonalStatRow {
                 key: "ifs.MPLobby.qos_header",
                 label: "CONNECTION",
-                value: link_label(&ch.link_kind).to_string(),
+                value: bfe_render::hud_model2::captions::caption(link_label(&ch.link_kind)).to_string(),
             });
         }
         rows

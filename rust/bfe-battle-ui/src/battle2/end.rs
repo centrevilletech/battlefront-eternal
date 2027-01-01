@@ -73,16 +73,25 @@ pub(super) fn black(p: &mut Painter<'_>, alpha: f32) {
 pub(super) fn draw(p: &mut Painter<'_>, end: EndShow) {
     let Some(won) = end.won else { return };
     p.place([0.5, 0.5]);
-    let language = &p.catalog.language;
-    let mut texture = p.art(&format!("_localize_{language}_ig_victory_defeat"));
-    if texture == 0 {
-        texture = p.art("_localize_english_ig_victory_defeat");
-    }
+    // A fallback language table may have artwork in a different language.
+    // Use a picture only if its lettering matches the display preference.
+    let texture = match bfe_render::hud_model2::language::active().code() {
+        "fr" => p.art("_localize_french_ig_victory_defeat"),
+        "de" => p.art("_localize_german_ig_victory_defeat"),
+        "it" => p.art("_localize_italian_ig_victory_defeat"),
+        "es" => p.art("_localize_spanish_ig_victory_defeat"),
+        "en" => p.art("_localize_english_ig_victory_defeat"),
+        _ => 0,
+    };
     if texture != 0 {
         // The picture's upper half says VICTORY, its lower half DEFEAT.
         let uv = if won { [0., 0., 1., 0.5] } else { [0., 0.5, 1., 1.] };
         let at = [512. - SIZE[0] / 2., 384. - SIZE[1] / 2., SIZE[0], SIZE[1]];
         p.image(at, texture, uv, if won { VICTORY } else { DEFEAT }, 0);
+    } else {
+        let word = bfe_render::hud_model2::captions::caption(if won { "VICTORY" } else { "DEFEAT" });
+        let setting = super::paint::Setting { font: "gamefont_large", align: 2, valign: 2, shadow: true, scale: 1.5, spacing: 1. };
+        p.set_line(setting, [512., 384.], [0., 0.], if won { VICTORY } else { DEFEAT }, format_args!("{word}"));
     }
     black(p, end.darkness());
 }

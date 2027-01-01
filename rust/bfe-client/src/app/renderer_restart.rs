@@ -83,19 +83,16 @@ pub(super) fn launch(mut command: Command) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        Err(format!(
-            "Could not restart Battlefront Eternal. {}",
-            command.exec()
-        ))
+        Err(say!("Could not restart Battlefront Eternal. {error}", error = command.exec()))
     }
     #[cfg(not(unix))]
     {
         #[cfg(windows)]
         super::instance::release_for_restart()
-            .map_err(|e| format!("Could not release the player profile. {e}"))?;
+            .map_err(|e| say!("Could not release the player profile. {error}", error = e))?;
         let _client = command
             .spawn()
-            .map_err(|e| format!("Could not restart Battlefront Eternal. {e}"))?;
+            .map_err(|e| say!("Could not restart Battlefront Eternal. {error}", error = e))?;
         Ok(())
     }
 }

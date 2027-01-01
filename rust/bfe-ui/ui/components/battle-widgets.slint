@@ -842,7 +842,7 @@ export component BattleTurntableArea inherits Rectangle {
             x: 1px + 0.8 * parent.f + parent.icon + 0.6 * parent.f;
             y: 0px;
             height: 100%;
-            text: Theme.controller-confirm != "" ? Theme.controller-confirm + " + R STICK" : (Theme.localized("DRAG TO TURN"));
+            text: Theme.controller-confirm != "" ? Theme.controller-confirm + " + " + Theme.localized("R STICK") : (Theme.localized("DRAG TO TURN"));
             font-family: Theme.font-family;
             font-size: parent.f;
             font-weight: 800;
@@ -1003,7 +1003,7 @@ export component BattleClassBanner inherits Rectangle {
         visible: root.limit-text == "";
         x: l3.x + l3.preferred-width + root.gap;
         y: root.baseline - 1.05 * root.meta-size;
-        text: root.vehicles != "" ? root.vehicles : "NONE";
+        text: root.vehicles != "" ? root.vehicles : Theme.localized("NONE");
         font-family: Theme.font-family;
         font-size: root.meta-size;
         font-weight: 700;
@@ -1040,7 +1040,7 @@ export component BattleSpawnButton inherits Rectangle {
         spacing: root.main-size;
 
         Text {
-            text: Theme.bf2 ? "Spawn" : "SPAWN";
+            text: Theme.bf2 ? Theme.localized("Spawn") : Theme.localized("SPAWN");
             font-family: Theme.font-family;
             font-size: root.main-size;
             font-weight: 900;
@@ -1062,7 +1062,7 @@ export component BattleSpawnButton inherits Rectangle {
             key-lbl := Text {
                 width: 100%;
                 height: 100%;
-                text: Theme.controller-confirm != "" ? Theme.controller-confirm : "ENTER";
+                text: Theme.controller-confirm != "" ? Theme.controller-confirm : Theme.localized-in("KEY", "ENTER");
                 font-family: Theme.font-family;
                 font-size: root.key-size;
                 font-weight: 700;
@@ -1419,7 +1419,7 @@ export component ScoreTeamPanel inherits Rectangle {
             y: 1px;
             width: root.ping-w;
             height: root.col-h;
-            text: "PING";
+            text: Theme.localized("PING");
             font-family: Theme.font-family;
             font-size: root.hs;
             font-weight: 600;

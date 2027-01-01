@@ -51,7 +51,7 @@ export component BrowserColHeader inherits Interaction {
 
         Text {
             min-width: 0px;
-            text: root.label.to-uppercase();
+            text: Theme.upper(root.label);
             font-family: Theme.font-family;
             // Scales from 16px at 1080p down to 12px on compact viewports so narrow column
             // headers (PLAYERS, PING, LOCATION) stay whole alongside their sort arrow.
@@ -141,7 +141,7 @@ export component BrowserHeaderBar inherits Rectangle {
         y: 0px;
         width: parent.width - 2 * self.x;
         height: parent.height;
-        text: root.label.to-uppercase();
+        text: Theme.upper(root.label);
         font-family: Theme.font-family;
         font-size: min(14px, max(11px, 1.45 * Theme.vh));
         font-weight: 800;
@@ -185,7 +185,7 @@ export component FlagCodeBadge inherits Rectangle {
 
     Text {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        text: root.code.to-uppercase();
+        text: Theme.upper(root.code);
         font-family: Theme.font-family;
         font-size: 9px;
         font-weight: 800;
@@ -228,10 +228,10 @@ export component BrowserServerRow inherits Interaction {
     property <length> avail-w: max(1px, root.width - 2 * root.pad-x - 6 * root.col-gap);
     // Column weights: 3.35fr 0.95fr 1.65fr 1fr 1.55fr 0.85fr 1.35fr (sum = 10.7). The name takes
     // what map names never need; the screen's header uses the same weights.
-    property <length> w-name: root.avail-w * ((Theme.french-text ? 2.85 : 3.35) / 10.7);
+    property <length> w-name: root.avail-w * ((Theme.text-language == "fr" ? 2.85 : 3.35) / 10.7);
     property <length> w-players: root.avail-w * (0.95 / 10.7);
     property <length> w-map: root.avail-w * (1.65 / 10.7);
-    property <length> w-mode: root.avail-w * ((Theme.french-text ? 1.5 : 1.0) / 10.7);
+    property <length> w-mode: root.avail-w * ((Theme.text-language == "fr" ? 1.5 : 1.0) / 10.7);
     property <length> w-era: root.avail-w * (1.55 / 10.7);
     property <length> w-ping: root.avail-w * (0.85 / 10.7);
     property <length> w-loc: root.avail-w * (1.35 / 10.7);
@@ -384,7 +384,7 @@ export component BrowserServerRow inherits Interaction {
             alignment: center;
 
             Text {
-                text: root.item.players-text.to-uppercase();
+                text: Theme.upper(root.item.players-text);
                 font-family: Theme.font-family;
                 font-size: root.cell-font;
                 font-weight: 700;
@@ -410,7 +410,7 @@ export component BrowserServerRow inherits Interaction {
         // Column 2: MAP
         Text {
             width: root.w-map;
-            text: root.item.map-name.to-uppercase();
+            text: Theme.upper(root.item.map-name);
             font-family: Theme.font-family;
             font-size: root.cell-font;
             font-weight: 700;
@@ -423,7 +423,7 @@ export component BrowserServerRow inherits Interaction {
         // Column 3: MODE
         Text {
             width: root.w-mode;
-            text: root.item.mode-label.to-uppercase();
+            text: Theme.upper(root.item.mode-label);
             font-family: Theme.font-family;
             font-size: root.cell-font;
             font-weight: 700;
@@ -436,7 +436,7 @@ export component BrowserServerRow inherits Interaction {
         // Column 4: ERA
         Text {
             width: root.w-era;
-            text: root.item.era-label.to-uppercase();
+            text: Theme.upper(root.item.era-label);
             font-family: Theme.font-family;
             font-size: root.cell-font;
             font-weight: 700;
@@ -459,7 +459,7 @@ export component BrowserServerRow inherits Interaction {
             }
 
             Text {
-                text: root.item.ping-text.to-uppercase();
+                text: Theme.upper(root.item.ping-text);
                 font-family: Theme.font-family;
                 font-size: root.item.ping-bars > 0 ? root.cell-font : min(root.cell-font, root.w-ping / 10);
                 font-weight: 700;
@@ -482,7 +482,7 @@ export component BrowserServerRow inherits Interaction {
             }
 
             Text {
-                text: root.item.location.to-uppercase();
+                text: Theme.upper(root.item.location);
                 font-family: Theme.font-family;
                 font-size: root.cell-font;
                 font-weight: 700;
@@ -681,7 +681,7 @@ export component BrowserPreviewCard inherits VerticalLayout {
 
     caption-text := Text {
         width: parent.width;
-        text: root.caption.to-uppercase();
+        text: Theme.upper(root.caption);
         font-family: Theme.font-family;
         font-size: min(14px, max(11px, 1.45 * Theme.vh));
         font-weight: 800;
@@ -721,7 +721,7 @@ export component BrowserSponsorBox inherits Rectangle {
 
         Text {
             // The screen balances the label over two lines in its 15em column: after GENEROUSLY.
-            text: Theme.localized("Hosting Generously\nDonated By").to-uppercase();
+            text: Theme.upper(Theme.localized("Hosting Generously\nDonated By"));
             font-family: Theme.font-family;
             font-size: min(11px, max(10px, 1.2 * Theme.vh));
             font-weight: 700;

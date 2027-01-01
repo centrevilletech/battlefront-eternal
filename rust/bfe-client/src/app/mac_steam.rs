@@ -272,18 +272,18 @@ impl Flow {
             }
             Page::Console => {
                 v.title = "INSTALL WITH STEAM".into();
-                v.detail = format!("{title}. Copy each line in order. In Steam's Console tab, press Command-V, then Return. Come back here for the next line.");
+                v.detail = say!("{game}. Copy each line in order. In Steam's Console tab, press Command-V, then Return. Come back here for the next line.", game = title);
                 for (i, line) in self.commands().into_iter().enumerate() {
                     v.facts.push(SetupFact { name: format!("{}", i + 1), value: line, monospace: true, status: "" });
                     if i == 0 { button("1. COPY & OPEN STEAM CONSOLE", Step::Copy(i)); }
-                    else { button(&format!("{}. COPY & SWITCH TO STEAM", i + 1), Step::Copy(i)); }
+                    else { button(&say!("{n}. COPY & SWITCH TO STEAM", n = i + 1), Step::Copy(i)); }
                 }
                 v.help = format!("This changes other Steam downloads too. {RESET}");
                 button("WAIT FOR STEAM", Step::Wait);
             }
             Page::Waiting => {
                 v.title = "WAITING FOR STEAM".into();
-                v.detail = format!("{title}. Follow progress in Steam > Downloads. Leave your library drive connected. Setup checks the files automatically and offers Prepare as soon as a game is ready.");
+                v.detail = say!("{game}. Follow progress in Steam > Downloads. Leave your library drive connected. Setup checks the files automatically and offers Prepare as soon as a game is ready.", game = title);
                 v.help = "Stuck? Sign in with the account that owns the game. Free space on the library drive and resume the download. If it never started, try the Console steps again.".into();
                 button("CONSOLE STEPS", Step::Console);
             }
@@ -304,7 +304,7 @@ impl Flow {
                 for (i, line) in self.commands().into_iter().enumerate() {
                     let label = if self.tools.steamcmd.is_none() { "STEAMCMD" } else if self.pending[i] == Swbf1 { "2004" } else { "2005" };
                     v.facts.push(SetupFact { name: label.into(), value: line, monospace: true, status: "" });
-                    button(&format!("COPY {label} COMMAND"), Step::Copy(i));
+                    button(&say!("COPY {name} COMMAND", name = label), Step::Copy(i));
                 }
                 button("OPEN TERMINAL", Step::Terminal);
                 button("MANUAL GUIDE", Step::Open(MANUAL));

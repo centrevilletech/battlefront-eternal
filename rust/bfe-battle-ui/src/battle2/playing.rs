@@ -3,7 +3,7 @@ use super::{
     Aim, AimRelation, BattleView, Caption, ChatEntry, Event, Gauge, Lock, Message, Mode, Role, Slot,
     SlotKind, Target, Team, MESSAGE_LEAVING_TICKS, MESSAGE_TICKS,
 };
-use bfe_render::hud_model2::{Widget, PLANE};
+use bfe_render::hud_model2::{captions::{caption, KILL}, language, Widget, PLANE};
 use bfe_render::interface::{rotate_z, translate, Anchor, Color, Instrument, MessagePanel, UV};
 
 
@@ -176,7 +176,7 @@ pub(super) fn draw(
     }
     p.instrument(Instrument::Stats, |p| stats(p, v, f, &mut memory.stats));
     p.instrument(Instrument::Flags, |p| flags(p, v, f, &mut memory.flag_marks));
-    p.instrument(Instrument::Offer, |p| hero_offer(p, v, hero_keys));
+    p.instrument(Instrument::Offer, |p| hero_offer(p, v, hero_keys, &mut memory.offer));
     p.instrument(Instrument::Messages, |p| {
         message_feeds(p, &MessageList {
             tick: v.tick, player: v.player, team: v.team, mode: v.mode, events: v.events, long_chat,
@@ -474,7 +474,7 @@ pub(super) const HERO_OFFER_KEY: &str = "add5467c";
 
 /// The game's hero offer (`player1.heroSelect`): "Play as <hero>?" and the whole seconds left to take
 /// it, while a hero is offered to the player, as its HUD shows them.
-fn hero_offer(p: &mut Painter<'_>, v: &BattleView<'_>, keys: &[String; 2]) {
+fn hero_offer(p: &mut Painter<'_>, v: &BattleView<'_>, keys: &[String; 2], cache: &mut OfferText) {
     let Some(offer) = v.hero_offer else {
         return;
     };
@@ -486,16 +486,26 @@ fn hero_offer(p: &mut Painter<'_>, v: &BattleView<'_>, keys: &[String; 2]) {
     if let Some(w) = layout.named("player1.heroSelectMessage") {
         // Draw each line of the localized offer below the preceding line.
         // The controls follow the hero name.
-        let pattern = Caption::Key(HERO_OFFER_KEY).resolve(p.catalog);
+        let lang = language::active();
+        if cache.pattern.is_empty() || cache.language != lang.index() || cache.keys != *keys {
+            let fallback = || caption("Play as {hero}?");
+            let pattern = p.catalog.preferred(HERO_OFFER_KEY)
+                .or_else(|| lang.lookup("Play as {hero}?"))
+                .or_else(|| p.catalog.localized(HERO_OFFER_KEY))
+                .unwrap_or_else(fallback);
+            cache.keys.clone_from(keys);
+            cache.language = lang.index();
+            cache.pattern = with_keys(pattern, keys, p.catalog);
+        }
         let step = p.line_height(&w.font);
-        let pattern = with_keys(pattern, keys, p.catalog);
+        let pattern = &cache.pattern;
         // The game's second line names both keys, longer than the HUD's usual bound on one label.
         let bound = std::mem::replace(&mut p.glyph_limit, OFFER_GLYPHS);
         for (row, line) in pattern.split('\n').enumerate() {
             let line = line.trim_end_matches('\r');
             let at = [w.at[0], w.at[1] + step * row as f64];
-            match line.split_once("%s") {
-                Some((head, tail)) => p.game_text(w, at, w.color, format_args!("{head}{}{tail}", offer.hero)),
+            match line.split_once("%s").or_else(|| line.split_once("{hero}")) {
+                Some((head, tail)) => p.game_text(w, at, w.color, format_args!("{head}{}{tail}", caption(offer.hero))),
                 None => p.game_text(w, at, w.color, format_args!("{line}")),
             }
         }
@@ -521,7 +531,7 @@ pub(super) fn with_keys(pattern: &str, keys: &[String; 2], catalog: &bfe_render:
     for (i, key) in keys.iter().enumerate().skip(count).filter(|(_, key)| !key.is_empty()) {
         let (name, fallback) = [("ifs.controls.accept", "Accept"), ("ifs.controls.decline", "Decline")][i];
         out.push_str(separator);
-        out.push_str(catalog.localized(name).unwrap_or(fallback).trim());
+        out.push_str(catalog.localized(name).unwrap_or_else(|| caption(fallback)).trim());
         out.push_str(" [");
         out.push_str(key);
         out.push(']');
@@ -727,9 +737,17 @@ fn weapon_mark(slot: Option<&Slot<'_>>) -> u32 {
     })
 }
 
+#[derive(Clone, Debug, Default)]
+struct OfferText {
+    keys: [String; 2],
+    language: usize,
+    pattern: String,
+}
+
 /// What the playing screen remembers from one frame to the next.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Memory {
+    offer: OfferText,
     pub(super) large_map: bool,
     pub(super) stats: Stats,
     pub(super) flashes: super::space::Flashes,
@@ -1759,7 +1777,7 @@ fn tactical_map(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32) {
     p.glyph_limit = 192;
     if let Some(w) = catalog.layout.named("player1PressSelectToReturn") {
         p.place(w.pin);
-        let label = catalog.localized(&w.text).unwrap_or("Press Map to return");
+        let label = catalog.localized(&w.text).unwrap_or_else(|| caption("Press Map to return"));
         p.game_text(w, w.at, w.color, format_args!("{label}"));
     }
     // Use only objectives visible to this team and player. Bound both the
@@ -2757,7 +2775,7 @@ pub(super) fn chat_entry(p: &mut Painter<'_>, entry: &ChatEntry<'_>) {
     } else {
         (SAY, "Say:", CHAT)
     };
-    let label = p.catalog.localized(key).map_or(word, str::trim);
+    let label = p.catalog.localized(key).map_or_else(|| caption(word), str::trim);
     let setting = Setting {
         font: ENTRY_FONT,
         align: 0,
@@ -2787,7 +2805,7 @@ fn message_text<'a>(
     match e.message {
         Message::Notice(c) => ([c.resolve(catalog), "", "", "", ""], team_color(true)),
         Message::Chat { sender, text } => {
-            let name = sender.unwrap_or_else(|| catalog.localized(ADMIN).map_or("Admin", str::trim));
+            let name = sender.unwrap_or_else(|| catalog.localized(ADMIN).map_or_else(|| caption("Admin"), str::trim));
             ([name, ": ", text, "", ""], CHAT)
         }
         Message::Kill {
@@ -2803,12 +2821,39 @@ fn message_text<'a>(
                     .split('|')
                     .filter(|k| !k.is_empty())
                     .find_map(|k| catalog.localized(k))
-                    .or(weapon_name)
+                    .or_else(|| weapon_name.map(caption))
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
             } else {
                 Some(killer)
             };
+            let (kind, key) = match actor {
+                Some(who) if who == victim => (1, "game.infomsg.suicide"),
+                Some(_) if mode == Mode::HeroAssault => (4, "game.infomsg.defeated"),
+                Some(_) => (3, "game.infomsg.killed"),
+                None => (0, "game.infomsg.died"),
+            };
+            let key = if kind == 4 && catalog.localized(key).is_none() {
+                "game.infomsg.killed"
+            } else { key };
+            if catalog.preferred(key).is_none() {
+                let pattern = language::active().lookup(KILL[kind])
+                    .or_else(|| catalog.localized(key).is_none().then_some(KILL[kind]));
+                if let Some(pattern) = pattern {
+                    let killer = actor.unwrap_or("");
+                    let (a, b, first, second) = if pattern.find("{victim}") < pattern.find("{killer}") || !pattern.contains("{killer}") {
+                        ("{victim}", "{killer}", victim, killer)
+                    } else {
+                        ("{killer}", "{victim}", killer, victim)
+                    };
+                    if let Some((head, rest)) = pattern.split_once(a) {
+                        return match rest.split_once(b) {
+                            Some((middle, tail)) => ([head, first, middle, second, tail], color),
+                            None => ([head, first, rest, "", ""], color),
+                        };
+                    }
+                }
+            }
             let localized = |key: &str| catalog.localized(key).map(str::trim);
             let (pattern, first, second) = match actor {
                 Some(who) if who == victim => {

@@ -98,7 +98,7 @@ impl Profile {
         bfe_desktop::settings::write_atomic(dir, FILE, &bytes, |v| {
             serde_json::from_slice::<Self>(v).is_ok()
         })
-        .map_err(|e| format!("Controller settings could not be saved ({e})"))
+        .map_err(|e| say!("Controller settings could not be saved ({error})", error = e))
     }
 
     fn layout(&self, game: GameFamily, context: ControlContext) -> Layout {
@@ -191,8 +191,8 @@ fn rows_with(t: Tuning, face: Option<Face>, playstation_path: bool) -> Vec<PadRo
     let confirm = match (face.unwrap_or(Face::Xbox), t.swap_confirm) {
         (Face::Generic, false) => "BOTTOM".into(),
         (Face::Generic, true) => "RIGHT".into(),
-        (f, false) => format!("{} (BOTTOM)", f.names()[0]),
-        (f, true) => format!("{} (RIGHT)", f.names()[1]),
+        (f, false) => say!("{button} (BOTTOM)", button = f.names()[0]),
+        (f, true) => say!("{button} (RIGHT)", button = f.names()[1]),
     };
     let path = if t.playstation_direct { "DIRECT" } else { "STANDARD" };
     let playstation = playstation_path.then(|| choice("pad.playstationDirect", "PLAYSTATION CONTROLLER", path.into()));
@@ -231,36 +231,30 @@ pub(super) fn hint_texts(profile: &Profile, face: Face, craft_entry: Option<&str
     let lock = key(Starfighter, Flight(FlightAction::TargetLock));
     let land = key(Starfighter, Flight(FlightAction::Takeoff));
     vec![
-        format!("Jetpack: [{jump}] twice to activate, [{jump}] again to deactivate."),
-        format!("Sprint: push forward and click [{}].", key(Infantry, Sprint)),
-        format!(
-            "[{}] or [{}] to fire and [{}] or [{}] to switch weapons.",
-            key(Infantry, Fire(0)),
-            key(Infantry, Fire(1)),
-            key(Infantry, Press(Action::NextPrimary)),
-            key(Infantry, Press(Action::NextSecondary))
-        ),
-        format!("[{}] to target an enemy; hold down to deselect.", key(Infantry, Lock)),
-        format!("Activate boost: push forward and click [{}].", key(Vehicle, Boost)),
+        say!("Jetpack: [{jump}] twice to activate, [{jump}] again to deactivate.", jump),
+        say!("Sprint: push forward and click [{key}].", key = key(Infantry, Sprint)),
+        say!("[{fire}] or [{second}] to fire and [{next}] or [{other}] to switch weapons.", fire = key(Infantry, Fire(0)), second = key(Infantry, Fire(1)), next = key(Infantry, Press(Action::NextPrimary)), other = key(Infantry, Press(Action::NextSecondary))),
+        say!("[{key}] to target an enemy; hold down to deselect.", key = key(Infantry, Lock)),
+        say!("Activate boost: push forward and click [{key}].", key = key(Vehicle, Boost)),
         bfe_battle_ui::battle2::tips::bind(
             craft_entry.filter(|text| !text.is_empty()).unwrap_or("Enter/Exit vehicle: [E]"),
             &[key(Infantry, Press(Action::Use)).to_owned()],
         ),
-        format!("Enter/Exit turret: [{}]", key(Infantry, Press(Action::Use))),
-        format!("Take off / land: [{land}]"),
-        format!("Switch seats in vehicle: [{}]", key(Vehicle, Press(Action::NextPrimary))),
-        format!("Lightsaber attack: [{}]", key(Jedi, Fire(0))),
-        format!("Lightsaber block: tap [{}].", key(Jedi, Block)),
-        format!("Force jump: [{}] twice.", key(Jedi, Press(Action::Jump))),
-        format!("Force powers: [{}]", key(Jedi, Fire(1))),
+        say!("Enter/Exit turret: [{key}]", key = key(Infantry, Press(Action::Use))),
+        say!("Take off / land: [{key}]", key = land),
+        say!("Switch seats in vehicle: [{key}]", key = key(Vehicle, Press(Action::NextPrimary))),
+        say!("Lightsaber attack: [{key}]", key = key(Jedi, Fire(0))),
+        say!("Lightsaber block: tap [{key}].", key = key(Jedi, Block)),
+        say!("Force jump: [{key}] twice.", key = key(Jedi, Press(Action::Jump))),
+        say!("Force powers: [{key}]", key = key(Jedi, Fire(1))),
         "Use the left stick to climb, dive and turn; the right stick sets the speed.".into(),
-        format!("Primary fire: [{}]", key(Starfighter, Fire(0))),
-        format!("Secondary fire: [{}]", key(Starfighter, Fire(1))),
-        format!("Evasive maneuvers: [{}] with a left stick direction.", key(Starfighter, Flight(FlightAction::Trick))),
-        format!("Activate thrusters: click [{}].", key(Starfighter, Boost)),
-        format!("Lock-on to or switch targets: [{lock}]."),
-        format!("Clear targets: hold down [{lock}]."),
-        format!("Press [{land}] to land."),
+        say!("Primary fire: [{key}]", key = key(Starfighter, Fire(0))),
+        say!("Secondary fire: [{key}]", key = key(Starfighter, Fire(1))),
+        say!("Evasive maneuvers: [{key}] with a left stick direction.", key = key(Starfighter, Flight(FlightAction::Trick))),
+        say!("Activate thrusters: click [{key}].", key = key(Starfighter, Boost)),
+        say!("Lock-on to or switch targets: [{key}].", key = lock),
+        say!("Clear targets: hold down [{key}].", key = lock),
+        say!("Press [{key}] to land.", key = land),
     ]
 }
 

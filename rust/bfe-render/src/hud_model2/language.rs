@@ -23,15 +23,27 @@ impl Language {
     pub fn index(self) -> usize { self.index }
     pub fn complete(self) -> bool { self.complete }
 
+    /// Heading and Back, without loading a dictionary on pointer motion.
+    pub fn picker_labels(self) -> [&'static str; 2] { PICKER[self.index] }
+
     /// Parse only a selected dictionary. Returned references survive language changes.
     pub fn lookup(self, key: &str) -> Option<&'static str> {
-        type Dictionary = HashMap<String, String>;
-        static TABLES: [OnceLock<Dictionary>; ALL.len()] = [const { OnceLock::new() }; ALL.len()];
         if self.code == "en" { return None; }
+        self.table().get(key).filter(|v| !v.trim().is_empty()).map(String::as_str)
+    }
+
+    /// The English texts this catalogue translates.
+    pub fn keys(self) -> impl Iterator<Item = &'static str> {
+        self.table().keys().map(String::as_str)
+    }
+
+    fn table(self) -> &'static Dictionary {
+        static TABLES: [OnceLock<Dictionary>; ALL.len()] = [const { OnceLock::new() }; ALL.len()];
         TABLES[self.index].get_or_init(|| serde_json::from_str(self.raw).unwrap_or_default())
-            .get(key).filter(|v| !v.trim().is_empty()).map(String::as_str)
     }
 }
+
+type Dictionary = HashMap<String, String>;
 
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 static PREFERENCE: OnceLock<PathBuf> = OnceLock::new();
@@ -94,9 +106,29 @@ fn preferred(tags: impl IntoIterator<Item = impl AsRef<str>>) -> Language {
     tags.into_iter().filter_map(|tag| match_locale(tag.as_ref())).find(|lang| lang.complete).unwrap_or(ALL[0])
 }
 
+/// The language of a player who never chose one. Only French and German existed before the
+/// question, and only these variables picked them, so an update never changes a player's language.
+fn before_the_question(variable: impl Fn(&str) -> Option<String>) -> Language {
+    let value = ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().filter_map(variable).find(|v| !v.is_empty()).unwrap_or_default();
+    let base = value.split(['.', '@', '-', '_']).next().unwrap_or_default().to_ascii_lowercase();
+    let code = match base.as_str() { "fr" | "french" => "fr", "de" | "german" => "de", _ => "en" };
+    available().find(|lang| lang.code == code).unwrap_or(ALL[0])
+}
+
+/// The saved language, or the one an earlier version showed this player.
 pub fn init_language_preference(user_data: &Path) {
     let path = PREFERENCE.get_or_init(|| user_data.join("text-language"));
-    preview(initial(path, preferred(sys_locale::get_locales())));
+    preview(initial(path, before_the_question(|name| std::env::var(name).ok())));
+}
+
+/// Open the first start's question on the computer's own language. Nothing is saved.
+pub fn suggest_system_language() {
+    preview(preferred(sys_locale::get_locales()));
+}
+
+#[cfg(test)]
+mod catalogue_check {
+    include!("../../catalogue_check.rs");
 }
 
 #[cfg(test)]
@@ -124,12 +156,37 @@ mod tests {
     }
 
     #[test]
+    fn a_player_who_never_chose_keeps_the_language_shown_before() {
+        for (set, code) in [
+            (&[][..], "en"), // Windows, and macOS from the Finder
+            (&[("LANGUAGE", "de")], "en"),
+            (&[("LANG", "es_ES.UTF-8")], "en"),
+            (&[("LANG", "pt_BR.UTF-8")], "en"),
+            (&[("LANG", "de_AT.UTF-8")], "de"),
+            (&[("LANG", "french")], "fr"),
+            (&[("LC_ALL", ""), ("LC_MESSAGES", "fr_FR@euro"), ("LANG", "de_DE")], "fr"),
+            (&[("LC_ALL", "C"), ("LANG", "de_DE")], "en"),
+        ] {
+            let found = before_the_question(|name| set.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string()));
+            assert_eq!(found.code, code, "{set:?}");
+        }
+    }
+
+    #[test]
+    fn picker_previews_agree_with_the_selected_catalogue() {
+        for lang in available() {
+            let expected = ["TEXT LANGUAGE", "BACK"].map(|key| lang.lookup(key).unwrap_or(key));
+            assert_eq!(lang.picker_labels(), expected);
+        }
+    }
+
+    #[test]
     fn only_complete_catalogues_are_offered() {
-        let baseline: HashMap<String, String> = serde_json::from_str(ALL[1].raw).unwrap();
-        for lang in available().skip(1) {
-            for key in baseline.keys().filter(|key| !key.contains('|')) {
-                assert!(lang.lookup(key).is_some(), "{}: {key}", lang.code);
-            }
+        use super::catalogue_check::{complete, Dictionary};
+        let baseline: Dictionary = serde_json::from_str(ALL[1].raw).unwrap();
+        for &lang in ALL.iter().skip(1) {
+            let dict = serde_json::from_str(lang.raw).unwrap();
+            assert_eq!(available().any(|l| l == lang), complete(lang.code, &baseline, &dict), "{}", lang.code);
         }
         assert!(ALL[..3].iter().all(|lang| lang.complete));
         assert!(ALL.iter().skip(1).all(|lang| lang.raw != "{}" || !lang.complete));

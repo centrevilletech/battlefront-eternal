@@ -844,8 +844,8 @@ fn inspect_listing(
     let mut warnings = Vec::new();
     if !left_out.is_empty() {
         warnings.push(format!(
-            "Left out {} program file(s): Battlefront Eternal never runs programs from a mod.",
-            left_out.len()
+            "Left out {} program file{}: Battlefront Eternal never runs programs from a mod.",
+            left_out.len(), if left_out.len() == 1 { "" } else { "s" }
         ));
     }
 

@@ -117,7 +117,7 @@ mod tests {
             let half = (column - f32::max(6., f32::clamp(0.009 * vh, 3., 11.))) / 2.;
             let bf2_size = (2.2 * vh / 100.).clamp(15., 23.);
             for label in ["EXPORT CONTENT", "IMPORT CONTENT", "GAME CONTENT", "ADD A GAME"] {
-                let bf2_label = bfe_ui::format_label(label, false);
+                let bf2_label = bfe_ui::format_label(label, false, "en");
                 // button_width pads 1.4 em a side; a compact button pads 0.6 em.
                 let compact = |font: &fontdue::Font, text: &str, base: f32, tracking: f32| {
                     let size = base * 0.82;
@@ -154,7 +154,7 @@ mod tests {
             for (vw, vh) in sizes {
                 let column = 0.86 * vw - 16.;
                 let bf2_size = (2.2 * vh / 100.).clamp(15., 23.);
-                let bf2_label = bfe_ui::format_label(&label, false);
+                let bf2_label = bfe_ui::format_label(&label, false, "en");
                 let looks = [
                     ("bf1", button_width(&w700, &label, 16., 0.16)),
                     ("eternal", button_width(&w700, &label, 16., 0.24)),

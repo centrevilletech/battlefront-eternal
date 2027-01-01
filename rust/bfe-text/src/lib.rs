@@ -10,7 +10,7 @@ mod raster;
 
 pub use atlas::{advance, band, begin_frame, cluster, glyph, joins, read_pixels, width, with_pixels, Drawn, BAND};
 pub use breaks::{breaks, words};
-pub use case::{lower, lower_char, title, upper, upper_char};
+pub use case::{lower, lower_char, upper, upper_char};
 pub use raster::{Picture, Raster};
 pub use faces::{cjk, cjk_family, cjk_file, SAIRA, SMALL, SMALL_FAMILIES};
 

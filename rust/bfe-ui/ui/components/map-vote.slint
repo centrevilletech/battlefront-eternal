@@ -8,6 +8,11 @@ export struct VoteCard {
 export struct VoteButton { slot: int, label: string, votes: int }
 
 export global VoteModel {
+    pure callback vote-count(int) -> string;
+    public pure function count-label(n: int) -> string {
+        return Theme.text-language != "en" && self.vote-count(n) != "" ? self.vote-count(n)
+            : n + (n == 1 ? " vote" : " votes");
+    }
     in property <bool> active;
     in property <bool> scores;
     in property <bool> won;
@@ -110,7 +115,7 @@ export component ScenarioCard inherits Rectangle {
             size: min(root.line-h * 0.68, parent.width / 15); weight: 700;
             align: right;
             ink: root.recorded ? Theme.bfe-accent-ink : Theme.bfe-text;
-            text: root.votes + " " + Theme.localized(root.votes == 1 ? "vote" : "votes");
+            text: VoteModel.count-label(root.votes);
         }
     }
     title-text := FitText {
@@ -196,7 +201,7 @@ export component VotePanel inherits Rectangle {
             hit := VoteTarget {
                 slot: i; enabled: !VoteModel.won && VoteModel.seconds > 0;
                 accessible-label: card.title + " " + card.battle + " " + card.rule + " " + card.label
-                    + " " + card.votes + " " + Theme.localized("votes") + (parent.recorded ? " " + Theme.localized("YOUR VOTE") : "");
+                    + " " + VoteModel.count-label(card.votes) + (parent.recorded ? " " + Theme.localized("YOUR VOTE") : "");
             }
         }
         for button[i] in VoteModel.buttons: Rectangle {
@@ -222,7 +227,7 @@ export component VotePanel inherits Rectangle {
                 align: center; weight: 700;
                 size: min(root.line * 0.56, root.span / 67);
                 text: parent.recorded ? Theme.localized("YOUR VOTE") + (button.votes < 0 ? "" : " · " + button.votes)
-                    : button.votes < 0 ? "" : button.votes + " " + Theme.localized(button.votes == 1 ? "vote" : "votes");
+                    : button.votes < 0 ? "" : VoteModel.count-label(button.votes);
             }
             action := VoteTarget {
                 slot: button.slot;
@@ -243,8 +248,8 @@ export component VotePanel inherits Rectangle {
             text: VoteModel.failed ? Theme.localized("Vote not sent. Try again.") :
                 Theme.controller-confirm == ""
                     ? Theme.localized("Arrows") + "   " + Theme.localized("Move")
-                        + "       Enter   " + Theme.localized("Vote") + "       V   " + Theme.localized("Scoreboard")
-                    : "D-pad   " + Theme.localized("Move") + "       " + Theme.controller-confirm + "   " + Theme.localized("Vote")
+                        + "       " + (Theme.text-language == "en" ? "Enter" : Theme.localized-in("KEY", "ENTER")) + "   " + Theme.localized("Vote") + "       V   " + Theme.localized("Scoreboard")
+                    : Theme.localized("D-pad") + "   " + Theme.localized("Move") + "       " + Theme.controller-confirm + "   " + Theme.localized("Vote")
                         + "       " + VoteModel.pad-toggle + "   " + Theme.localized("Scoreboard");
         }
     }

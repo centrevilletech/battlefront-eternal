@@ -1168,3 +1168,35 @@ fn replay_actions_stay_above_the_pad_hint_with_a_full_page() {
         "the controller hint must not activate a button"
     );
 }
+
+#[test]
+fn spectator_help_tracks_the_free_camera_in_french_and_german() {
+    use super::super::{slint_battle::sync_spectator_mode, slint_ui::BattleModel, text_language::caption};
+    use bfe_render::hud_model2::language;
+    // Preview affects the whole process. Keep the other screen tests in English.
+    if std::env::var_os("BFE_TEST_SPECTATOR_LANGUAGE").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("spectator_help_tracks_the_free_camera_in_french_and_german")
+            .env("BFE_TEST_SPECTATOR_LANGUAGE", "1").status().unwrap();
+        assert!(status.success());
+        return;
+    }
+    let menu = Menu::new();
+    let theme = menu.root.global::<Theme>();
+    theme.on_localized_label(|text| caption(text.as_str()).into());
+    let bm = menu.root.global::<BattleModel>();
+    let mut camera = crate::spectator::Spectator::new([0.; 3]);
+    camera.key("KeyF", true, false);
+    for code in ["fr", "de"] {
+        let lang = language::available().find(|lang| lang.code() == code).unwrap();
+        language::preview(lang);
+        theme.set_text_language(code.into());
+        sync_spectator_mode(&bm, Some(&camera));
+        let help = "WASD: move    Mouse: look    Space / C: rise / descend    Shift: fast";
+        assert_eq!(bm.get_spectator_movement().as_str(), lang.lookup(help).unwrap());
+        assert_ne!(bm.get_spectator_movement().as_str(), help);
+    }
+    camera.key("KeyF", true, false);
+    sync_spectator_mode(&bm, Some(&camera));
+    assert!(bm.get_spectator_movement().is_empty());
+}

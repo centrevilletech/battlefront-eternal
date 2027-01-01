@@ -988,13 +988,19 @@ impl MissionLauncher {
         let Some(row) = self.specialist(team, index) else { return String::new() };
         let missing = row.points.saturating_sub(self.personal_points);
         let reason = if missing > 0 {
-            self.point_note.replacen("%d", &missing.to_string(), 1)
+            if self.point_note.is_empty() {
+                bfe_render::counted!("Get {n} more points to unlock!", "Get {n} more point to unlock!", missing as usize)
+            } else {
+                self.point_note.replacen("%d", &missing.to_string(), 1)
+            }
         } else if row.maximum.is_some_and(|max| row.alive >= max) {
             self.closed_note.clone()
         } else {
             String::new()
         };
         let count = match row.maximum {
+            Some(max) if self.maximum_note.is_empty() => bfe_render::say!("Unit Count: {count}  Max: {max}", count = row.alive, max = max),
+            None if self.unit_note.is_empty() => bfe_render::say!("Unit Count: {count}", count = row.alive),
             Some(max) => self.maximum_note.replacen("%d", &row.alive.to_string(), 1).replacen("%d", &max.to_string(), 1),
             None => self.unit_note.replacen("%d", &row.alive.to_string(), 1),
         };
@@ -3695,7 +3701,7 @@ impl BattleController {
     fn refresh_flight_caption(&mut self, settings: &AppSettingsStore) {
         let strings = self.scene.online.as_ref().map(|replicas| &replicas.hud.strings);
         let caption = super::control_strings::flight_caption(self.pad_takeoff, self.authority.family(), &settings.interface, |key| {
-            strings?.get(&bfe_content::odf::fnv(key)).map(String::as_str)
+            strings?.get(&bfe_content::odf::fnv(key)).filter(|_| super::text_language::code() == "en").map(String::as_str)
         });
         self.scene.set_flight_hud_key(&caption);
     }
@@ -4172,6 +4178,23 @@ impl BattleController {
         if let Some(playback) = &mut self.playback {
             if playback.leave { return Ok(Some(BattleTransition::QuitToMainMenu)); }
             if let Some(error)=playback.error.take(){return Err(error);}
+        }
+        // A text preference can change independently of the input revision.
+        if self.scene.bridge.hud_model.refresh_captions() {
+            if let BattleAuthority::Online { client, .. } = &mut self.authority {
+                if let Some(next) = client.receiver.next_match.as_mut() { next.refresh_language(); }
+            }
+            for line in &mut self.chat.log.messages {
+                crate::online::chat::relabel(line);
+            }
+            if let Some(online) = self.scene.online.as_mut() {
+                online.hud.refresh_keys(&mut self.scene.bridge);
+                if let Some(live) = &mut self.mission_screen {
+                    live.refresh_language(&online.hud);
+                    live.apply_bindings(&settings.interface);
+                }
+            }
+            self.spawn_answer.render();
         }
         let elapsed_dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         self.frame_seconds += elapsed_dt;
@@ -4824,14 +4847,7 @@ impl BattleController {
             self.page_battle.closed();
         }
         if let BattleAuthority::Online { client, .. } = &mut self.authority {
-            for message in client.receiver.chat.messages.drain(..) {
-                self.chat.log.receive(
-                    message.channel.name(),
-                    &message.name,
-                    &message.text,
-                    self.elapsed_s * 1000.0,
-                );
-            }
+            self.chat.log.append_received(&mut client.receiver.chat, self.elapsed_s * 1000.0);
         }
         // A 2005 battle's end display keeps its own clock, whichever screen is drawn.
         if let (Some(screen), Some(replicas)) = (&mut self.mission_screen, &self.scene.online) {
@@ -5716,9 +5732,7 @@ impl BattleController {
                         if let Err(error) =
                             client.chat(&text, channel == bfe_battle_ui::ChatChannel::Team)
                         {
-                            self.chat
-                                .log
-                                .receive("server", "", &error, self.elapsed_s * 1000.0);
+                            crate::online::chat::notice(&mut self.chat.log, &error, self.elapsed_s * 1000.0);
                         }
                     } else {
                         self.chat.log.receive(

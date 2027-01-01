@@ -129,7 +129,24 @@ impl Write for Line<'_> {
 impl<'a> Caption<'a> {
     pub(super) fn resolve(self, catalog: &'a Catalog) -> &'a str {
         match self {
-            Self::Key(key) => catalog.localized(key).unwrap_or(key),
+            Self::Key(key) => catalog.localized(key).unwrap_or_else(|| {
+                use bfe_render::hud_model2::captions::caption;
+                let fallback = match key {
+                    "66049aa8" => "Shield",
+                    "af053ed5" => "Land/Takeoff",
+                    "common.vehiclepositions.pilot" => "Pilot",
+                    "common.vehiclepositions.copilot" => "Copilot",
+                    "common.vehiclepositions.gunner" => "Main Gunner",
+                    "common.vehiclepositions.bomber" => "Bombardier",
+                    "common.vehiclepositions.leftturret" => "Left Turret",
+                    "common.vehiclepositions.rightturret" => "Right Turret",
+                    "common.vehiclepositions.passenger" => "Passenger",
+                    "ifs.controls.General.Land_Takeoff" => "Land/Takeoff",
+                    "game.tooltips.leaving_battlefield" => "Leaving Battlefield",
+                    _ => key,
+                };
+                caption(fallback)
+            }),
             Self::Literal(text) => text,
         }
     }
@@ -830,6 +847,14 @@ pub fn point(p: super::Point, f: f32) -> [f64; 2] {
 mod line_tests {
     use super::*;
     use bfe_render::interface::Glyph;
+
+    #[test]
+    fn a_notice_the_tables_do_not_know_stays_as_the_script_wrote_it() {
+        let catalog = Catalog::default();
+        for text in ["Hold the line. Help is near.", "level.yard.goal", "deadbeef", "Turret limit reached"] {
+            assert_eq!(Caption::Key(text).resolve(&catalog), text);
+        }
+    }
 
     #[test]
     fn a_name_ending_in_a_line_end_draws_no_marks() {

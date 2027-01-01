@@ -540,6 +540,11 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             velocity,
             gravity,
             slow: 0.0,
+            carrier: None,
+            carrier_life: 0.0,
+            carrier_matrix: [0.0; 16],
+            carried: [0.0; 3],
+            carried_rotation: QUAT_IDENTITY,
             resting: false,
             flight: 0.0,
             fuse: None,
@@ -568,6 +573,11 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             velocity: [0.0; 3],
             gravity,
             slow: 0.0,
+            carrier: None,
+            carrier_life: 0.0,
+            carrier_matrix: [0.0; 16],
+            carried: [0.0; 3],
+            carried_rotation: QUAT_IDENTITY,
             resting: true,
             flight: 0.0,
             fuse: Some(fuse),
@@ -1207,8 +1217,52 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         }
     }
 
+    /// The collision matrix includes a ground vehicle's pitch and roll.
+    /// Its heading alone would leave the contact behind on a slope.
+    fn attach_to_hull(&mut self, r: Ref<Grenade>, hull: Ref<Vehicle>) {
+        let Some(v) = self.s().vehicle.get(hull).filter(|v| v.alive) else { return };
+        let (life, matrix) = (v.target_generation, v.matrix);
+        let mut inverse = three::Matrix4 { elements: matrix };
+        if inverse.determinant() == 0.0 { return; }
+        inverse.invert();
+        let g = self.grenade(r);
+        g.carrier = Some(hull);
+        g.carrier_life = life;
+        g.carrier_matrix = matrix;
+        g.carried = crate::collision::apply_matrix4(&inverse.elements, g.position);
+        g.carried_rotation = multiply(hull_rotation(&inverse), g.quaternion);
+    }
+
+    /// Move before checking the fuse so even the final tick's blast is on the hull.
+    fn carry_grenade(&mut self, r: Ref<Grenade>, hull: Ref<Vehicle>, dt: f64) {
+        let store = self.s();
+        let g = store.grenade.get_mut(r).expect("a live grenade");
+        let Some(v) = store.vehicle.get(hull).filter(|v| v.alive && v.target_generation == g.carrier_life) else {
+            // Resume flight from the last contact with its last velocity.
+            g.carrier = None;
+            g.resting = false;
+            g.slow = 0.0;
+            return;
+        };
+        g.previous = g.position;
+        if v.matrix == g.carrier_matrix {
+            // No round trip through the inverse for a stationary vehicle.
+            g.velocity = [0.0; 3];
+            return;
+        }
+        g.carrier_matrix = v.matrix;
+        g.position = crate::collision::apply_matrix4(&v.matrix, g.carried);
+        g.quaternion = multiply(hull_rotation(&three::Matrix4 { elements: v.matrix }), g.carried_rotation);
+        if dt > 0.0 {
+            g.velocity = divide(sub(g.position, g.previous), dt);
+        }
+    }
+
     /// stepGrenade.
     fn step_grenade(&mut self, r: Ref<Grenade>, dt: f64) {
+        if let Some(hull) = self.grenade(r).carrier {
+            self.carry_grenade(r, hull, dt);
+        }
         let def = self.grenade(r).def;
         let fuse_life = self.ord(def).life_span.or(0.0);
         let (resting, age) = {
@@ -1357,8 +1411,12 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             }
             g.velocity = [0.0, 0.0, 0.0];
             g.resting = true;
-            if let Some(body) = hit.body.filter(|_| swbf2) {
-                self.w.attach_grenade(r, body);
+            if let Some(body) = hit.body {
+                if let Some(hull) = self.w.hull_of(body) {
+                    self.attach_to_hull(r, hull);
+                } else if swbf2 {
+                    self.w.attach_grenade(r, body);
+                }
             }
             return;
         }
@@ -1470,6 +1528,12 @@ fn orient(velocity: Vec3, quaternion: &mut Quat) {
     let right = normalize(right);
     let up = cross(forward, right);
     *quaternion = from_basis(right, up, forward);
+}
+
+fn hull_rotation(matrix: &three::Matrix4) -> Quat {
+    let mut q = three::Quaternion::default();
+    q.set_from_rotation_matrix(matrix).normalize();
+    [q.x, q.y, q.z, q.w]
 }
 
 /// healthScale for the share of an item's blast.
@@ -1899,6 +1963,100 @@ mod beam_tests {
         assert!(held(thermal_on_floor(swbf2, false, true, true, None)), "a vehicle holds it");
         assert!(held(thermal_on_floor(None, false, false, false, None)), "the 2004 rule: anything but the terrain holds it");
         assert!(bounced(thermal_on_floor(None, true, false, false, None)), "the 2004 rule: the terrain by StickTerrain");
+    }
+
+    /// Drive a throw through the normal hit, fuse and explosion paths.
+    fn throw_on_hull(family: bfe_family::GameFamily, building: f64, vehicle: f64) -> FakeBeamWorld {
+        let mut defs = Defs::default();
+        defs.ordnance.push(OrdnanceDef::read(|k| match k {
+            "base" => Field::Str("sticky".into()),
+            "Velocity" => Field::Num(25.0),
+            "LifeSpan" => Field::Num(0.6),
+            "StickBuilding" => Field::Num(building),
+            "StickVehicle" => Field::Num(vehicle),
+            "ExplosionExpire" => Field::Explosion(DefId(0)),
+            _ => Field::Undefined,
+        }));
+        let mut store = Store::default();
+        let body = Ref::new(1, 1);
+        let hull = store.vehicle.insert(Vehicle {
+            body, alive: true, target_generation: 1.0,
+            matrix: three::Matrix4::default().elements, ..Default::default()
+        });
+        let mut world = FakeBeamWorld {
+            store, strings: Strings::default(), defs, cast_far: None,
+            static_hit: Some(Hit { distance: 0.4, point: [1., 0., 0.], normal: UP, terrain: false, body: Some(body) }),
+            pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(),
+            family: Some(family), hull: Some(hull), building: None, water: None,
+            blasts: Vec::new(), body_hits: Vec::new(), deflected: None,
+        };
+        let mut cx = Cx::new(&mut world);
+        cx.fire_round(DefId(0), [1., 0.3, 0.], [0., -1., 0.], OrdnanceOwner::Player, None, None, BeamSource::Null, 0., None, None);
+        cx.update(1. / 60.);
+        world.static_hit = None;
+        world
+    }
+
+    #[test]
+    fn sticky_grenade_follows_the_hull_through_the_blast_tick() {
+        use bfe_family::GameFamily::{Swbf1, Swbf2};
+        let dt = 1. / 60.;
+        for family in [Swbf1, Swbf2] {
+            let mut world = throw_on_hull(family, 1., 1.);
+            let hull = world.hull.unwrap();
+            let r = world.store.ordnance.grenades[0];
+            let contact = world.store.grenade.get(r).unwrap().position;
+            Cx::new(&mut world).update(dt);
+            assert_eq!(world.store.grenade.get(r).unwrap().position, contact);
+            // Quarter turn around Z, including the surface clearance in the turn.
+            let mut matrix = [0., 1., 0., 0., -1., 0., 0., 0., 0., 0., 1., 0., 3., 2., 0., 1.];
+            world.store.vehicle.get_mut(hull).unwrap().matrix = matrix;
+            Cx::new(&mut world).update(dt);
+            let g = world.store.grenade.get_mut(r).unwrap();
+            assert_eq!(g.position, [3. - contact[1], 3., 0.]);
+            assert!(distance_to(apply_quaternion([1., 0., 0.], g.quaternion), UP) < 1e-12);
+            g.fuse = Some(dt);
+            matrix[12] += 5.;
+            world.store.vehicle.get_mut(hull).unwrap().matrix = matrix;
+            Cx::new(&mut world).update(dt);
+            assert_eq!(world.blasts, vec![[8. - contact[1], 3., 0.]]);
+            assert!(world.store.ordnance.grenades.is_empty());
+        }
+    }
+
+    #[test]
+    fn sticky_grenade_drops_when_the_hull_dies_or_its_slot_is_reused() {
+        let dt = 1. / 60.;
+        for next_life in [None, Some(false), Some(true)] {
+            let mut world = throw_on_hull(bfe_family::GameFamily::Swbf2, 1., 1.);
+            let hull = world.hull.unwrap();
+            let r = world.store.ordnance.grenades[0];
+            world.store.vehicle.get_mut(hull).unwrap().matrix[12] = 0.5;
+            Cx::new(&mut world).update(dt);
+            let last = world.store.grenade.get(r).unwrap().position;
+            if let Some(replacement) = next_life {
+                let v = world.store.vehicle.get_mut(hull).unwrap();
+                v.alive = replacement;
+                if replacement { v.target_generation += 1.; }
+                v.matrix[12] = 500.;
+            } else {
+                world.store.vehicle.remove(hull).unwrap();
+            }
+            Cx::new(&mut world).update(dt);
+            let g = world.store.grenade.get(r).unwrap();
+            assert!(!g.resting && g.position[1] < last[1]);
+            assert_eq!(g.position[0], last[0] + 0.5);
+        }
+    }
+
+    #[test]
+    fn bouncing_grenades_keep_the_existing_surface_rules() {
+        use bfe_family::GameFamily::{Swbf1, Swbf2};
+        for (family, building, vehicle) in [(Swbf1, 0., 0.), (Swbf1, 0., 1.), (Swbf2, 1., 0.)] {
+            let world = throw_on_hull(family, building, vehicle);
+            let g = world.store.grenade.get(world.store.ordnance.grenades[0]).unwrap();
+            assert!(!g.resting && g.velocity[1] > 0.);
+        }
     }
 
     /// A 2005 auto turret standing at `z` on the beam's or round's line (50

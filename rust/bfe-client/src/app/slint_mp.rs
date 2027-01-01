@@ -3,165 +3,21 @@
 //! Feeds `MultiplayerScreen`, `HostScreen`, `DirectConnectModal`, and
 //! `OnlineNoticeModal` via `MpModel` from `ShellHost` (`ShellApp` + `LiveServerBrowser`)
 //! and routes UI callbacks back to the existing shell state machine.
-use super::text_language::caption;
+use super::text_language::{caption, caption_in, told};
 
-/// The server page's labels that carry a number, in German.
-fn german_count(text: &str) -> Option<String> {
-    let number = |v: &str| v.parse::<u32>().is_ok();
-    let between = |start: &str, end: &str| text.strip_prefix(start)?.strip_suffix(end).filter(|v| number(v));
-    if let Some((count, total)) = text.split_once(" OF ").filter(|(a, b)| number(a) && number(b)) {
-        return Some(format!("{count} VON {total}"));
-    }
-    if let Some(n) = between("", " BATTLES") { return Some(format!("{n} GEFECHTE")); }
-    if let Some(n) = between("", " BATTLE") { return Some(format!("{n} GEFECHT")); }
-    if let Some(n) = between("SPAWN PROTECTION ", " S") { return Some(format!("EINSTIEGSSCHUTZ: {n} S")); }
-    if let Some(n) = between("SPAWN WAVES ", " S") { return Some(format!("EINSTIEGSWELLEN: {n} S")); }
-    if let Some(n) = between("OLDER SERVER (SIM ", ")") { return Some(format!("ÄLTERER SERVER (SIM {n})")); }
-    between("UPDATE TO JOIN (SIM ", ")").map(|n| format!("UPDATE ERFORDERLICH (SIM {n})"))
-}
-
-#[cfg(test)]
-#[test]
-fn german_server_labels_keep_their_numbers() {
-    for (english, german) in [
-        ("12 OF 64", "12 VON 64"), ("1 BATTLE", "1 GEFECHT"), ("5 BATTLES", "5 GEFECHTE"),
-        ("SPAWN PROTECTION 5 S", "EINSTIEGSSCHUTZ: 5 S"), ("SPAWN WAVES 10 S", "EINSTIEGSWELLEN: 10 S"),
-        ("OLDER SERVER (SIM 30)", "ÄLTERER SERVER (SIM 30)"), ("UPDATE TO JOIN (SIM 32)", "UPDATE ERFORDERLICH (SIM 32)"),
-    ] {
-        assert_eq!(german_count(english).as_deref(), Some(german));
-    }
-    assert_eq!(german_count("BATTLE OF HOTH"), None);
-}
-
-/// A battle's title with its mode after it ("CORUSCANT, CONQUEST"), in German. The titles are in
-/// capitals: a sentence with a comma in it is a description and stays as it is.
-fn german_battle_title(text: &str) -> Option<String> {
-    let (map, mode) = text.rsplit_once(", ").filter(|_| text == text.to_uppercase())?;
-    let (map_de, mode_de) = (caption(map), caption(mode));
-    (map_de != map || mode_de != mode).then(|| format!("{map_de}, {mode_de}"))
-}
-
-/// A paragraph of the online notice, in German.
-fn german_notice(text: &str) -> Option<String> {
-    if let Some(operator) = text.strip_prefix("Online services are operated by ").and_then(|v| v.strip_suffix('.')) {
-        return Some(format!("Die Onlinedienste werden von {operator} betrieben."));
-    }
-    if let Some(url) = text.strip_prefix("Accept to contact ").and_then(|v| v.strip_suffix(". Your choice is saved on this computer.")) {
-        return Some(format!("Mit deiner Zustimmung wird {url} kontaktiert. Deine Auswahl wird auf diesem Computer gespeichert."));
-    }
-    (text == "The service sees your IP address and public player ID. Standard browser pings also share your IP with servers. Change this in Online Options. Relays forward encrypted game traffic. Servers marked REPORT CLIPS can share short movement recordings with moderators. Reports are kept for 30 days.")
-        .then(|| "Der Dienst sieht deine IP-Adresse und deine öffentliche Spieler-ID. Die normalen Ping-Messungen der Serverliste teilen deine IP-Adresse auch den Servern mit. Das kannst du in den Online-Optionen ändern. Relays leiten verschlüsselte Spieldaten weiter. Server mit der Kennzeichnung REPORT CLIPS können kurze Bewegungsaufzeichnungen an Moderatoren weitergeben. Meldungen werden 30 Tage aufbewahrt.".into())
-}
-
-fn notice_paragraph(text: &str) -> SharedString {
-    let german = (bfe_render::hud_model2::language::active().code() == "de").then(|| german_notice(text)).flatten();
-    german.unwrap_or_else(|| text.into()).into()
-}
-
-#[cfg(test)]
-#[test]
-fn every_paragraph_of_the_online_notice_has_its_german() {
-    let PopupState::OnlineNotice { message, .. } = bfe_shell::screens::ShellApp::online_notice_for("https://online.example") else { panic!("not the notice") };
-    let german: Vec<String> = message.split("\n\n").skip(1).map(|p| german_notice(p).unwrap_or_else(|| panic!("no German for: {p}"))).collect();
-    assert_eq!(german.len(), 3);
-    assert!(german[0].contains(bfe_shell::screens::ONLINE_NOTICE_OPERATOR));
-    assert!(german[2].contains("https://online.example"));
-}
-
-// The host panel includes the configured port and the address the router reports.
-fn forwarding_label(text: &str, german: bool) -> Option<String> {
-    if text == "Off: players your router does not let in cannot join." {
-        return Some(if german { "Aus. Spieler, die dein Router blockiert, können nicht beitreten." }
-            else { "Désactivé. Les joueurs bloqués par votre routeur ne peuvent pas rejoindre la partie." }.into());
-    }
-    if let Some(port) = text.strip_prefix("Some players outside your network cannot join. Choose RELAY WHEN NEEDED above, or forward port ")
-        .and_then(|v| v.strip_suffix(" (UDP and TCP) on your router to this computer.")) {
-        return Some(if german {
-            format!("Einige Spieler außerhalb deines Netzwerks können nicht beitreten. Wähle RELAY BEI BEDARF oder leite Port {port} (UDP und TCP) im Router an diesen Computer weiter.")
-        } else {
-            format!("Certains joueurs hors de votre réseau ne peuvent pas vous rejoindre. Choisissez RELAIS SI NÉCESSAIRE ou redirigez le port {port} (UDP et TCP) du routeur vers cet ordinateur.")
-        });
-    }
-    let (family, rest) = text.strip_prefix("Your router stands in the way of direct joins over ")?.split_once(". ")?;
-    let (relay, rest) = rest.split_once('\n')?;
-    let (address, rest) = rest.split_once(": your router's address. Forward port ")?;
-    let (port, _) = rest.split_once(" (UDP and TCP)")?;
-    let on = relay.starts_with("Players");
-    Some(if german {
-        let note = if on { "Spieler können über das Relay beitreten." } else { "Ohne Relay können einige Spieler nicht beitreten." };
-        format!("Dein Router blockiert direkte Verbindungen über {family}. {note}\nRouteradresse {address}. Leite Port {port} (UDP und TCP) an diesen Computer weiter.")
-    } else {
-        let note = if on { "Les joueurs peuvent passer par le relais." } else { "Sans relais, certains joueurs ne peuvent pas vous rejoindre." };
-        format!("Votre routeur bloque les connexions directes en {family}. {note}\nAdresse du routeur {address}. Redirigez le port {port} (UDP et TCP) vers cet ordinateur.")
-    })
-}
-
-#[test]
-fn forwarding_instructions_keep_the_configured_port_in_both_languages() {
-    let lines = host::connection_lines(&host::ConnectionFacts {
-        port: 34567, relay_policy: "never".into(), check: host::Check::Done,
-        ipv4: Some(host::SeenAddress { address: "example".into(), port: 34567, own: false }),
-        ..Default::default()
-    });
-    for german in [true, false] {
-        for name in ["IN SHORT", "IPV4", "RELAY"] {
-            let line = lines.iter().find(|l| l.label == name).unwrap();
-            let translated = forwarding_label(&line.text, german).unwrap();
-            assert!(name == "RELAY" || translated.contains("34567"));
-        }
-    }
-}
-
+/// A label of the server list or of hosting in the player's language. These come from the browser
+/// and the server tools in English, some in lower case where the page draws capitals. A battle's
+/// title ("CORUSCANT, CONQUEST") has its parts translated.
 pub(super) fn browser_label(text: &str) -> SharedString {
-    if bfe_render::hud_model2::language::active().code() == "de" {
-        if let Some(label) = forwarding_label(text, true) { return label.into(); }
-        if let Some(port) = text.strip_prefix("Players on your local network join directly, on port ")
-            .and_then(|v| v.strip_suffix(". The server is not listed on the internet.")) {
-            return format!("Spieler im lokalen Netzwerk verbinden sich über Port {port}. Der Server wird nicht im Internet angezeigt.").into();
-        }
-        if let Some((count, games)) = text.split_once(", ") {
-            if let Some((n, unit)) = count.split_once(' ') {
-                if n.parse::<usize>().is_ok() && matches!(unit, "BATTLE" | "BATTLES") {
-                    return format!("{n} {} · {}", caption(unit), caption(games)).into();
-                }
-            }
-        }
-        let upper = text.to_uppercase();
-        let translated = caption(&upper);
-        if translated != upper { return translated.into(); }
-        if let Some(label) = german_count(&upper) { return label.into(); }
-        return german_battle_title(text).unwrap_or_else(|| caption(text).into()).into();
-    }
-    if bfe_render::hud_model2::language::active().code() != "fr" { return text.into(); }
-    if let Some(label) = forwarding_label(text, false) { return label.into(); }
-    if let Some(port) = text.strip_prefix("Players on your local network join directly, on port ")
-        .and_then(|rest| rest.strip_suffix(". The server is not listed on the internet.")) {
-        return format!("Les joueurs du réseau local se connectent sur le port {port}. Le serveur est invisible sur Internet.").into();
-    }
-    if let Some((count, games)) = text.split_once(", ") {
-        if let Some(n) = count.split_whitespace().next().and_then(|v| v.parse::<usize>().ok()) {
-            let which = match games { "BF ONLY" => Some("BF uniquement"), "BFII ONLY" => Some("BFII uniquement"), "BOTH GAMES" => Some("les deux jeux"), _ => None };
-            if let Some(which) = which { return format!("{n} {} · {which}", if n == 1 { "bataille" } else { "batailles" }).into(); }
-        }
-    }
+    if super::text_language::code() == "en" { return text.into(); }
+    let known = told(text);
+    if known != text { return known.into(); }
     let upper = text.to_uppercase();
-    let translated = caption(&upper);
-    if translated != upper { return translated.into(); }
-    if let Some((count, total)) = upper.split_once(" OF ") {
-        if count.parse::<u32>().is_ok() && total.parse::<u32>().is_ok() { return format!("{count} SUR {total}").into(); }
+    if upper != text {
+        let known = told(&upper);
+        return if known == upper { text.into() } else { known.into() };
     }
-    if let Some(count) = upper.strip_suffix(" BATTLES") {
-        if count.parse::<u32>().is_ok() { return format!("{count} BATAILLES").into(); }
-    }
-    if let Some(seconds) = upper.strip_prefix("SPAWN WAVES ").and_then(|v| v.strip_suffix(" S")) {
-        if seconds.parse::<u32>().is_ok() { return format!("VAGUES DE RÉAPPARITION : {seconds} S").into(); }
-    }
-    if let Some((map, mode)) = upper.split_once(", ") {
-        let map_fr = caption(map);
-        let mode_fr = caption(mode);
-        if map_fr != map || mode_fr != mode { return format!("{map_fr}, {mode_fr}").into(); }
-    }
-    text.into()
+    text.split(", ").map(caption).collect::<Vec<_>>().join(", ").into()
 }
 
 use super::{
@@ -438,7 +294,7 @@ pub(super) fn playlist_rows(data: &bfe_shell::data::ShellData, playlist: &[bfe_s
             let mode = map
                 .and_then(|m| m.modes.iter().find(|mode| mode.code == entry.mode))
                 .map_or_else(|| entry.mode.to_uppercase(), |mode| mode.label.clone());
-            let era = host::era_short(entry.era.as_deref().unwrap_or("cw")).to_string();
+            let era = browser_label(&host::era_short(entry.era.as_deref().unwrap_or("cw"))).to_string();
             let badge = map.map(super::slint_ia::mod_badge).unwrap_or_default();
             (vec![game.to_string(), browser_label(&name).to_string(), browser_label(&mode).to_string(), era], badge)
         })
@@ -454,8 +310,10 @@ pub(super) fn setting_row(control: &match_pages::Control, values: &match_pages::
         match_pages::Kind::Choice(_) => (false, 0.0),
     };
     SettingRow {
-        label: if control.id == "heroAtTime" && bfe_render::hud_model2::language::active().code() == "fr" { "Délai de déblocage" } else { caption(control.label) }.into(),
-        value: caption(&match_pages::shown(values, control.id)).into(),
+        label: (control.id == "heroAtTime").then_some("Hero unlock time")
+            .and_then(|label| bfe_render::hud_model2::language::active().lookup(label))
+            .unwrap_or_else(|| caption(control.label)).into(),
+        value: told(&match_pages::shown(values, control.id)).into(),
         slider,
         fraction,
         wired: control.wired,
@@ -1019,7 +877,7 @@ impl SlintHost {
                 let paras: Vec<SharedString> = message
                     .split("\n\n")
                     .skip(1)
-                    .map(notice_paragraph)
+                    .map(|paragraph| told(paragraph).into())
                     .collect();
                 (true, if *selected_accept { 1 } else { 0 }, Some(paras))
             }
@@ -1086,7 +944,7 @@ impl SlintHost {
             mp.set_password_draft("".into());
         }
         let (server, note) = prompt.map_or((String::new(), String::new()), |p| {
-            (bfe_online::text::display_text(&p.server_name, 80), p.message.clone().unwrap_or_default())
+            (bfe_online::text::display_text(&p.server_name, 80), p.message.as_deref().map(told).unwrap_or_default())
         });
         // Each ask (also a refused password asked again after a battle that never drew this page)
         // starts with an empty field.
@@ -1095,8 +953,9 @@ impl SlintHost {
             mp.set_password_ask(ask);
             mp.set_password_draft("".into());
         }
-        if mp.get_password_server().as_str() != server {
-            mp.set_password_server(server.into());
+        let asks = if server.is_empty() { String::new() } else { say!("{server} asks for a password.", server) };
+        if mp.get_password_server().as_str() != asks {
+            mp.set_password_server(asks.into());
         }
         if mp.get_password_note().as_str() != note {
             mp.set_password_note(note.into());
@@ -1132,6 +991,8 @@ impl SlintHost {
             let choices = |labels: &[&str]| -> ModelRc<SharedString> {
                 ModelRc::new(VecModel::from(labels.iter().map(|label| browser_label(label)).collect::<Vec<_>>()))
             };
+            mp.set_source_options(choices(&["INTERNET", "LAN"]));
+            mp.set_mods_options(choices(&["ALL SERVERS", "NO MODS", "WITH MODS"]));
             mp.set_era_options(choices(&["ALL ERAS", "CLONE WARS", "GALACTIC CIVIL WAR"]));
             mp.set_ping_options(choices(&["ANY PING", "UNDER 50 MS", "UNDER 100 MS", "UNDER 150 MS"]));
             let labels: Vec<SharedString> = std::iter::once(browser_label("ALL MAPS"))
@@ -1191,7 +1052,7 @@ impl SlintHost {
             BrowserState::Idle | BrowserState::Ready => ("ready", String::new()),
         };
         mp.set_browser_state(state_str.into());
-        mp.set_browser_error(err_str.into());
+        mp.set_browser_error(told(&err_str).into());
 
         // Rows
         let contract = ServerContract::current();
@@ -1296,7 +1157,7 @@ impl SlintHost {
                 country: country_of(s).into(),
                 compatible: is_compat,
                 // A server running mods says so (an unmodded server's row is as before).
-                tag: if join_tag(join).is_empty() && !s.mods.is_empty() { "MODS".into() } else { browser_label(join_tag(join)) },
+                tag: if join_tag(join).is_empty() && !s.mods.is_empty() { caption("MODS").into() } else { browser_label(join_tag(join)) },
                 games: games_text.into(),
                 locked: s.password,
             });
@@ -1309,20 +1170,14 @@ impl SlintHost {
         let count_label = if matches!(browser.state(), BrowserState::Ready | BrowserState::Idle) {
             let filtered_out = total_servers.saturating_sub(rows.len());
             let filtered_suffix = if filtered_out > 0 {
-                format!("  \u{00b7}  {filtered_out} FILTERED OUT")
+                format!("  \u{00b7}  {}", counted!("{n} FILTERED OUT", "{n} FILTERED OUT", filtered_out))
             } else {
                 String::new()
             };
             format!(
-                "{} {}  \u{00b7}  {} {}{}",
-                rows.len(),
-                caption(if rows.len() == 1 { "SERVER" } else { "SERVERS" }),
-                total_players,
-                caption(if total_players == 1 {
-                    "PLAYER"
-                } else {
-                    "PLAYERS"
-                }),
+                "{}  \u{00b7}  {}{}",
+                counted!("{n} SERVERS", "{n} SERVER", rows.len()),
+                counted!("{n} PLAYERS", "{n} PLAYER", total_players),
                 filtered_suffix
             )
         } else {
@@ -1355,26 +1210,9 @@ impl SlintHost {
             let join = join_for(selected, &ServerContract::current(), prepared);
             let mut lines = Vec::new();
             if join != JoinFor::Now {
-                let reason = if bfe_render::hud_model2::language::active().code() == "fr" {
-                    match join {
-                        JoinFor::NeedsGame(game) => format!("Ce serveur nécessite {}. Choisissez « {} » pour préparer le jeu.", game.title(), caption(add_game_label(game))),
-                        JoinFor::SitsOut(game) => format!("Vous pouvez rejoindre la partie. Les cartes de {} seront ignorées tant que ce jeu ne sera pas préparé.", game.title()),
-                        JoinFor::OtherVersion => "Ce serveur utilise une autre version de Battlefront Eternal.".into(),
-                        JoinFor::Unknown => "Cette version ne reconnaît pas le jeu du serveur.".into(),
-                        JoinFor::Now => String::new(),
-                    }
-                } else if bfe_render::hud_model2::language::active().code() == "de" {
-                    match join {
-                        JoinFor::NeedsGame(game) => format!("Dieser Server benötigt {}. Wähle „{}“, um das Spiel vorzubereiten.", game.title(), caption(add_game_label(game))),
-                        JoinFor::SitsOut(game) => format!("Du kannst beitreten. Karten für {} werden übersprungen, bis das Spiel vorbereitet ist.", game.title()),
-                        JoinFor::OtherVersion => "Dieser Server verwendet eine andere Version von Battlefront Eternal.".into(),
-                        JoinFor::Unknown => "Diese Version erkennt das Spiel des Servers nicht.".into(),
-                        JoinFor::Now => String::new(),
-                    }
-                } else { join_sentence(join) };
-                lines.push(reason);
+                lines.push(told(&join_sentence(join)));
             }
-            if let Some(policy) = &selected.moderation { lines.push(policy.notice()); }
+            if let Some(policy) = &selected.moderation { lines.push(told(&policy.notice())); }
             if !selected.description.is_empty() { lines.push(selected.description.clone()); }
             let description = lines.join(" ");
             mp.set_info_description(bfe_online::text::display_text(&description, 400).into());
@@ -1392,7 +1230,7 @@ impl SlintHost {
                 }
             }
             if prepared[1] || games[1] {
-                chips.push(games_badge(games).into());
+                chips.push(browser_label(games_badge(games)));
             }
             for chip in &mut chips { *chip = browser_label(chip.as_str()); }
             sync_rows(&self.mp_models.info_chips, &chips);
@@ -1401,7 +1239,7 @@ impl SlintHost {
                 .facts
                 .iter()
                 .map(|(k, v)| FactItem {
-                    label: caption(k).into(),
+                    label: caption_in("SERVER", k).into(),
                     value: browser_label(v),
                 })
                 .collect();
@@ -1716,7 +1554,7 @@ impl SlintHost {
 
         // SETTINGS: the pages down the left and the controls of the one shown.
         let pages = match_pages::Page::of(true);
-        let labels: Vec<SharedString> = pages.iter().map(|p| SharedString::from(p.label())).collect();
+        let labels: Vec<SharedString> = pages.iter().map(|p| SharedString::from(caption(p.label()))).collect();
         sync_rows(&self.mp_models.host_pages, &labels);
         mp.set_host_page_index(form.page.and_then(|page| pages.iter().position(|p| *p == page)).map_or(-1, |i| i as i32));
         if let Some(page) = form.page {
@@ -1737,7 +1575,7 @@ impl SlintHost {
             Some(err) => (err.clone(), true),
             None => (String::new(), false),
         };
-        mp.set_host_status_text(caption(&status_text).into());
+        mp.set_host_status_text(told(&status_text).into());
         mp.set_host_status_error(status_err);
         mp.set_host_busy(false);
         mp.set_host_focus(form.focus as i32);
@@ -1967,7 +1805,7 @@ impl SlintHost {
                 }
                 if version.as_str() != ONLINE_NOTICE_VERSION {
                     mp.set_notice_status_text(
-                        "Your choice could not be saved. The notice has changed. Close this dialog and open it again."
+                        caption("Your choice could not be saved. The notice has changed. Close this dialog and open it again.")
                             .into(),
                     );
                     mp.set_notice_status_error(true);
@@ -1975,7 +1813,7 @@ impl SlintHost {
                 }
                 // Draw one frame of `Saving your choice…` with both buttons
                 // disabled before the write while it awaits.
-                mp.set_notice_status_text("Saving your choice\u{2026}".into());
+                mp.set_notice_status_text(caption("Saving your choice\u{2026}").into());
                 mp.set_notice_status_error(false);
                 mp.set_notice_busy(true);
                 self.actions
@@ -2002,7 +1840,7 @@ impl SlintHost {
                     }
                     Err(cause) => {
                         mp.set_notice_status_text(
-                            format!("Your choice could not be saved. {cause}").into(),
+                            say!("Your choice could not be saved. {error}", error = told(&cause)).into(),
                         );
                         mp.set_notice_status_error(true);
                         return None;
@@ -2053,7 +1891,7 @@ fn swbf2_mode_name(data: &bfe_shell::data::ShellData, map: &str, era: &str, mode
 /// characters, `UNNAMED SERVER` when nothing is left.
 fn shown_name(name: &str) -> String {
     let shown = bfe_online::text::display_text(name, 80);
-    if shown.is_empty() { "UNNAMED SERVER".to_string() } else { shown }
+    if shown.is_empty() { caption("UNNAMED SERVER").to_string() } else { shown }
 }
 
 /// Format a named playlist entry's title cell so its display name always leads

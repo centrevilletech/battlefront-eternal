@@ -1804,37 +1804,54 @@ fn commit_staged_with_record(
     tools_dir: Option<&Path>,
     records: Option<&Path>,
 ) -> Result<(), String> {
+    let staged = match family {
+        GameFamily::Swbf1 => verify_staged_swbf1(stage_dir, tools_dir),
+        GameFamily::Swbf2 => verify_staged_swbf2(stage_dir, tools_dir),
+    }?;
     let live = family_dir(content_root, family);
-    // The cache may be on a different drive with no space left. The note alone then
-    // invalidates the replaced library's verdicts and the tools verify the new sound.
-    let record_lock = records.and_then(|dir| sound_health::lock(dir).ok());
+    // A 2005 rebuild replaces .content itself, even when it was a link. Bind to the
+    // new location. The 2004 rebuild keeps the root and replaces its entries.
+    let holder = if family == GameFamily::Swbf1 { content_root } else { live.parent().unwrap() };
+    let resolved = fs::create_dir_all(holder)
+        .and_then(|()| fs::canonicalize(holder))
+        .map_err(|e| format!("Could not create {}: {e}", holder.display()))?;
+    let destination = if family == GameFamily::Swbf1 { resolved } else { resolved.join(".content") };
+    let record_lock = records.map(sound_health::lock).transpose().map_err(|error| {
+        format!("Could not lock the sound records ({error}). Your existing library was kept.")
+    })?;
     // Noted in the staged folder, so it holds from the moment that is the library.
     let note = match records {
-        Some(_) => sound_health::offer(&family_dir(stage_dir, family))
+        Some(_) => sound_health::offer(&staged)
             .map_err(|e| format!("Could not note the prepared content's sound record ({e}). Your existing library was kept."))?,
         None => None,
     };
     // A record the library now replaced was itself still to be given.
     let unfinished = sound_health::offered(&live);
-    let records = records.filter(|dir| {
-        record_lock.is_some() && note.as_ref().is_some_and(|note| sound_health::bind(dir, &live, note).is_ok())
-    });
-    let result = match family {
-        GameFamily::Swbf1 => commit_staged_swbf1(stage_dir, content_root, tools_dir),
-        GameFamily::Swbf2 => commit_staged_swbf2(stage_dir, content_root, tools_dir),
+    let receipt = match (records, &note) {
+        (Some(dir), Some(note)) => Some(sound_health::bind(dir, &destination, note)
+            .map_err(|e| format!("Could not save the sound receipt ({e}). Your existing library was kept."))?),
+        _ => None,
     };
-    if let (Some(records), Some(note)) = (records, note) {
-        if result.is_err() {
-            sound_health::unbind(records, &live, &note);
-            return result;
+    let result = match family {
+        GameFamily::Swbf1 => swap_in_swbf1(stage_dir, content_root),
+        GameFamily::Swbf2 => swap_in_swbf2(stage_dir, &staged, &live),
+    };
+    if let Err(error) = result {
+        if let Some(path) = receipt {
+            let _ = busy::remove_file(&path);
         }
+        return Err(error);
+    }
+    if let (Some(records), Some(note)) = (records, note) {
         sound_health::accept(records, &live, &note);
         if let Some(old) = unfinished.filter(|old| old.record != note.record && sound_health::bound(records, &live, old)) {
             sound_health::forget(records, &old.record);
             sound_health::unbind(records, &live, &old);
         }
     }
-    result
+    drop(record_lock);
+    let _ = busy::remove_dir_all(stage_dir);
+    Ok(())
 }
 
 /// Every 2004 top-level entry (`swbf2/` is never touched), in the order a rebuild's are moved into
@@ -1849,37 +1866,30 @@ fn swbf1_aside() -> impl Iterator<Item = &'static &'static str> {
     SWBF1_ENTRIES.iter().rev()
 }
 
-fn commit_staged_swbf1(
-    stage_dir: &Path,
-    content_root: &Path,
-    tools_dir: Option<&Path>,
-) -> Result<(), String> {
+/// The staged 2004 folder, when it is complete.
+fn verify_staged_swbf1(stage_dir: &Path, tools_dir: Option<&Path>) -> Result<PathBuf, String> {
     let version = match tools_dir {
         Some(dir) => read_content_version(dir)?,
         None => checkout_content_version()?,
     };
     match inspect_swbf1_content(stage_dir, &version) {
-        Swbf1ContentState::Complete { .. } => {}
+        Swbf1ContentState::Complete { .. } => Ok(stage_dir.to_path_buf()),
         Swbf1ContentState::MissingFiles { missing_steps, .. } => {
-            return Err(format!(
+            Err(format!(
                 "Prepared 2004 content is missing expected files ({}). Your existing library was kept.",
                 missing_steps.join(", ")
-            ));
+            ))
         }
-        Swbf1ContentState::Outdated { reason, .. } => {
-            return Err(format!(
-                "Prepared 2004 content could not be verified ({reason}). Your existing library was kept."
-            ));
-        }
+        Swbf1ContentState::Outdated { reason, .. } => Err(format!(
+            "Prepared 2004 content could not be verified ({reason}). Your existing library was kept."
+        )),
         Swbf1ContentState::Empty => {
-            return Err(
-                "Prepared 2004 content was empty. Your existing library was kept.".to_string(),
-            );
+            Err("Prepared 2004 content was empty. Your existing library was kept.".to_string())
         }
     }
+}
 
-    fs::create_dir_all(content_root)
-        .map_err(|e| format!("Could not create {}: {e}", content_root.display()))?;
+fn swap_in_swbf1(stage_dir: &Path, content_root: &Path) -> Result<(), String> {
     let backup_dir = stage_dir.join(".old-backup");
     fs::create_dir_all(&backup_dir)
         .map_err(|e| format!("Could not prepare backup folder: {e}"))?;
@@ -1920,53 +1930,42 @@ fn commit_staged_swbf1(
             installed.push(entry);
         }
     }
-
-    let _ = busy::remove_dir_all(stage_dir);
     Ok(())
 }
 
-fn commit_staged_swbf2(
-    stage_dir: &Path,
-    content_root: &Path,
-    tools_dir: Option<&Path>,
-) -> Result<(), String> {
+/// The staged 2005 folder, when it is complete.
+fn verify_staged_swbf2(stage_dir: &Path, tools_dir: Option<&Path>) -> Result<PathBuf, String> {
     let tools = swbf2_tree::swbf2_tools(tools_dir)?;
     let staged_tree = swbf2_tree::locate(stage_dir)?;
     match swbf2_tree::inspect(&staged_tree.dir, &tools, None)? {
-        Swbf2Record::Complete => {}
-        other => {
-            return Err(format!(
-                "Prepared 2005 content could not be verified ({}). Your existing library was kept.",
-                other.reason()
-            ));
-        }
+        Swbf2Record::Complete => Ok(staged_tree.dir),
+        other => Err(format!(
+            "Prepared 2005 content could not be verified ({}). Your existing library was kept.",
+            other.reason()
+        )),
     }
+}
 
-    let live_container = content_root.join(GameFamily::Swbf2.as_str());
-    fs::create_dir_all(&live_container)
-        .map_err(|e| format!("Could not create {}: {e}", live_container.display()))?;
-    let live_dir = live_container.join(".content");
+fn swap_in_swbf2(stage_dir: &Path, staged: &Path, live_dir: &Path) -> Result<(), String> {
     let backup_dir = stage_dir.join(".old-swbf2");
 
     let had_live = live_dir.exists();
     if had_live {
-        busy::rename(&live_dir, &backup_dir).map_err(|e| {
+        busy::rename(live_dir, &backup_dir).map_err(|e| {
             format!(
                 "Could not move previous 2005 content aside ({e}). Your existing library was kept."
             )
         })?;
     }
 
-    if let Err(err) = busy::rename(&staged_tree.dir, &live_dir) {
+    if let Err(err) = busy::rename(staged, live_dir) {
         if had_live {
-            let _ = busy::rename(&backup_dir, &live_dir);
+            let _ = busy::rename(&backup_dir, live_dir);
         }
         return Err(format!(
             "Could not install prepared 2005 content ({err}). Your existing library was restored."
         ));
     }
-
-    let _ = busy::remove_dir_all(stage_dir);
     Ok(())
 }
 
@@ -2387,7 +2386,8 @@ mod tests {
         for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
             let other = if family == GameFamily::Swbf1 { GameFamily::Swbf2 } else { GameFamily::Swbf1 };
             let of_live = record(&live, family);
-            fs::write(&of_live, "the old library's").unwrap();
+            let old = r#"{"version":2,"whose":"the old library's"}"#;
+            fs::write(&of_live, old).unwrap();
             fs::write(record(&live, other), "the other game's").unwrap();
 
             // A rebuild that is refused leaves both records, until it is thrown away.
@@ -2396,7 +2396,7 @@ mod tests {
             let of_refused = record(&refused, family);
             fs::write(&of_refused, "a refused rebuild's").unwrap();
             assert!(commit(&refused, family).is_err());
-            assert_eq!(fs::read_to_string(&of_live).unwrap(), "the old library's");
+            assert_eq!(fs::read_to_string(&of_live).unwrap(), old);
             assert!(of_refused.is_file());
             assert!(discard_with_records(&refused, Some(&records)));
             assert!(!of_refused.exists() && of_live.is_file());
@@ -2449,6 +2449,34 @@ mod tests {
         let _ = fs::remove_dir_all(&outer);
     }
 
+    /// The 2005 library's folder is a link: the rebuild takes the link's place, and its record is
+    /// named after that, not after where the link led.
+    #[test]
+    fn the_record_follows_a_rebuild_that_takes_the_place_of_a_link() {
+        let tools = swbf2_tree::swbf2_tools(None).unwrap();
+        let outer = temp_root("linked-tree");
+        let (live, records, outside) = (outer.join("game-data"), outer.join("records"), outer.join("other drive"));
+        fs::create_dir_all(&records).unwrap();
+        fs::create_dir_all(live.join("swbf2")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("kept"), "x").unwrap();
+        let tree = family_dir(&live, GameFamily::Swbf2);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &tree).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"])
+            .arg(tree.components().collect::<PathBuf>()).arg(&outside).output().unwrap().status.success());
+        let stage = create_staging_dir(&live, GameFamily::Swbf2).unwrap();
+        write_invented_swbf2(&stage, &tools, tools.generation, true);
+        let of = |root: &Path| records.join(format!("{}.json", sound_health::key(root).unwrap()));
+        fs::write(of(&family_dir(&stage, GameFamily::Swbf2)), r#"{"version":2,"whose":"new"}"#).unwrap();
+        commit_staged_with_record(&stage, &live, GameFamily::Swbf2, None, Some(&records)).unwrap();
+        assert!(fs::read_to_string(of(&tree)).unwrap().contains("new"));
+        assert_eq!(sound_health::offered(&tree), None);
+        assert_eq!(fs::read_to_string(outside.join("kept")).unwrap(), "x");
+        let _ = fs::remove_dir_all(&outer);
+    }
+
     /// A rebuild whose note cannot be written is not moved into place, with Enhanced sound or without.
     /// It is kept, and goes in once the note can be.
     #[test]
@@ -2480,6 +2508,11 @@ mod tests {
             let taken = family_dir(&stage, family).join(if enhanced { sound_health::SOUND_NOTE } else { ".locks/.sound-record.json" });
             fs::create_dir_all(taken.join("held")).unwrap();
             let commit = || commit_staged_with_record(&stage, &live, family, None, Some(&records));
+            if family == GameFamily::Swbf1 && enhanced {
+                let _held = sound_health::lock(&records).unwrap();
+                assert!(commit().unwrap_err().contains("Could not lock"));
+                assert_eq!((whose(&live), whose(&stage)), ("old".into(), "new".into()));
+            }
             let error = commit().unwrap_err();
             assert!(error.contains("Your existing library was kept"), "{case}: {error}");
             assert_eq!((whose(&live), whose(&stage)), ("old".into(), "new".into()), "{case}");

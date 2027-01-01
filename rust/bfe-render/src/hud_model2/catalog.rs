@@ -113,6 +113,10 @@ pub struct Catalog {
     /// The language whose texts come first (a localized picture is named after it).
     pub language: String,
     languages: Vec<HashMap<u32, String>>,
+    // Keep the prepared table names so a change during play only reorders tables.
+    table_names: Vec<String>,
+    selected: String,
+    preferred: usize,
 }
 
 impl Catalog {
@@ -208,28 +212,10 @@ impl Catalog {
         if !(1..=32).contains(&paths.len()) {
             return Err("oversized or empty battle languages".into());
         }
-        let mut locales: Vec<_> = paths.into_iter().collect();
-        let exact = language.to_ascii_lowercase().replace('_', "-");
-        let requested = locale(language);
-        let base = requested.split('-').next().unwrap_or(&requested);
-        locales.sort_by_key(|(name, _)| {
-            let tag = locale(name);
-            let rank = if name.to_ascii_lowercase().replace('_', "-") == exact {
-                0
-            } else if tag == requested {
-                1
-            } else if tag == base {
-                2
-            } else if tag == "english" {
-                3
-            } else {
-                4
-            };
-            (rank, name.clone())
-        });
-        let language = locales.first().map(|(name, _)| name.to_ascii_lowercase()).unwrap_or_default();
+        let locales: Vec<_> = paths.into_iter().collect();
         let mut languages = Vec::with_capacity(locales.len());
         let mut budget: usize = 32 << 20;
+        let table_names = locales.iter().map(|(name, _)| name.clone()).collect();
         for (_, rel) in locales {
             let path = child(folder, &rel)?;
             let bytes = path.metadata().map_err(|e| e.to_string())?.len();
@@ -253,7 +239,9 @@ impl Catalog {
             }
             languages.push(table);
         }
-        Ok(Self { language, languages, ..Default::default() })
+        let mut catalog = Self { languages, table_names, ..Default::default() };
+        catalog.select_language(language);
+        Ok(catalog)
     }
 
     /// Pair untranslated menu captions with the selected languages by prepared ID.
@@ -274,7 +262,7 @@ impl Catalog {
             let mut candidates: HashMap<String, Option<String>> = HashMap::new();
             for (id, label) in &english {
                 let Some(value) = local.get(id).filter(|v| !v.trim().is_empty()) else { continue };
-                for (key, translation) in [(label.clone(), value.clone()), (label.to_uppercase(), bfe_text::upper(value))] {
+                for (key, translation) in [(label.clone(), value.clone()), (label.to_uppercase(), value.to_uppercase())] {
                     candidates.entry(key).and_modify(|previous| {
                         if previous.as_ref() != Some(&translation) { *previous = None; }
                     }).or_insert(Some(translation));
@@ -295,11 +283,48 @@ impl Catalog {
         );
     }
 
+    /// Switch prepared labels without reloading artwork or touching game state.
+    pub fn select_language(&mut self, code: &str) {
+        self.selected = code.to_owned();
+        let wanted = locale(code);
+        let base = wanted.split('-').next().unwrap_or(&wanted);
+        let rank = |name: &str| {
+            let tag = locale(name);
+            if name.eq_ignore_ascii_case(code) { 0 }
+            else if tag == wanted { 1 }
+            else if tag == base { 2 }
+            else if tag == "english" { 3 }
+            else { 4 }
+        };
+        self.preferred = self.table_names.iter().filter(|name| rank(name) < 3).count();
+        for i in 0..self.table_names.len() {
+            let next = (i..self.table_names.len()).min_by_key(|&j| {
+                let name = &self.table_names[j];
+                (rank(name), name)
+            }).unwrap_or(i);
+            self.table_names.swap(i, next);
+            self.languages.swap(i, next);
+        }
+        if let Some(name) = self.table_names.first() {
+            self.language = name.to_ascii_lowercase();
+        }
+    }
+
+    pub fn selected_language(&self) -> &str { &self.selected }
+
+    pub fn preferred(&self, key: &str) -> Option<&str> {
+        let id = text_id(key);
+        self.languages[..self.preferred].iter().find_map(|t| t.get(&id).map(String::as_str))
+    }
+
     pub fn localized(&self, key: &str) -> Option<&str> {
         let id = text_id(key);
-        self.languages
-            .iter()
-            .find_map(|locale| locale.get(&id).map(String::as_str))
+        let (i, label) = self.languages.iter().enumerate().find_map(|(i, table)| Some((i, table.get(&id)?.as_str())))?;
+        if i >= self.preferred && self.selected == super::language::active().code() {
+            Some(super::captions::caption(label))
+        } else {
+            Some(label)
+        }
     }
 }
 
@@ -328,6 +353,12 @@ mod tests {
         if let Some(dir) = std::env::var_os("BFE_TEST_LANGUAGE_DIR") {
             init_language_preference(Path::new(&dir));
             let expected = std::env::var("BFE_TEST_LANGUAGE_BEFORE").unwrap();
+            // A player without a saved choice keeps English. Only the question asks the system.
+            if !Path::new(&dir).join("text-language").exists() {
+                assert_eq!(message_locale().as_deref(), Some("en"));
+                crate::hud_model2::language::suggest_system_language();
+                assert!(!Path::new(&dir).join("text-language").exists());
+            }
             assert_eq!(message_locale().as_deref(), Some(expected.as_str()));
             let after = std::env::var("BFE_TEST_LANGUAGE_AFTER").unwrap();
             use crate::hud_model2::language;
@@ -337,10 +368,15 @@ mod tests {
         }
         let dir = std::env::temp_dir().join(format!("bfe-locale-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("text-language"), "en").unwrap();
-        for (before, after) in [("en", "fr"), ("fr", "de"), ("de", "en"), ("en", "en")] {
+        // Exercise the real Linux provider without changing the parent process's locale.
+        // Other platforms use OS preferences, so give the first child a known saved value.
+        #[cfg(not(target_os = "linux"))]
+        std::fs::write(dir.join("text-language"), "de").unwrap();
+        for (before, after) in [("de", "en"), ("en", "fr"), ("fr", "de"), ("de", "en")] {
             let result = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", TEST])
+                .env("LANGUAGE", "zz:de_AT.UTF-8:fr")
+                .env_remove("LC_ALL").env_remove("LC_MESSAGES").env("LANG", "es_ES.UTF-8")
                 .env("BFE_TEST_LANGUAGE_DIR", &dir)
                 .env("BFE_TEST_LANGUAGE_BEFORE", before)
                 .env("BFE_TEST_LANGUAGE_AFTER", after)
@@ -422,6 +458,25 @@ mod tests {
     }
 
     #[test]
+    fn switching_tables_keeps_prepared_wording_and_per_key_fallbacks() {
+        let mut catalog = Catalog {
+            languages: vec![
+                [(text_id("unit"), "Scout".into()), (text_id("mission"), "A long mission description.".into())].into(),
+                [(text_id("unit"), "Éclaireur".into())].into(),
+            ],
+            table_names: vec!["english".into(), "french".into()],
+            ..Default::default()
+        };
+        for (code, unit) in [("fr", "Éclaireur"), ("zh-Hant", "Scout"), ("en", "Scout"), ("fr", "Éclaireur")] {
+            catalog.select_language(code);
+            assert_eq!(catalog.selected_language(), code);
+            assert_eq!(catalog.localized("unit"), Some(unit));
+            assert_eq!(catalog.localized("mission"), Some("A long mission description."));
+            assert_eq!(catalog.preferred("mission").is_some(), code == "en");
+        }
+    }
+
+    #[test]
     fn fallback_applies_per_string_and_accepts_a_prepared_id() {
         let catalog = Catalog {
             layout: Layout::default(),
@@ -435,6 +490,7 @@ mod tests {
                 [(text_id("loom.row"), "Trame".into())].into(),
                 [(text_id("loom.edge"), "Hem".into())].into(),
             ],
+            ..Default::default()
         };
         assert_eq!(catalog.localized("LOOM.row"), Some("Trame"));
         assert_eq!(
