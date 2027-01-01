@@ -221,7 +221,7 @@ pub(super) fn sync_cells_badged(
 fn choice_labels(choices: &[(String, String)]) -> Vec<SharedString> {
     choices
         .iter()
-        .map(|(_, label)| SharedString::from(label.as_str()))
+        .map(|(_, label)| SharedString::from(caption(label)))
         .collect()
 }
 
@@ -1907,6 +1907,16 @@ pub(super) fn playlist_scenario_cell(title: &str, rule: &str, label: &str) -> St
 #[cfg(test)]
 mod tests {
     use super::playlist_scenario_cell;
+
+    #[test]
+    fn the_game_picker_names_the_games_in_the_chosen_language() {
+        let test = concat!(module_path!(), "::the_game_picker_names_the_games_in_the_chosen_language");
+        crate::app::text_language::in_language("ko", test, || {
+            let choice = |label: &str| (String::new(), label.to_owned());
+            let shown = super::choice_labels(&[choice("BATTLEFRONT (2004)"), choice("A mod of someone's")]);
+            assert_eq!(shown, ["배틀프론트(2004)", "A mod of someone's"]);
+        });
+    }
 
     #[test]
     fn named_playlist_entry_places_display_name_first() {

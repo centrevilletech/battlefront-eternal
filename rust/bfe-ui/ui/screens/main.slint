@@ -46,7 +46,7 @@ export component ThemePicker inherits Rectangle {
             width: max(178px, self.preferred-width);
             height: root.height;
             uppercase: false;
-            choices: ["Battlefront (2004)", "Battlefront II (2005)", "Eternal"];
+            choices: [Theme.localized("Battlefront (2004)"), Theme.localized("Battlefront II (2005)"), "Eternal"];
             current-index <=> root.current-index;
             open <=> root.open;
             selection-changed(idx) => { root.theme-selected(idx); }

@@ -348,7 +348,7 @@ fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut As
     let setup = &app.ia_setup;
     let picker = &setup.picker;
     let games = app.ia_game_picker_options();
-    let labels: Vec<SharedString> = games.iter().map(|(_, label)| SharedString::from(*label)).collect();
+    let labels: Vec<SharedString> = games.iter().map(|(_, label)| SharedString::from(super::text_language::caption(label))).collect();
     sync_rows(&models.games, &labels);
     ia.set_setup_game_index(games.iter().position(|(family, _)| *family == picker.family).unwrap_or(0) as i32);
 
