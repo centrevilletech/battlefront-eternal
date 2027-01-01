@@ -3674,7 +3674,7 @@ impl BattleController {
         if !self.scene.is_space || !matches!(self.authority, BattleAuthority::InstantAction { .. }) {
             return None;
         }
-        self.mission_screen.as_ref()?.screens.catalog.localized(bfe_battle_ui::battle2::ENTER_VEHICLE)
+        super::text_language::table_words(&self.mission_screen.as_ref()?.screens.catalog, bfe_battle_ui::battle2::ENTER_VEHICLE)
     }
 
     pub(super) fn set_pad_captions(&mut self, captions: [&'static str; 3], hints: Vec<String>) {

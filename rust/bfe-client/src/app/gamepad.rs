@@ -633,7 +633,7 @@ pub(super) struct Pad {
     rebind: Option<(bfe_family::GameFamily, bfe_interface::hotkeys::ControlContext, usize)>,
     browser: Option<browser::Browser>,
     battle_captions: Option<(usize, [&'static str; 3])>,
-    last_hint: Option<(Face, bool, u8, usize, usize)>,
+    last_hint: Option<(Face, bool, u8, usize, usize, usize)>,
     axes: [f32; 4],
     active: bool,
     pointer: bool,
@@ -1765,6 +1765,7 @@ impl StandaloneWindowApp {
             mode,
             self.pad.alphabet,
             self.pad.letter,
+            bfe_render::hud_model2::language::active().index(),
         );
         if self.pad.last_hint != Some(stamp) {
             ui.controller_confirm(a);

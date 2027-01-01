@@ -507,7 +507,11 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
         sync_rows(&models.tabs, &tabs_vec);
         model.set_active_tab(active_tab.into());
         model.set_selected_tab(selected_tab);
-        model.set_controls_heading(told(&controls_heading).into());
+        let heading = match controls_heading.strip_prefix("BUTTONS: ") {
+            Some(device) => say!("BUTTONS: {device}", device = caption(device)),
+            None => told(&controls_heading),
+        };
+        model.set_controls_heading(heading.into());
         sync_binding_entries(&models.binding_entries, &binding_entries);
         model.set_selected_binding(selected_binding);
         if base.id == super::page_updates::PAGE {
