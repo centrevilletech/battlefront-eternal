@@ -597,7 +597,7 @@ fn sync_view_to_model(
         }
         let label = super::text_language::caption(label);
         let shown = if look == 1 {
-            replace_whole_word_gog(&bfe_ui::format_label(label, false))
+            replace_whole_word_gog(&bfe_ui::format_label(label, false, text_language::code()))
         } else {
             label.to_uppercase()
         };
@@ -755,7 +755,7 @@ mod tests {
 
     #[test]
     fn preserves_uppercase_gog_in_title_case() {
-        let formatted = bfe_ui::format_label("GET IT ON GOG", false);
+        let formatted = bfe_ui::format_label("GET IT ON GOG", false, text_language::code());
         assert_eq!(replace_whole_word_gog(&formatted), "Get It On GOG");
     }
 
@@ -811,7 +811,7 @@ mod tests {
                         .iter()
                         .map(|label| {
                             let shown = if look == 1 {
-                                replace_whole_word_gog(&bfe_ui::format_label(label, false))
+                                replace_whole_word_gog(&bfe_ui::format_label(label, false, text_language::code()))
                             } else {
                                 label.to_uppercase()
                             };

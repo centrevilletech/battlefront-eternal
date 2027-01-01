@@ -7,10 +7,12 @@ publish = false
 description = "Battle renderer: the static world and soldiers drawn through glow"
 
 [dependencies]
+bfe-family = { path = "../bfe-family" }
 three = { path = "../three" }
 v8math = { path = "../v8math" }
 jsrt = { path = "../jsrt" }
 glow = "0.18"
+sys-locale = "0.3.2"
 image-webp = "=0.2.4"
 png = "0.18"
 serde = { version = "1", features = ["derive"] }

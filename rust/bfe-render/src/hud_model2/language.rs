@@ -25,13 +25,22 @@ impl Language {
 
     /// Parse only a selected dictionary. Returned references survive language changes.
     pub fn lookup(self, key: &str) -> Option<&'static str> {
-        type Dictionary = HashMap<String, String>;
-        static TABLES: [OnceLock<Dictionary>; ALL.len()] = [const { OnceLock::new() }; ALL.len()];
         if self.code == "en" { return None; }
+        self.table().get(key).filter(|v| !v.trim().is_empty()).map(String::as_str)
+    }
+
+    /// The English texts this catalogue translates.
+    pub fn keys(self) -> impl Iterator<Item = &'static str> {
+        self.table().keys().map(String::as_str)
+    }
+
+    fn table(self) -> &'static Dictionary {
+        static TABLES: [OnceLock<Dictionary>; ALL.len()] = [const { OnceLock::new() }; ALL.len()];
         TABLES[self.index].get_or_init(|| serde_json::from_str(self.raw).unwrap_or_default())
-            .get(key).filter(|v| !v.trim().is_empty()).map(String::as_str)
     }
 }
+
+type Dictionary = HashMap<String, String>;
 
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 static PREFERENCE: OnceLock<PathBuf> = OnceLock::new();
@@ -68,18 +77,59 @@ fn initial(path: &Path, default: Language) -> Language {
     }
 }
 
+// An explicit script is more specific than a region, e.g. zh-Hant-CN.
+fn match_locale(tag: &str) -> Option<Language> {
+    let tag = tag.split(['.', '@']).next()?.trim();
+    let mut parts = tag.split(['-', '_']);
+    let base = parts.next()?;
+    let code = if base.eq_ignore_ascii_case("zh") {
+        let mut traditional = false;
+        for part in parts {
+            if part.eq_ignore_ascii_case("Hans") { traditional = false; break; }
+            if part.eq_ignore_ascii_case("Hant") { traditional = true; break; }
+            if ["TW", "HK", "MO"].iter().any(|region| part.eq_ignore_ascii_case(region)) {
+                traditional = true;
+            }
+        }
+        if traditional { "zh-Hant" } else { "zh-Hans" }
+    } else {
+        base
+    };
+    ALL.iter().copied().find(|lang| lang.code.eq_ignore_ascii_case(code))
+}
+
+fn preferred(tags: impl IntoIterator<Item = impl AsRef<str>>) -> Language {
+    tags.into_iter().filter_map(|tag| match_locale(tag.as_ref())).find(|lang| lang.complete).unwrap_or(ALL[0])
+}
+
 pub fn init_language_preference(user_data: &Path) {
     let path = PREFERENCE.get_or_init(|| user_data.join("text-language"));
-    let default = ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter()
-        .filter_map(|key| std::env::var(key).ok()).find(|v| !v.is_empty())
-        .and_then(|v| available().find(|lang| v.split(['.', '@', '_', '-']).next() == Some(lang.code)))
-        .unwrap_or(ALL[0]);
-    preview(initial(path, default));
+    preview(initial(path, preferred(sys_locale::get_locales())));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_languages_follow_regions_scripts_and_preference_order() {
+        for (tag, code) in [
+            ("pt-PT", "pt"), ("pt_BR.UTF-8", "pt"), ("es-MX", "es"),
+            ("zh-TW", "zh-Hant"), ("zh-HK", "zh-Hant"), ("zh-Hant", "zh-Hant"),
+            ("zh-Hant-CN", "zh-Hant"), ("zh-Hans-TW", "zh-Hans"),
+            ("ZH_cn", "zh-Hans"), ("zh-SG", "zh-Hans"), ("zh-Hans", "zh-Hans"),
+            ("fr_CA@euro", "fr"), ("de-AT", "de"), ("uk-UA", "uk"),
+        ] {
+            assert_eq!(match_locale(tag).unwrap().code, code, "{tag}");
+        }
+        assert_eq!(preferred(["zz", "fr-CA", "de"]).code, "fr");
+        assert_eq!(preferred(["en", "fr"]).code, "en");
+        assert_eq!(preferred(["zz", "C"]).code, "en");
+        assert_eq!(preferred(std::iter::empty::<String>()).code, "en");
+        for unavailable in ALL.iter().filter(|l| !l.complete) {
+            assert_eq!(preferred([unavailable.code, "de"]).code, "de");
+        }
+    }
 
     #[test]
     fn only_complete_catalogues_are_offered() {

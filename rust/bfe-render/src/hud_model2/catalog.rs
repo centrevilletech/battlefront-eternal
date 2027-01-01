@@ -362,10 +362,11 @@ mod tests {
             return;
         }
         let dir = std::env::temp_dir().join(format!("bfe-locale-test-{}", std::process::id()));
-        for (before, after) in [("en", "fr"), ("fr", "de"), ("de", "en")] {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("text-language"), "en").unwrap();
+        for (before, after) in [("en", "fr"), ("fr", "de"), ("de", "en"), ("en", "en")] {
             let result = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", TEST])
-                .env("LC_ALL", "en")
                 .env("BFE_TEST_LANGUAGE_DIR", &dir)
                 .env("BFE_TEST_LANGUAGE_BEFORE", before)
                 .env("BFE_TEST_LANGUAGE_AFTER", after)

@@ -10,6 +10,7 @@ description = "Shared native page theme and Slint components"
 game = []
 
 [dependencies]
+bfe-family = { path = "../bfe-family" }
 slint.workspace = true
 
 [build-dependencies]
