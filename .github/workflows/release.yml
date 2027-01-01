@@ -710,3 +710,27 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.linux-x64.outputs.tag }}
         run: gh release upload "$TAG" release/macos-arm64-unsigned-build-input.tar.zst --repo "$GITHUB_REPOSITORY" --clobber
+
+  # Each job's time against its budget (build/ci/job-times.txt): a table in the summary and a
+  # warning for a job over its budget, new or missing. It starts when every other job has ended,
+  # so it never delays the release, and it never fails the run.
+  job-times:
+    name: Job times (not required)
+    needs: [tested, linux-x64, linux-arm64, windows, macos, release, release-macos]
+    if: ${{ !cancelled() }}
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: build/ci
+
+      - name: Each job's time against its budget
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 build/ci/job_times.py --workflow Release --event "${GITHUB_EVENT_NAME}" --self "Job times (not required)"
