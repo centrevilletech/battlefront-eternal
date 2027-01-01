@@ -997,22 +997,58 @@ fn a_2005_gap_from_the_server_to_him_moves_him_little() {
 }
 
 #[test]
-fn a_2004_weapon_acts_once_for_each_press_around_a_gap() { for plan in [Plan::Clean, Plan::Silent, Plan::Unheard, Plan::Unseen] { once_for_each_press(GameFamily::Swbf1, plan); } }
+fn a_2004_weapon_acts_once_for_each_press_around_a_gap_clean() { once_for_each_press(GameFamily::Swbf1, Plan::Clean); }
 #[test]
-fn a_2005_weapon_acts_once_for_each_press_around_a_gap() { for plan in [Plan::Clean, Plan::Silent, Plan::Unheard, Plan::Unseen] { once_for_each_press(GameFamily::Swbf2, plan); } }
+fn a_2004_weapon_acts_once_for_each_press_around_a_gap_silent() { once_for_each_press(GameFamily::Swbf1, Plan::Silent); }
+#[test]
+fn a_2004_weapon_acts_once_for_each_press_around_a_gap_unheard() { once_for_each_press(GameFamily::Swbf1, Plan::Unheard); }
+#[test]
+fn a_2004_weapon_acts_once_for_each_press_around_a_gap_unseen() { once_for_each_press(GameFamily::Swbf1, Plan::Unseen); }
+#[test]
+fn a_2005_weapon_acts_once_for_each_press_around_a_gap_clean() { once_for_each_press(GameFamily::Swbf2, Plan::Clean); }
+#[test]
+fn a_2005_weapon_acts_once_for_each_press_around_a_gap_silent() { once_for_each_press(GameFamily::Swbf2, Plan::Silent); }
+#[test]
+fn a_2005_weapon_acts_once_for_each_press_around_a_gap_unheard() { once_for_each_press(GameFamily::Swbf2, Plan::Unheard); }
+#[test]
+fn a_2005_weapon_acts_once_for_each_press_around_a_gap_unseen() { once_for_each_press(GameFamily::Swbf2, Plan::Unseen); }
 
 #[test]
-fn a_2004_press_made_in_a_gap_acts_once() { for plan in [Plan::Silent, Plan::Unheard, Plan::Unseen] { press_in_the_gap(GameFamily::Swbf1, plan); } }
+fn a_2004_press_made_in_a_gap_acts_once_silent() { press_in_the_gap(GameFamily::Swbf1, Plan::Silent); }
 #[test]
-fn a_2005_press_made_in_a_gap_acts_once() { for plan in [Plan::Silent, Plan::Unheard, Plan::Unseen] { press_in_the_gap(GameFamily::Swbf2, plan); } }
+fn a_2004_press_made_in_a_gap_acts_once_unheard() { press_in_the_gap(GameFamily::Swbf1, Plan::Unheard); }
 #[test]
-fn a_2004_rifle_taken_in_a_gap_shows_each_round_once() { for plan in [Plan::Silent, Plan::Unheard, Plan::Unseen] { rounds_in_the_gap(GameFamily::Swbf1, plan); } }
+fn a_2004_press_made_in_a_gap_acts_once_unseen() { press_in_the_gap(GameFamily::Swbf1, Plan::Unseen); }
 #[test]
-fn a_2005_rifle_taken_in_a_gap_shows_each_round_once() { for plan in [Plan::Silent, Plan::Unheard, Plan::Unseen] { rounds_in_the_gap(GameFamily::Swbf2, plan); } }
+fn a_2005_press_made_in_a_gap_acts_once_silent() { press_in_the_gap(GameFamily::Swbf2, Plan::Silent); }
 #[test]
-fn a_2004_rifle_held_through_a_gap_shows_what_the_server_fires() { for plan in [Plan::Silent, Plan::Unheard, Plan::Unseen] { rounds_of_an_old_hold(GameFamily::Swbf1, plan); } }
+fn a_2005_press_made_in_a_gap_acts_once_unheard() { press_in_the_gap(GameFamily::Swbf2, Plan::Unheard); }
 #[test]
-fn a_2005_rifle_held_through_a_gap_shows_what_the_server_fires() { for plan in [Plan::Silent, Plan::Unheard, Plan::Unseen] { rounds_of_an_old_hold(GameFamily::Swbf2, plan); } }
+fn a_2005_press_made_in_a_gap_acts_once_unseen() { press_in_the_gap(GameFamily::Swbf2, Plan::Unseen); }
+#[test]
+fn a_2004_rifle_taken_in_a_gap_shows_each_round_once_silent() { rounds_in_the_gap(GameFamily::Swbf1, Plan::Silent); }
+#[test]
+fn a_2004_rifle_taken_in_a_gap_shows_each_round_once_unheard() { rounds_in_the_gap(GameFamily::Swbf1, Plan::Unheard); }
+#[test]
+fn a_2004_rifle_taken_in_a_gap_shows_each_round_once_unseen() { rounds_in_the_gap(GameFamily::Swbf1, Plan::Unseen); }
+#[test]
+fn a_2005_rifle_taken_in_a_gap_shows_each_round_once_silent() { rounds_in_the_gap(GameFamily::Swbf2, Plan::Silent); }
+#[test]
+fn a_2005_rifle_taken_in_a_gap_shows_each_round_once_unheard() { rounds_in_the_gap(GameFamily::Swbf2, Plan::Unheard); }
+#[test]
+fn a_2005_rifle_taken_in_a_gap_shows_each_round_once_unseen() { rounds_in_the_gap(GameFamily::Swbf2, Plan::Unseen); }
+#[test]
+fn a_2004_rifle_held_through_a_gap_shows_what_the_server_fires_silent() { rounds_of_an_old_hold(GameFamily::Swbf1, Plan::Silent); }
+#[test]
+fn a_2004_rifle_held_through_a_gap_shows_what_the_server_fires_unheard() { rounds_of_an_old_hold(GameFamily::Swbf1, Plan::Unheard); }
+#[test]
+fn a_2004_rifle_held_through_a_gap_shows_what_the_server_fires_unseen() { rounds_of_an_old_hold(GameFamily::Swbf1, Plan::Unseen); }
+#[test]
+fn a_2005_rifle_held_through_a_gap_shows_what_the_server_fires_silent() { rounds_of_an_old_hold(GameFamily::Swbf2, Plan::Silent); }
+#[test]
+fn a_2005_rifle_held_through_a_gap_shows_what_the_server_fires_unheard() { rounds_of_an_old_hold(GameFamily::Swbf2, Plan::Unheard); }
+#[test]
+fn a_2005_rifle_held_through_a_gap_shows_what_the_server_fires_unseen() { rounds_of_an_old_hold(GameFamily::Swbf2, Plan::Unseen); }
 
 #[test]
 fn a_2004_soldier_on_a_clean_link_is_where_the_server_has_him() { poor(GameFamily::Swbf1, Plan::Clean); }
