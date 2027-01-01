@@ -62,6 +62,7 @@ FILES = [
     "build/ci/emit-mir.py",
     "build/ci/quick.sh",
     "build/ci/windows.sh",
+    "build/ci/windows-app.sh",
     "build/ci/linux-arm64-app.sh",
     "build/ci/macos-package.sh",
 ]

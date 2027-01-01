@@ -120,8 +120,8 @@ if wants programs; then
 fi
 
 # The script runtime must give the same bits with the optimizer on: its tests run in
-# release as well (exceptional arithmetic, the differential corpus, hostile bounds). CI runs
-# them in the app's job, which builds in release anyway (BFE_CI_SCRIPT_RELEASE=0 here).
+# release as well (exceptional arithmetic, the differential corpus, hostile bounds), in the units
+# part (BFE_CI_SCRIPT_RELEASE=0 leaves them out).
 if [[ -f "rust/bfe-script/Cargo.toml" && "${BFE_CI_SCRIPT_RELEASE:-1}" != 0 ]] && wants units; then
   echo "==> Step 1b: bfe-script tests in release"
   cargo test --manifest-path "${manifest}" --locked --target "${target}" --release -p bfe-script

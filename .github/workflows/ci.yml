@@ -272,8 +272,6 @@ jobs:
         shell: bash
         env:
           CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
-          # The script runtime's release tests run in windows-app, which builds in release.
-          BFE_CI_SCRIPT_RELEASE: "0"
         run: bash build/ci/windows.sh ${{ matrix.part }}
 
       # Both parts build the dependencies alike (the same crates, the same features): one saves them.
@@ -302,7 +300,8 @@ jobs:
         run: bash build/ci/install-rust.sh --minimal
 
       # On main the app builds what the release ships, with the release build's dependencies. A pull
-      # request's build has other settings (below), which those dependencies do not match.
+      # request's build has other settings (build/ci/windows-app.sh), which those dependencies do
+      # not match.
       - name: Restore compiled release dependencies
         if: ${{ github.event_name != 'pull_request' }}
         uses: ./.github/actions/restore-release-deps
@@ -310,29 +309,11 @@ jobs:
           name: windows-x64
           target: x86_64-pc-windows-msvc
 
-      # A pull request's build has the release profile's optimisation without its link-time
-      # optimisation, which takes three times as long; main builds the programs as they ship.
-      # Both programs are built without any test dependency's features.
+      # Both programs are built without any test dependency's features. The script runtime's tests
+      # in release run in the units job, as this job is the longer one on a pull request.
       - name: Build release client and server for the Windows app smoke
         shell: bash
-        env:
-          CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'true' }}
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '1' }}
-        run: |
-          cargo build --manifest-path rust/Cargo.toml --locked --release --target x86_64-pc-windows-msvc \
-            -p bfe-client -p bfe-server --bin bfe-client --bin bfeserver
-          version="$(rust/target/x86_64-pc-windows-msvc/release/bfeserver.exe --version)"
-          echo "bfeserver version: ${version}"
-          [[ "${version}" == bfeserver* ]]
-
-      # The script runtime must give the same bits with the optimizer on (build/ci/windows.sh):
-      # here rather than in the tests' job, the longest of the run, as this job builds in release.
-      - name: bfe-script tests in release
-        shell: bash
-        env:
-          CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'true' }}
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '1' }}
-        run: cargo test --manifest-path rust/Cargo.toml --locked --release --target x86_64-pc-windows-msvc -p bfe-script
+        run: bash build/ci/windows-app.sh ${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
 
       - name: Install pinned and hash-checked Mesa llvmpipe
         shell: pwsh
