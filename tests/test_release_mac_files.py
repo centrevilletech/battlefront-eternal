@@ -11,10 +11,14 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
 from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+import zero_retry  # noqa: E402
 
 spec = importlib.util.spec_from_file_location('release_mac_files', Path(__file__).parents[1] / 'build/ci/release-mac-files.py')
 script = importlib.util.module_from_spec(spec)
@@ -138,7 +142,10 @@ class ReleaseMacFilesTest(unittest.TestCase):
         """The release's Mac build as the release host serves it: the disk image under the site's
         name, the update payload, the record and its signature. Returns the record."""
         folder = self.site / f'preview-{number}'
-        shutil.rmtree(folder, ignore_errors=True)
+        if folder.exists():
+            # The site's server may still be sending a file the script gave up on: Windows keeps it
+            # until then.
+            zero_retry.rmtree(folder)
         folder.mkdir()
         image, payload = f'disk image {number}'.encode(), f'update payload {number}'.encode()
         (folder / 'Battlefront-Eternal-macos-arm64.dmg').write_bytes(image)
