@@ -106,6 +106,21 @@ impl ChatMessage {
     }
 }
 
+/// Keep submitted text, command routing and the displayed line in agreement.
+/// An invisible mark inside a private command must not turn it into public chat.
+pub fn visible_chat(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.chars().any(bfe_text::hidden) {
+        return text.into();
+    }
+    text.chars().filter_map(|c| {
+        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+            Some(' ')
+        } else {
+            (!bfe_text::hidden(c)).then_some(c)
+        }
+    }).collect::<String>().into()
+}
+
 /// Bounded 8-message chat log with control-character stripping (`ChatLog`).
 #[derive(Clone, Debug, Default)]
 pub struct ChatLog {
@@ -144,13 +159,7 @@ impl ChatLog {
         now_ms: f64,
     ) -> Option<ChatMessage> {
         let channel = ChatChannel::from_str_name(channel_name)?;
-        let clean_text: String = text.chars().filter_map(|c| {
-            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
-                Some(' ')
-            } else {
-                (!bfe_text::hidden(c)).then_some(c)
-            }
-        }).collect();
+        let clean_text = visible_chat(text);
         let trimmed: String = clean_text.trim().chars().take(CHAT_LIMIT).collect();
         if trimmed.is_empty() {
             return None;
@@ -286,9 +295,10 @@ impl ChatController {
             match code {
                 "Enter" | "NumpadEnter" => {
                     if let Some(ch) = self.active_channel.take() {
-                        let text = self.draft.trim().to_string();
+                        let visible = visible_chat(&self.draft);
+                        let text = visible.trim();
                         if !text.is_empty() {
-                            send(ch, &text);
+                            send(ch, text);
                         }
                     }
                     self.draft.clear();
@@ -421,6 +431,18 @@ mod transport_tests {
         }
         let shown: Vec<_> = log.visible_messages(false, 29_000.).iter().map(|m| m.text.as_str()).collect();
         assert_eq!(shown, ["2", "3", "4", "5", "6", "7", "8", "9"]);
+    }
+
+    #[test]
+    fn submitted_chat_matches_the_visible_line() {
+        let mut chat = ChatController::new("Player");
+        let mut sent = Vec::new();
+        for input in ["/rep\u{200b}ort 12 aim", "Café ที่\u{202e}", "\u{2066}"] {
+            chat.handle_key("KeyT", false, false, true, 0.);
+            chat.draft = input.into();
+            chat.handle_key_with_send("Enter", false, false, true, |_, text| sent.push(text.to_owned()));
+        }
+        assert_eq!(sent, ["/report 12 aim", "Café ที่"]);
     }
 
     #[test]
