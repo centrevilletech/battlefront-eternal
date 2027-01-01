@@ -11,6 +11,7 @@ resolves features over the crates it is given, and about 40 dependencies, sim am
 built with other features than before).
 
   units      the libraries' unit tests (--lib) and the doc tests (--doc)
+             (windows.sh runs the doc tests in its other part, where the libraries are built)
   programs   the programs' unit tests (--bins) and the integration tests (--test '*'), and the
              examples built as cargo test builds them (cargo build --profile test --examples,
              which cargo test's own example builds are)

@@ -5,9 +5,10 @@
 #   bash build/ci/windows.sh [all|units|programs]
 #
 # CI runs the two parts as jobs side by side, as build/ci/linux.sh does (the same crates in both,
-# so every crate is built with the same features): units runs the libraries' unit tests and doc
-# tests, programs the programs' unit tests, the integration tests, the examples' build and the CLI
-# startup smoke. With no argument (or all) both run.
+# so every crate is built with the same features): units runs the libraries' unit tests, programs
+# the programs' unit tests, the integration tests, the doc tests (they link the libraries as the
+# programs do, which units does not build), the examples' build and the CLI startup smoke. With no
+# argument (or all) both run.
 set -euo pipefail
 
 part="${1:-all}"
@@ -29,6 +30,33 @@ target="${CARGO_BUILD_TARGET:-x86_64-pc-windows-msvc}"
 # are not written were more than half of a 7.6 GB build folder.
 export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
 export CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-0}"
+
+# Use the pinned Rust toolchain's bundled LLD on x86_64-pc-windows-msvc test builds instead of
+# link.exe (matches the Linux x86_64 default). Keep a clean fallback if absent or overridden.
+if [[ "${target}" == x86_64-pc-windows-msvc && -z "${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER:-}" ]]; then
+  sysroot="$(rustc --print sysroot 2>/dev/null || true)"
+  if [[ -n "${sysroot}" ]]; then
+    if command -v cygpath >/dev/null 2>&1; then
+      sysroot="$(cygpath -m "${sysroot}")"
+    fi
+    rust_lld="${sysroot}/lib/rustlib/${target}/bin/rust-lld.exe"
+    if [[ -f "${rust_lld}" ]]; then
+      export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER="${rust_lld}"
+    fi
+  fi
+fi
+
+# On x86_64-pc-windows-msvc, rustc still passes /DEBUG to the linker even when debug=0, writing
+# a .pdb beside every test executable. Suppress unused PDB generation when debug info is off
+# (panic file:line locations stay in the binary). Set BFE_CI_WINDOWS_PDB=1 to keep PDBs.
+if [[ "${target}" == x86_64-pc-windows-msvc && "${CARGO_PROFILE_DEV_DEBUG}" == "0" && "${CARGO_PROFILE_TEST_DEBUG}" == "0" && "${BFE_CI_WINDOWS_PDB:-0}" == "0" ]]; then
+  case " ${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS:-} " in
+    *" /DEBUG:"* | *"link-arg=/DEBUG:"*) ;;
+    *)
+      export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS:+${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS} }-C link-arg=/DEBUG:NONE"
+      ;;
+  esac
+fi
 
 # The programs without any test dependency's features are built by the app's own CI job.
 echo "==> Step 1: Running device-independent Windows crate tests (${target})"
@@ -75,13 +103,13 @@ done
 
 # The test programs run side by side once they are built (build/ci/run-tests.py).
 if wants units; then
-  "${python}" build/ci/run-tests.py --doc -- --manifest-path "${manifest}" --locked --target "${target}" \
+  "${python}" build/ci/run-tests.py -- --manifest-path "${manifest}" --locked --target "${target}" \
     "${test_pkg_args[@]}" --lib
 fi
 if wants programs; then
   # The examples are built as cargo test builds them (it runs none), even after a failed test.
   tests_status=0
-  "${python}" build/ci/run-tests.py -- --manifest-path "${manifest}" --locked --target "${target}" \
+  "${python}" build/ci/run-tests.py --doc -- --manifest-path "${manifest}" --locked --target "${target}" \
     "${test_pkg_args[@]}" --bins --test '*' || tests_status=$?
   cargo build --manifest-path "${manifest}" --locked --target "${target}" "${test_pkg_args[@]}" \
     --profile test --examples
