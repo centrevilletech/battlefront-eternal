@@ -60,6 +60,12 @@ fn json<T: DeserializeOwned>(path: &Path, limit: usize) -> Result<T, String> {
     serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
 
+/// What a text says below its first line.
+fn below_title(text: &str) -> Option<String> {
+    let text = text.replace("\r\n", "\n");
+    text.split_once('\n').map(|(_, rest)| rest.trim().to_owned()).filter(|rest| !rest.is_empty())
+}
+
 pub fn text_id(key: &str) -> u32 {
     if key.len() == 8 {
         if let Ok(n) = u32::from_str_radix(key, 16) {
@@ -260,16 +266,25 @@ impl Catalog {
         let mut result = std::array::from_fn(|_| HashMap::new());
         for (i, name) in names.into_iter().enumerate() {
             let Ok(local) = read(name) else { continue };
-            let mut candidates: HashMap<String, Option<String>> = HashMap::new();
+            type Pairs = HashMap<String, Option<String>>;
+            fn pair(pairs: &mut Pairs, key: String, translation: String) {
+                pairs.entry(key).and_modify(|previous| {
+                    if previous.as_ref() != Some(&translation) { *previous = None; }
+                }).or_insert(Some(translation));
+            }
+            let (mut candidates, mut descriptions) = (Pairs::new(), Pairs::new());
             for (id, label) in &english {
                 let Some(value) = local.get(id).filter(|v| !v.trim().is_empty()) else { continue };
-                for (key, translation) in [(label.clone(), value.clone()), (label.to_uppercase(), value.to_uppercase())] {
-                    candidates.entry(key).and_modify(|previous| {
-                        if previous.as_ref() != Some(&translation) { *previous = None; }
-                    }).or_insert(Some(translation));
+                pair(&mut candidates, label.clone(), value.clone());
+                pair(&mut candidates, label.to_uppercase(), value.to_uppercase());
+                // A map's or a mode's description stands below its title, and menus show the two apart.
+                if let (Some(label), Some(value)) = (below_title(label), below_title(value)) {
+                    pair(&mut descriptions, label, value);
                 }
             }
-            result[i] = candidates.into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
+            let known = |pairs: Pairs| pairs.into_iter().filter_map(|(k, v)| Some((k, v?)));
+            result[i] = known(descriptions).collect();
+            result[i].extend(known(candidates));
         }
         Ok(result)
     }
@@ -439,15 +454,34 @@ mod tests {
         std::fs::create_dir_all(&hud).unwrap();
         for (file, contents) in [
             ("presentation.json", r#"{"languages":{"english":"en.json","french":"fr.json"}}"#),
-            ("en.json", r#"{"1":"Sample A","2":"Sample B","3":"Sample B"}"#),
-            ("fr.json", r#"{"1":"Exemple A","2":"B1","3":"B2"}"#),
+            ("en.json", r#"{"1":"Sample A","2":"Sample B","3":"Sample B","4":"Bay\r\nHold the tide.\r\n","5":"Cove\nRow."}"#),
+            ("fr.json", r#"{"1":"Exemple A","2":"B1","3":"B2","4":"Baie\nTenez la marée.","5":"Crique"}"#),
         ] { std::fs::write(hud.join(file), contents).unwrap(); }
         let [fr, de] = Catalog::menu_translations(&root, ["fr", "de"]).unwrap();
         assert_eq!(fr.get("Sample A").map(String::as_str), Some("Exemple A"));
         assert_eq!(fr.get("SAMPLE A").map(String::as_str), Some("EXEMPLE A"));
         assert!(!fr.contains_key("Sample B"));
+        assert_eq!(fr.get("Hold the tide.").map(String::as_str), Some("Tenez la marée."));
+        assert!(!fr.contains_key("Row."), "a translation without a line below its title says nothing of it");
         assert!(de.is_empty());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires BFE_CONTENT_DIR, a prepared 2005 game"]
+    fn every_prepared_map_description_has_its_translations() {
+        let root = std::path::PathBuf::from(std::env::var_os("BFE_CONTENT_DIR").unwrap());
+        let english = Catalog::open_languages(&root, "english").unwrap();
+        let codes = ["de", "fr", "es", "it"];
+        let tables = Catalog::menu_translations(&root, codes).unwrap();
+        let (mut checked, mut missing) = (0, Vec::new());
+        for map in std::fs::read_dir(root.join("maps")).unwrap().flatten() {
+            let map = map.file_name().into_string().unwrap();
+            let Some(line) = english.localized(&format!("mapname.description.{map}")).and_then(below_title) else { continue };
+            checked += 1;
+            missing.extend(codes.iter().zip(&tables).filter(|(_, table)| !table.contains_key(&line)).map(|(code, _)| format!("{map} {code}")));
+        }
+        assert!(checked > 15 && missing.is_empty(), "{checked} maps, without a translation: {missing:?}");
     }
 
     #[test]
