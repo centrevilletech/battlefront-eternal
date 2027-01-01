@@ -291,6 +291,7 @@ impl Resident {
     ) -> Option<(Frame, CommandEncoder)> {
         // A resized reticle can keep its handle. One binding per image
         // means replacement invalidates both map and mask references.
+        images.upload_glyphs(device, queue);
         for handle in images.replaced() {
             self.bindings.remove(&handle);
         }

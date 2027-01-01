@@ -6,35 +6,10 @@ use bfe_battle_ui::spawn::{
     place_map_labels, MapLabel, MapLabels, MapPost, MapProjection, MapView, SpawnMapMetrics, SpawnPostEntry,
 };
 use bfe_shell::page::SpawnLayout;
-use std::sync::OnceLock;
 
-/// The labels' face (battle.slint), as the boxes are measured.
-fn face() -> Option<&'static fontdue::Font> {
-    static FACE: OnceLock<Option<fontdue::Font>> = OnceLock::new();
-    FACE.get_or_init(|| {
-        fontdue::Font::from_bytes(
-            include_bytes!("../../../assets/fonts/saira-500.ttf").as_slice(),
-            fontdue::FontSettings::default(),
-        )
-        .ok()
-    })
-    .as_ref()
-}
-
-/// A label's width in font sizes, letter spacing included. A letter the face
-/// does not have is drawn by another font and is given a whole em.
+/// A label's width in font sizes, letter spacing included, in the labels' face (battle.slint).
 pub(super) fn measure(text: &str) -> f64 {
-    text.chars()
-        .map(|c| {
-            let advance = match face() {
-                Some(face) if face.lookup_glyph_index(c) != 0 => {
-                    f64::from(face.metrics(c, 100.).advance_width) / 100.
-                }
-                _ => 1.,
-            };
-            advance + TRACKING
-        })
-        .sum()
+    bfe_text::width(text, 500, TRACKING)
 }
 
 /// The name a post's label shows: never the post's system name (post_names

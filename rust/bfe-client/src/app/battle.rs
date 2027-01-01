@@ -2993,6 +2993,11 @@ impl BattleController {
         self.height = interface_height(new_size[0] as f64, new_size[1] as f64);
         self.pause_page.blur.resize(new_size)?;
         self.scene.resize(new_size, make_gl)?;
+        let hud = &mut self.scene.bridge.hud_model.fonts;
+        let screen = self.mission_screen.as_mut().map(|screen| &mut screen.art.fonts);
+        for own in hud.iter_mut().chain(screen.into_iter().flatten()).filter_map(|font| font.own.as_mut()) {
+            own.unit = f64::from(new_size[1]) / 768.;
+        }
         if let Some(screen) = &mut self.mission_screen {
             screen.resize_fonts(&mut self.scene.bridge, new_size);
         }
@@ -4893,6 +4898,7 @@ impl BattleController {
         } else {
             None
         };
+        bfe_text::begin_frame();
         self.scene.bridge.hud_model.batch.track_anchors = eyes.is_some();
         let players = name_tags::players(self, &view, !overlay_active && !mission_entry, eyes.as_ref());
         let tags = players.project(&view, eyes.as_mut());

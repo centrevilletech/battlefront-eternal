@@ -15,27 +15,49 @@ where
     C: slint::ComponentHandle,
     for<'a> Theme<'a>: slint::Global<'a, C>,
 {
+    follow_language(component);
     let theme = component.global::<Theme>();
     theme.on_sound_requested(sound);
     theme.on_format_label(|text, uppercase| format_label(&text, uppercase).into());
+}
+
+/// Give every text our own fonts for the scripts Saira lacks, before the computer's, with the
+/// Chinese, Japanese or Korean forms of the display language. Cheap to call on each frame: it
+/// acts on the first call and after a change of language.
+pub fn follow_language<C>(component: &C)
+where
+    C: slint::ComponentHandle,
+    for<'a> Theme<'a>: slint::Global<'a, C>,
+{
+    use slint::fontique_011::{fontique::{Blob, GenericFamily}, shared_collection};
+    thread_local!(static SHOWN: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") });
+    let family = bfe_text::cjk_family();
+    component.global::<Theme>().set_spaced(if bfe_text::language() == "th" { 0. } else { 1. });
+    let shown = SHOWN.replace(family);
+    if shown == family {
+        return;
+    }
+    let mut fonts = shared_collection();
+    if shown.is_empty() {
+        for (_, font) in bfe_text::SMALL {
+            fonts.register_fonts(Blob::new(std::sync::Arc::new(font)), None);
+        }
+        // Mapped when a text first has such a character.
+        fonts.load_fonts_from_paths(bfe_text::cjk_file());
+    }
+    let ours: Vec<_> = bfe_text::SMALL_FAMILIES.into_iter().chain([family]).filter_map(|name| fonts.family_id(name)).collect();
+    for generic in [GenericFamily::SansSerif, GenericFamily::SystemUi] {
+        fonts.set_generic_families(generic, ours.iter().copied());
+    }
 }
 
 /// A button's label in its look's casing: upper case, or each word capitalized.
 /// Punctuation and whitespace are kept as they are.
 pub fn format_label(text: &str, uppercase: bool) -> String {
     if uppercase {
-        return text.to_uppercase();
+        return bfe_text::upper(text);
     }
-    let mut result = String::with_capacity(text.len());
-    let mut start = true;
-    for c in text.to_lowercase().chars() {
-        if start {
-            result.extend(c.to_uppercase());
-        } else {
-            result.push(c);
-        }
-        start = !c.is_alphanumeric() && c != '\'';
-    }
+    let result = bfe_text::title(text);
     // Initialisms the games write in capitals in their own menus.
     // "OS" for "Pop!_OS" in the exit row.
     const KEPT: [&str; 5] = ["CTF", "XL", "AI", "LAN", "OS"];

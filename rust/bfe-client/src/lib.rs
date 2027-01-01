@@ -25,6 +25,7 @@ pub mod audio;
 pub mod canvas;
 mod canopies;
 mod floor_shadow;
+mod glyph_page;
 mod lamps;
 pub mod generated_input;
 pub mod host;

@@ -1403,6 +1403,7 @@ mod tests {
         let fonts = std::array::from_fn(|_| bfe_render::interface::Font {
             height: 12.,
             glyphs: Default::default(),
+            own: None,
         });
         let mut art = super::super::ScreenArt::load(&Catalog::default(), fonts, 1, |_| unreachable!()).unwrap();
         art.insert("mesh.imp_weap_inf_rifle".into(), (10, 128, 55));

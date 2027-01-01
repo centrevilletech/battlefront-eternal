@@ -1530,6 +1530,9 @@ impl Prepared {
         for (i, (height, rows)) in self.fonts.iter().enumerate() {
             bridge.hud_model_font(i as u32, *height, rows);
         }
+        let mut fonts = std::mem::take(&mut bridge.hud_model.fonts);
+        bridge.hud_complete_fonts(&mut fonts, size[1])?;
+        bridge.hud_model.fonts = fonts;
         let mut labels = vec![0u32];
         for label in &self.labels[1..] {
             labels.push(bridge.hud_model_text(label, false));

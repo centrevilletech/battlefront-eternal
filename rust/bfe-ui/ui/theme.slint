@@ -20,6 +20,8 @@ export global Theme {
     in-out property <bool> french-text: false;
     in-out property <string> menu-theme: "eternal";
     // A key moved the selection and the pointer has not moved since: only the selected row is lit.
+    // 0 in a language that is not letterspaced: Thai, whose marks would count as letters.
+    in-out property <float> spaced: 1;
     in-out property <bool> keyboard-nav: false;
     in-out property <string> controller-confirm;
     // The pad's Back button glyph while a pad drives the menus ("" with keyboard and mouse).
@@ -137,8 +139,8 @@ export global Theme {
     out property <length> button-font-size: self.bf2 ? min(23px, max(15px, 2.2 * self.vh)) : 16px;
     out property <length> button-small-font-size: self.bf2 ? min(19px, max(14px, 1.9 * self.vh)) : min(18px, max(13px, 1.7 * self.vh));
     out property <int> button-weight: self.bf2 ? 800 : 700;
-    out property <float> button-tracking: self.bf2 ? 0.02 : self.bf1 ? 0.16 : 0.24;
-    out property <float> button-small-tracking: self.eternal ? 0.2 : self.button-tracking;
+    out property <float> button-tracking: self.spaced * (self.bf2 ? 0.02 : self.bf1 ? 0.16 : 0.24);
+    out property <float> button-small-tracking: self.eternal ? self.spaced * 0.2 : self.button-tracking;
     out property <length> button-chamfer: self.eternal ? 14px : 0px;
     out property <length> button-small-chamfer: self.eternal ? 10px : 0px;
     out property <length> button-radius: self.bf2 ? 999px : self.bf1 ? 3px : 0px;

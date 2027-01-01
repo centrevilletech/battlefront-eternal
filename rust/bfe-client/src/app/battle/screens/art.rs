@@ -72,7 +72,7 @@ pub struct ScreenArt {
     textures: HashMap<String, u32>,
     pub(super) assets: HashMap<u32, Asset>,
     /// The game's own HUD fonts.
-    pub(super) fonts: [Font; 4],
+    pub(in crate::app::battle) fonts: [Font; 4],
     pub(super) solid: u32,
 }
 
@@ -260,6 +260,7 @@ impl ScreenArt {
             Font {
                 height: line_height,
                 glyphs,
+                own: None,
             }
         };
         let fonts = [

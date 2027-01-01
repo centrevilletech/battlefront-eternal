@@ -87,9 +87,10 @@ impl Live {
         let buildings = scene.online.as_ref().map_or(&[][..], |r| r.hud.building_classes.as_slice());
         let names = super::view::Names::new(profile, classes, buildings, &screens.catalog);
         let bridge = &mut *scene.bridge;
-        let (fonts, font_atlas) = ScreenArt::hud_fonts(root, scene.size, &screens.catalog.layout, |w, h, rgba| {
+        let (mut fonts, font_atlas) = ScreenArt::hud_fonts(root, scene.size, &screens.catalog.layout, |w, h, rgba| {
             upload_rgba(bridge, w, h, rgba)
         })?;
+        bridge.hud_complete_fonts(&mut fonts, scene.size[1])?;
         let solid = upload_rgba(bridge, 1, 1, &[255; 4])?;
         let catalog = &mut screens.catalog;
         load_map_hud_catalog(root, map, catalog).map_err(|error| format!("map interface: {error}"))?;
