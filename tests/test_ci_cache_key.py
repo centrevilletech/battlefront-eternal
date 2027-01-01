@@ -51,7 +51,9 @@ class Tree:
         return path
 
     def digest(self, environment=None, run=None, target=None):
-        return cache_key.digest(self.root, target, environment or {}, run or tools())
+        # Cargo's home of its own, so that the machine's does not count.
+        environment = {"CARGO_HOME": str(self.root / "cargo-home"), **(environment or {})}
+        return cache_key.digest(self.root, target, environment, run or tools())
 
     def times(self):
         return {p: p.stat().st_mtime for p in self.root.rglob("*") if p.is_file() and not p.is_symlink()}
@@ -82,6 +84,32 @@ class DigestTest(unittest.TestCase):
         self.assertNotEqual(self.tree.digest({"RUSTC_WRAPPER": str(wrapper)}), named)
         with self.assertRaises(cache_key.Doubt):
             self.tree.digest({"RUSTC_WRAPPER": str(self.tree.root / "missing.sh")})
+
+    def test_a_wrapper_cargo_names_from_elsewhere_is_refused(self):
+        """Cargo's own variables and configuration name wrappers too: the digest saw only the
+        name, so a changed wrapper under it kept the key and a stale library was linked."""
+        wrapper = self.tree.write("wrap.sh", "exec \"$@\"\n")
+        for name in ("CARGO_BUILD_RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC",
+                     "RUSTC", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER"):
+            with self.assertRaises(cache_key.Doubt, msg=name):
+                self.tree.digest({name: str(wrapper)})
+        for place in ("rust/.cargo", ".cargo", "cargo-home"):
+            for file in ("config.toml", "config"):
+                for text in (f'[build]\nrustc-wrapper = "{wrapper}"\n', f'[build]\nrustc = "{wrapper}"\n',
+                             f'[build]\nrustc-workspace-wrapper = "{wrapper}"\n',
+                             f'[target.x86_64-unknown-linux-gnu]\nlinker = "{wrapper}"\n'):
+                    config = self.tree.write(f"{place}/{file}", text)
+                    with self.assertRaises(cache_key.Doubt, msg=f"{place}/{file}: {text}"):
+                        self.tree.digest()
+                    config.unlink()
+        self.assertEqual(self.tree.digest(), self.before)
+
+    def test_every_cargo_configuration_counts(self):
+        """Extensionless ones, the folders above the checkout's rust/ and Cargo's home."""
+        for place in ("rust/.cargo/config", ".cargo/config", "cargo-home/config.toml"):
+            config = self.tree.write(place, '[env]\nRUST_MIN_STACK = "8388608"\n')
+            self.assertNotEqual(self.tree.digest(), self.before, place)
+            config.unlink()
 
     def test_flags_runner_target_profile_and_compiler_change_it(self):
         self.assertNotEqual(self.tree.digest({"RUSTFLAGS": "--cfg flag"}), self.before)
@@ -140,7 +168,7 @@ class SettleTest(unittest.TestCase):
         self.directory.cleanup()
 
     def settle(self):
-        return cache_key.settle(self.tree.root, None, {}, tools())
+        return cache_key.settle(self.tree.root, None, {"CARGO_HOME": str(self.tree.root / "cargo-home")}, tools())
 
     def refused(self):
         before = self.tree.times()

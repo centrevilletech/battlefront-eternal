@@ -12,7 +12,8 @@ digest of:
 - the toolchain: the pin and `rustc -Vv` and `cargo -V` as the build runs them, in rust/ and at
   the repository root (the Mac package is built from there);
 - the target triple and the runner (operating system, processor, image and its version);
-- the Cargo configuration files, the workspace manifest's [profile] and [patch] tables, and the
+- every Cargo configuration file a build in rust/ reads (rust/, every folder above it and Cargo's
+  home, with and without .toml), the workspace manifest's [profile] and [patch] tables, and the
   flag variables set when the cache is restored;
 - the compiler wrappers and the scripts that set wrappers, flags or profile variables (FILES, by
   name, so that a change of an unrelated script keeps the caches), this file and the pruner;
@@ -26,8 +27,9 @@ digest of:
 
 Any doubt is an error (exit status 1, nothing printed on standard output): a symbolic link, a
 junction or anything but plain files and folders in a patched crate, an unreadable file, a patched
-crate outside the checkout or with a build script, a compiler other than the pin. The callers then
-restore and save no compiled cache at all.
+crate outside the checkout or with a build script, a compiler other than the pin, a compiler,
+wrapper or linker named anywhere but RUSTC_WRAPPER and RUSTC_WORKSPACE_WRAPPER (whose files are
+hashed). The callers then restore and save no compiled cache at all.
 """
 import argparse
 import hashlib
@@ -70,6 +72,10 @@ FLAG = re.compile(r"^(RUSTFLAGS|RUSTDOCFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_ENCOD
                   r"|CC_.*|CXX_.*|CFLAGS_.*|CXXFLAGS_.*"
                   r"|MACOSX_DEPLOYMENT_TARGET|SDKROOT|PKG_CONFIG_.*)$")
 RUNNER = ("RUNNER_OS", "RUNNER_ARCH", "ImageOS", "ImageVersion")
+# A compiler, wrapper or linker named where the digest cannot hash what it runs: no compiled cache.
+UNHASHED = re.compile(r"^(RUSTC|CARGO_BUILD_RUSTC|CARGO_BUILD_RUSTC_WRAPPER|CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"
+                      r"|RUSTC_LINKER|CARGO_TARGET_.*_LINKER|CARGO_HOST_.*)$")
+UNHASHED_CONFIG = ("rustc", "rustc-wrapper", "rustc-workspace-wrapper")
 # A reparse point (a Windows junction or link), in st_file_attributes.
 REPARSE_POINT = 0x400
 INCLUDE_OUTSIDE = re.compile(rb"""(include(_str|_bytes)?!\s*\(\s*"[^"]*\.\.|#\[path\s*=\s*"[^"]*\.\.)""")
@@ -149,6 +155,29 @@ def patched_files(root=None):
     return sorted(files)
 
 
+def cargo_configs(root, environment):
+    """The Cargo configuration files a build in rust/ reads, as (name, contents): rust/ and every
+    folder above it, then Cargo's home. Any that names a compiler, wrapper or linker is refused."""
+    home = Path(environment.get("CARGO_HOME") or Path.home() / ".cargo")
+    places = [folder / ".cargo" for folder in [root / "rust", root, *root.parents]] + [home]
+    found = []
+    for place in places:
+        for name in ("config", "config.toml"):
+            path = place / name
+            if not path.is_file():
+                continue
+            data = path.read_bytes()
+            config = tomllib.loads(data.decode("utf-8"))
+            named = [key for key in UNHASHED_CONFIG if key in config.get("build", {})]
+            named += [f"target.{key}.linker" for key, table in config.get("target", {}).items()
+                      if isinstance(table, dict) and "linker" in table]
+            if named:
+                raise Doubt(f"{path} names {', '.join(named)}, which the digest cannot follow")
+            label = path.relative_to(root).as_posix() if root in path.parents else str(path)
+            found.append((label, hashlib.sha256(data).hexdigest()))
+    return found
+
+
 def tool(command, folder, toolchain):
     environment = dict(os.environ, RUSTUP_TOOLCHAIN=toolchain)
     result = subprocess.run(command, cwd=folder, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -177,6 +206,9 @@ def digest(root=None, target=None, environment=None, run=tool):
     root = root or ROOT
     environment = os.environ if environment is None else environment
     toolchain = pin(root)
+    named = sorted(name for name in environment if UNHASHED.match(name) and environment[name])
+    if named:
+        raise Doubt(f"{', '.join(named)} set, which the digest cannot follow")
     versions, host = compiler(root, toolchain, run)
     manifest = tomllib.loads((root / "rust" / "Cargo.toml").read_text(encoding="utf-8"))
     parts = {
@@ -187,6 +219,7 @@ def digest(root=None, target=None, environment=None, run=tool):
         "runner": {name: environment.get(name, "") for name in RUNNER},
         "manifest": {key: manifest.get(key) for key in ("profile", "patch")},
         "flags": {name: value for name, value in environment.items() if FLAG.match(name)},
+        "configs": cargo_configs(root, environment),
         "files": {},
         "wrappers": {},
         "patched": [],
