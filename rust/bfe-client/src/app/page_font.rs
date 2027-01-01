@@ -3,7 +3,8 @@ use bfe_render::interface::{Font, Glyph};
 use std::collections::HashMap;
 
 pub fn atlas(bytes: &[u8]) -> Result<(Vec<u8>, Font), String> {
-    let mut source = bfe_text::Raster::new(bytes).ok_or("unreadable page font")?;
+    let source = fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default())
+        .map_err(str::to_owned)?;
     // Coverage only: the texture reads it as white with this alpha.
     let mut pixels = vec![0; 1024 * 1024];
     let mut glyphs = HashMap::new();
@@ -14,7 +15,7 @@ pub fn atlas(bytes: &[u8]) -> Result<(Vec<u8>, Font), String> {
         0x2013, 0x2014, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2026,
     ]) {
         let ch = char::from_u32(code as u32).unwrap();
-        let m = source.draw(ch, 64.);
+        let (m, bitmap) = source.rasterize(ch, 64.);
         if x + m.width + 4 >= 1024 {
             x = 4;
             y += 92;
@@ -24,19 +25,19 @@ pub fn atlas(bytes: &[u8]) -> Result<(Vec<u8>, Font), String> {
         }
         for row in 0..m.height {
             for col in 0..m.width {
-                pixels[(y + row) * 1024 + x + col] = m.coverage[row * m.width + col];
+                pixels[(y + row) * 1024 + x + col] = bitmap[row * m.width + col];
             }
         }
         glyphs.insert(
             code,
             Glyph {
                 page: 0,
-                advance: f64::from(m.advance),
+                advance: m.advance_width as f64,
                 bounds: [
-                    f64::from(m.left),
-                    f64::from(m.top),
-                    f64::from(m.left) + m.width as f64,
-                    f64::from(m.top) + m.height as f64,
+                    m.xmin as f64,
+                    -(m.ymin as f64) - m.height as f64,
+                    (m.xmin + m.width as i32) as f64,
+                    -(m.ymin as f64),
                 ],
                 uv: [
                     x as f64 / 1024.,
@@ -68,20 +69,32 @@ mod tests {
         assert_eq!(pixels.len(), 1024 * 1024);
         assert!(pixels.iter().any(|&a| a > 0));
         assert!(font.glyphs[&0x2026].advance > 0.);
-        // Another reader of the same font places the same boxes, give or take the soft edge.
-        let bytes: &[u8] = include_bytes!("../../assets/fonts/saira-700.ttf");
-        let other = fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).unwrap();
-        for (&code, glyph) in &font.glyphs {
-            let m = other.metrics(char::from_u32(code.into()).unwrap(), 64.);
-            assert!((glyph.advance - f64::from(m.advance_width)).abs() < 0.01);
-            if m.width > 0 {
-                let [left, top, right, bottom] = glyph.bounds;
-                let [x, y] = [f64::from(m.xmin), -f64::from(m.ymin)];
-                let (w, h) = (m.width as f64, m.height as f64);
-                for (ours, theirs) in [(left, x), (right, x + w), (bottom, y), (top, y - h)] {
-                    assert!((ours - theirs).abs() <= 1., "{code}: {:?} {m:?}", glyph.bounds);
-                }
-            }
+    }
+
+    // English pages keep every pixel they had before the other alphabets came: these are the
+    // sums of preview 509's own pictures, widths and places, from its font files.
+    #[test]
+    fn english_letters_are_the_ones_of_preview_509_to_the_pixel() {
+        let sum = |bytes: &[u8]| {
+            let (pixels, font) = super::atlas(bytes).unwrap();
+            let codes = (32..=255u16).chain([0x2013, 0x2014, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2026]);
+            let places = codes.flat_map(|code| {
+                let g = &font.glyphs[&code];
+                let [l, t, r, b] = g.bounds;
+                [g.advance, l, t, r, b].map(|v| (v as f32).to_le_bytes())
+            });
+            places.flatten().chain(pixels).fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
+        };
+        for (bytes, before) in [
+            (include_bytes!("../../assets/fonts/saira-700.ttf").as_slice(), 0x5c68_083e),
+            (include_bytes!("../../assets/fonts/saira-900.ttf").as_slice(), 0x3f67_a63d),
+            (include_bytes!("../../assets/fonts/saira-800.ttf").as_slice(), 0xa542_63b9),
+            (include_bytes!("../../assets/fonts/saira-800-normal.ttf").as_slice(), 0x8342_9ccc),
+            (include_bytes!("../../assets/fonts/saira-400.ttf").as_slice(), 0xa4b4_895b),
+            (include_bytes!("../../assets/fonts/saira-600.ttf").as_slice(), 0x8f8c_4303),
+            (include_bytes!("../../assets/fonts/saira-500.ttf").as_slice(), 0x0163_390b),
+        ] {
+            assert_eq!(sum(bytes), before);
         }
     }
 
