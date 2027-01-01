@@ -343,3 +343,13 @@ fn the_source_reader_sees_what_a_page_would_show() {
     assert_eq!(unnamed("Part {n} of {}"), "Part {} of {}");
     assert!(on_a_page("{} is not set up.", false) && !on_a_page("options-controls", true) && on_a_page("SHOW MAP", true));
 }
+
+#[test]
+fn table_headings_draw_the_localized_mode_and_ping() {
+    for path in ["components/match-setup.slint", "screens/mp.slint"] {
+        let page = fs::read_to_string(crates().join("bfe-ui/ui").join(path)).unwrap();
+        for label in ["MODE", "PING"] {
+            assert!(!page.contains(&format!("label: \"{label}\"")), "{path} {label}");
+        }
+    }
+}

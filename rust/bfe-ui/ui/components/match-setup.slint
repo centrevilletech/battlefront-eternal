@@ -399,7 +399,7 @@ export component MatchSetup inherits Rectangle {
         property <length> era-need: root.eras.length * Theme.list-row-height + 8px;
         property <length> era-h: min(self.boxes-avail * 0.45, max(self.boxes-avail * 0.4, self.era-need));
         property <length> mode-h: max(0px, self.boxes-avail - self.era-h);
-        PanelHead { x: 0px; y: 0px; width: parent.width; label: "MODE"; }
+        PanelHead { x: 0px; y: 0px; width: parent.width; label: Theme.localized("MODE"); }
         Rectangle {
             x: 0px; y: Theme.field-height + root.field-gap; width: parent.width; height: parent.mode-h;
             background: Theme.bfe-panel-bg;
