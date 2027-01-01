@@ -319,6 +319,30 @@ mod tests {
     }
 
     #[test]
+    fn what_another_part_says_in_english_is_heard_whole_part_by_part_and_counted() {
+        let [french, german] = [language::ALL[1], language::ALL[2]];
+        assert_eq!((french.code(), german.code()), ("fr", "de"));
+        let hears = |lang: Language, key: &str| lang.lookup(key).unwrap().to_owned();
+        for lang in [french, german] {
+            // One of a counted thing, as the program's own English says it.
+            let key = "Left out {n} program files: Battlefront Eternal never runs programs from a mod.";
+            let one = told_in(lang, "Left out 1 program file: Battlefront Eternal never runs programs from a mod.");
+            assert_eq!(one, hears(lang, &format!("{key}|one")).replace("{n}", "1"));
+            assert_eq!(told_in(lang, &key.replace("{n}", "4")), hears(lang, key).replace("{n}", "4"));
+            // Values keep their own letters, a path's dots and all.
+            let text = "Game install is missing GameData/Data/_LVL_PC/core.lvl.";
+            assert_eq!(told_in(lang, text), hears(lang, "Game install is missing {file}.").replace("{file}", "GameData/Data/_LVL_PC/core.lvl"));
+            // Two sentences, and two lines.
+            let parts = ["This ZIP is damaged or incomplete: download it again.", "Keep it zipped."];
+            assert_eq!(told_in(lang, &parts.join(" ")), parts.map(|part| hears(lang, part)).join(" "));
+            assert_eq!(told_in(lang, &parts.join("\n")), parts.map(|part| hears(lang, part)).join("\n"));
+            assert_eq!(told_in(lang, "Archive is truncated."), hears(lang, DAMAGED_TEXT));
+            // What no catalogue holds stays as it was said.
+            assert_eq!(told_in(lang, "Quux frobnicated 7 zorbs."), "Quux frobnicated 7 zorbs.");
+        }
+    }
+
+    #[test]
     fn english_hears_every_part_of_the_program_unchanged() {
         language::preview(language::ALL[0]);
         assert_eq!(told("Anything at all."), "Anything at all.");
