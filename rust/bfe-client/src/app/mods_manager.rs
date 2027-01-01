@@ -249,7 +249,7 @@ fn fact(label: &str, value: impl Into<String>) -> Fact {
 /// The file and instructions are shared by Featured, the Downloads watch and Get and Join.
 fn zip_guide(entry: &CatalogueEntry, pick: &str) -> Option<String> {
     let (file, _) = entry.main_zip()?;
-    Some(format!("{}\n{file}\n{} Keep it zipped. {pick}", entry.version, entry.description))
+    Some(format!("{}\n{file}\n{} {} {}", entry.version, entry.description, super::text_language::caption("Keep it zipped."), super::text_language::caption(pick)))
 }
 
 pub(super) fn featured_guide(entry: &CatalogueEntry) -> Option<String> {
@@ -286,7 +286,7 @@ pub(super) fn package_fact(entry: &CatalogueEntry, parts: &[bfe_desktop::mods::M
         }
     }
     let mut line = if found.is_empty() {
-        "No package parts recognized.".to_string()
+        super::text_language::caption("No package parts recognized.").to_string()
     } else {
         say!("Found {names}.", names = found.join(", "))
     };
@@ -295,7 +295,8 @@ pub(super) fn package_fact(entry: &CatalogueEntry, parts: &[bfe_desktop::mods::M
     }
     let warn = !missing.is_empty() || releases.len() != 1 || !releases.contains(expected);
     if releases.len() > 1 {
-        line.push_str(" Main parts are from different releases. Preparation waits until they match.");
+        line.push(' ');
+        line.push_str(super::text_language::caption("Main parts are from different releases. Preparation waits until they match."));
     } else if let Some(other) = releases.first().filter(|v| **v != expected) {
         line.push(' ');
         line.push_str(&if other.is_empty() {
@@ -1352,13 +1353,13 @@ impl ModsManager {
             (false, false) => "Drop the ZIP here or select it in ADD A MOD.",
         };
         if let Some(text) = zip_guide(&w.entry, pick) {
-            return Some(("WAITING FOR THE MAIN ZIP".to_string(), text));
+            return Some((super::text_language::caption("WAITING FOR THE MAIN ZIP").to_string(), text));
         }
         let name = entry_display_name(&w.entry);
         let title = say!("WAITING FOR {name}", name = name.to_uppercase());
         let text = match &w.watch {
-            Some(_) => "Its page is open in your browser: download it there. It is picked up from your Downloads folder the moment it lands, or drop the file onto this window.".to_string(),
-            None => "Its page is open in your browser: download it there, then drop the file onto this window or choose it on ADD A MOD.".to_string(),
+            Some(_) => super::text_language::caption("Its page is open in your browser: download it there. It is picked up from your Downloads folder the moment it lands, or drop the file onto this window.").to_string(),
+            None => super::text_language::caption("Its page is open in your browser: download it there, then drop the file onto this window or choose it on ADD A MOD.").to_string(),
         };
         Some((title, text))
     }
@@ -2002,7 +2003,7 @@ impl ModsManager {
             let incomplete = inspection.warnings.iter().any(|warning| bfe_desktop::mods::is_failure(warning));
             let line = match (&installed.record.package_version, inspection.release.clone().filter(|_| !incomplete)) {
                 (Some(old), Some(new)) if old != &new => say!("Replaces the installed release ({old}) with release {new}.", old, new),
-                _ => "Replaces the copy installed now.".to_string(),
+                _ => super::text_language::caption("Replaces the copy installed now.").to_string(),
             };
             facts.push(fact("UPDATE", format!("{line} {}", super::text_language::caption("Your choices for it are kept."))));
         }
@@ -2034,7 +2035,7 @@ impl ModsManager {
         if !authors.is_empty() {
             facts.push(fact("AUTHORS", authors.join(", ")));
         } else {
-            facts.push(fact("AUTHORS", "Not named in its files"));
+            facts.push(fact("AUTHORS", super::text_language::caption("Not named in its files")));
         }
         let from = match source {
             Source::Path(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -2044,7 +2045,7 @@ impl ModsManager {
             facts.push(fact("FROM", from));
         }
         if inspection.impact == ModImpact::SimulationAffecting {
-            facts.push(fact("ONLINE", "Changes what a battle plays: on servers without it, it is turned off for you there."));
+            facts.push(fact("ONLINE", super::text_language::caption("Changes what a battle plays: on servers without it, it is turned off for you there.")));
         }
         warnings.extend(package_notes(&inspection.warnings, guided).cloned());
         if !inspection.left_out.is_empty() {
@@ -2064,7 +2065,7 @@ impl ModsManager {
     fn show_refusal(&mut self, reason: &str) {
         self.sheet = Some(Sheet::Message {
             eyebrow: "CAN'T ADD THIS".to_string(),
-            title: "This can't be installed".to_string(),
+            title: super::text_language::caption("This can't be installed").to_string(),
             text: reason.to_string(),
             error: true,
         });

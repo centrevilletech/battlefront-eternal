@@ -244,9 +244,19 @@ pub(super) fn drain(ui: &ModsUi, mgr: &mut ModsManager, keys_pressed: bool) -> O
     outcome
 }
 
-fn facts(list: &[Fact]) -> Vec<ModFact> {
+fn facts(list: &[Fact], named_mods: bool) -> Vec<ModFact> {
     list.iter()
-        .map(|f| ModFact { label: caption(&f.label).into(), value: told(&f.value).into(), warn: f.warn })
+        .map(|f| {
+            // On dependency and server sheets the heading is a mod name. Most
+            // values are already composed, or come straight from the author.
+            let label = if named_mods { f.label.as_str() } else { caption(&f.label) };
+            let value = match f.label.as_str() {
+                "NOTES" | "PROBLEM" | "OUT OF DATE" | "NOT PREPARED" | "TO UPDATE" |
+                "TO PREPARE" | "TO PREPARE AGAIN" | "NEEDS" if !named_mods => told(&f.value).into(),
+                _ => f.value.as_str().into(),
+            };
+            ModFact { label: label.into(), value, warn: f.warn }
+        })
         .collect()
 }
 
@@ -294,9 +304,12 @@ fn load_picture(path: &Path) -> Option<Image> {
     Some(Image::from_rgba8(buffer))
 }
 
+fn set_message(current: SharedString, next: &str, set: impl FnOnce(SharedString)) {
+    set_text(current, &told(next), set);
+}
+
 fn set_text(current: SharedString, next: &str, set: impl FnOnce(SharedString)) {
-    let next = told(next);
-    if current != next {
+    if current.as_str() != next {
         set(next.into());
     }
 }
@@ -326,7 +339,7 @@ pub(super) fn sync(root: &GameUi, ui: &mut ModsUi, mgr: &mut ModsManager) {
     model.set_focus_action(mgr.action as i32);
     model.set_classic_only(mgr.classic_only);
     model.set_classic_available(!mgr.installed.is_empty() || mgr.classic_only);
-    set_text(
+    set_message(
         model.get_classic_line(),
         if mgr.checking() || mgr.error_text.is_some() {
             ""
@@ -340,7 +353,7 @@ pub(super) fn sync(root: &GameUi, ui: &mut ModsUi, mgr: &mut ModsManager) {
         |s| model.set_classic_line(s),
     );
     let count = mgr.installed.len();
-    set_text(model.get_installed_badge(), &if count > 0 { count.to_string() } else { String::new() }, |s| model.set_installed_badge(s));
+    set_message(model.get_installed_badge(), &if count > 0 { count.to_string() } else { String::new() }, |s| model.set_installed_badge(s));
 
     // Installed rows of the game shown.
     let enabled_of_game: Vec<u32> = mgr.shown_rows().iter().filter_map(|m| m.order).collect();
@@ -448,9 +461,9 @@ pub(super) fn sync(root: &GameUi, ui: &mut ModsUi, mgr: &mut ModsManager) {
         }
         Tab::Add => (String::new(), String::new(), String::new()),
     };
-    set_text(model.get_empty_title(), &empty_title, |s| model.set_empty_title(s));
-    set_text(model.get_empty_line(), &empty_line, |s| model.set_empty_line(s));
-    set_text(model.get_empty_action(), &empty_action, |s| model.set_empty_action(s));
+    set_message(model.get_empty_title(), &empty_title, |s| model.set_empty_title(s));
+    set_message(model.get_empty_line(), &empty_line, |s| model.set_empty_line(s));
+    set_message(model.get_empty_action(), &empty_action, |s| model.set_empty_action(s));
 
     // Featured cards of the game shown.
     let installing = mgr.installing_id().map(str::to_string);
@@ -520,7 +533,7 @@ pub(super) fn sync(root: &GameUi, ui: &mut ModsUi, mgr: &mut ModsManager) {
         (None, true) if !mgr.catalogue.is_empty() => ("Checking for an updated list...".to_string(), false),
         _ => (String::new(), false),
     };
-    set_text(model.get_featured_note(), &note, |s| model.set_featured_note(s));
+    set_message(model.get_featured_note(), &note, |s| model.set_featured_note(s));
     model.set_featured_note_warn(note_warn);
 
     sync_detail(&model, ui, mgr, &cards_src, &mut budget);
@@ -530,14 +543,14 @@ pub(super) fn sync(root: &GameUi, ui: &mut ModsUi, mgr: &mut ModsManager) {
         model.set_link_draft(mgr.link_draft.as_str().into());
     }
     let (add_note, add_warn) = mgr.add_note.clone().unwrap_or_default();
-    set_text(model.get_add_note(), &add_note, |s| model.set_add_note(s));
+    set_message(model.get_add_note(), &add_note, |s| model.set_add_note(s));
     model.set_add_note_warn(add_warn);
-    set_text(
+    set_message(
         model.get_drop_line(),
         "A mod's archive or its unpacked folder, straight from your downloads. Nothing is installed until you see what it adds.",
         |s| model.set_drop_line(s),
     );
-    set_text(
+    set_message(
         model.get_formats_line(),
         "Reads .zip, .7z, .rar, supported .exe installers, .bin parts and folders. Programs are never installed or run.",
         |s| model.set_formats_line(s),
@@ -547,11 +560,11 @@ pub(super) fn sync(root: &GameUi, ui: &mut ModsUi, mgr: &mut ModsManager) {
     set_text(model.get_waiting_title(), &waiting_title, |s| model.set_waiting_title(s));
     set_text(model.get_waiting_text(), &waiting_text, |s| model.set_waiting_text(s));
     let (status, status_warn) = mgr.status.clone().or_else(|| mgr.check_note().map(|note| (note, false))).unwrap_or_default();
-    set_text(model.get_status(), &status, |s| model.set_status(s));
+    set_message(model.get_status(), &status, |s| model.set_status(s));
     model.set_status_warn(status_warn);
     let (middle, right) = mgr.footer_labels();
-    set_text(model.get_middle_label(), middle, |s| model.set_middle_label(s));
-    set_text(model.get_right_label(), right, |s| model.set_right_label(s));
+    set_message(model.get_middle_label(), middle, |s| model.set_middle_label(s));
+    set_message(model.get_right_label(), right, |s| model.set_right_label(s));
 
     sync_sheet(&model, ui, mgr);
 }
@@ -631,7 +644,7 @@ fn sync_detail(
         };
         let tested = match &e.tested_with {
             Some(build) => say!("{tested} (build {build})", tested = caption(&tested), build),
-            None => tested,
+            None => caption(&tested).to_owned(),
         };
         list.push(fact("TESTED", tested));
         if !e.gaps.is_empty() {
@@ -803,7 +816,7 @@ fn sync_detail(
     let image = ui.image(picture.as_deref(), budget);
     set_text(model.get_detail_name(), &name, |s| model.set_detail_name(s));
     set_text(model.get_detail_byline(), &by, |s| model.set_detail_byline(s));
-    set_text(model.get_detail_badge(), badge, |s| model.set_detail_badge(s));
+    set_message(model.get_detail_badge(), badge, |s| model.set_detail_badge(s));
     model.set_detail_badge_kind(badge_kind);
     set_text(model.get_detail_text(), &text, |s| model.set_detail_text(s));
     let (option_rows, can_reset) = mgr.selected_option_rows();
@@ -834,9 +847,9 @@ fn sync_detail(
         })
         .collect();
     sync_rows(&ui.detail_options, &slint_opts);
-    set_text(model.get_detail_option_note(), &option_note, |s| model.set_detail_option_note(s));
+    set_message(model.get_detail_option_note(), &option_note, |s| model.set_detail_option_note(s));
     model.set_detail_options_can_reset(can_reset);
-    sync_rows(&ui.detail_facts, &facts(&list));
+    sync_rows(&ui.detail_facts, &facts(&list, false));
     model.set_detail_has_picture(image.is_some());
     if let Some(image) = image {
         if model.get_detail_picture() != image {
@@ -844,10 +857,10 @@ fn sync_detail(
         }
     }
     set_text(model.get_detail_mark(), &mark, |s| model.set_detail_mark(s));
-    set_text(model.get_detail_game(), game, |s| model.set_detail_game(s));
+    set_message(model.get_detail_game(), game, |s| model.set_detail_game(s));
     let page = https_url(&page).unwrap_or_default();
     set_text(model.get_detail_page(), &page, |s| model.set_detail_page(s));
-    set_text(model.get_detail_primary(), &primary, |s| model.set_detail_primary(s));
+    set_message(model.get_detail_primary(), &primary, |s| model.set_detail_primary(s));
     model.set_detail_primary_disabled(primary == "INSTALLING" || (mgr.installing_id().is_some() && primary == "INSTALL"));
 }
 
@@ -962,7 +975,7 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
                 "message",
                 "GET AND JOIN".to_string(),
                 title,
-                format!("{} {}", told(&text), caption("Once it is in and prepared, you join the server.")),
+                format!("{text} {}", caption("Once it is in and prepared, you join the server.")),
                 "",
                 "STOP",
                 false,
@@ -1023,12 +1036,12 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
                     if let Some(h) = &host {
                         line.push(say!("from {host}, verified in the featured list", host = h));
                     } else {
-                        line.push("verified in the featured list".to_string());
+                        line.push(caption("verified in the featured list").to_string());
                     }
                 } else if listed {
-                    line.push("in the featured list (download from its page)".to_string());
+                    line.push(caption("in the featured list (download from its page)").to_string());
                 } else {
-                    line.push("not in the featured list".to_string());
+                    line.push(caption("not in the featured list").to_string());
                 }
                 let value = line.join(", ");
                 let label = if m.local_mismatch {
@@ -1089,7 +1102,7 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
             "REMOVE A MOD".to_string(),
             say!("Remove {name}?", name),
             if needed_by.is_empty() {
-                "Its files are deleted from this computer. Your games and your other mods are not touched.".to_string()
+                caption("Its files are deleted from this computer. Your games and your other mods are not touched.").to_string()
             } else {
                 let needed = match needed_by.as_slice() {
                     [name] => say!("{name} needs it: without it that mod does not play as its authors made it.", name),
@@ -1109,18 +1122,22 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
     };
     set_text(model.get_sheet(), kind, |s| model.set_sheet(s));
     model.set_join_open(mgr.join.is_some() && mgr.sheet.is_some());
-    set_text(model.get_sheet_eyebrow(), &eyebrow, |s| model.set_sheet_eyebrow(s));
+    set_message(model.get_sheet_eyebrow(), &eyebrow, |s| model.set_sheet_eyebrow(s));
     set_text(model.get_sheet_title(), &title, |s| model.set_sheet_title(s));
-    set_text(model.get_sheet_text(), &text, |s| model.set_sheet_text(s));
-    set_text(model.get_sheet_accept(), accept, |s| model.set_sheet_accept(s));
-    set_text(model.get_sheet_cancel(), cancel, |s| model.set_sheet_cancel(s));
+    if matches!(mgr.sheet, Some(Sheet::JoinWait | Sheet::Remove { .. })) {
+        set_text(model.get_sheet_text(), &text, |s| model.set_sheet_text(s));
+    } else {
+        set_message(model.get_sheet_text(), &text, |s| model.set_sheet_text(s));
+    }
+    set_message(model.get_sheet_accept(), accept, |s| model.set_sheet_accept(s));
+    set_message(model.get_sheet_cancel(), cancel, |s| model.set_sheet_cancel(s));
     model.set_sheet_error(error);
     set_text(model.get_sheet_mark(), &mark, |s| model.set_sheet_mark(s));
     model.set_sheet_has_picture(false);
     model.set_sheet_fraction(fraction);
     model.set_sheet_indeterminate(indeterminate);
-    set_text(model.get_sheet_detail(), &detail, |s| model.set_sheet_detail(s));
-    set_text(model.get_sheet_eta(), &eta, |s| model.set_sheet_eta(s));
+    set_message(model.get_sheet_detail(), &detail, |s| model.set_sheet_detail(s));
+    set_message(model.get_sheet_eta(), &eta, |s| model.set_sheet_eta(s));
     model.set_sheet_tick(mgr.tick);
     // With one button, it is the one lit; with two, the manager's choice.
     let button = if cancel.is_empty() || accept.is_empty() {
@@ -1129,7 +1146,7 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
         mgr.sheet_button() as i32
     };
     model.set_sheet_button(button);
-    sync_rows(&ui.sheet_facts, &facts(&facts_list));
+    sync_rows(&ui.sheet_facts, &facts(&facts_list, matches!(mgr.sheet, Some(Sheet::Join { .. } | Sheet::Requires { .. }))));
     sync_rows(&ui.sheet_warnings, &warnings.iter().map(|w| SharedString::from(told(w))).collect::<Vec<_>>());
     sync_rows(&ui.sheet_steps, &steps);
 }
@@ -1165,6 +1182,23 @@ pub(super) fn hide(root: &GameUi) {
 mod tests {
     use super::{applicable, format_conflict_detail, ModsAction};
     use bfe_desktop::mods::{ModConflict, ModConflictOver, ModKind};
+
+    #[test]
+    fn mod_fields_do_not_become_menu_text_or_error_messages() {
+        crate::app::text_language::in_german(|| {
+            for name in ["SPACE", "Found {n}. Keep it zipped.", "Archive is truncated.", "EXIT TO Mars", "A. B."] {
+                let mut shown = slint::SharedString::default();
+                super::set_text(Default::default(), name, |s| shown = s);
+                assert_eq!(shown.as_str(), name);
+                let named = super::Fact { label: name.into(), value: name.into(), warn: false };
+                let facts = super::facts(&[named], true);
+                assert_eq!(facts[0].label.as_str(), name);
+                assert_eq!(facts[0].value.as_str(), name);
+                let file = super::Fact { label: "FROM".into(), value: name.into(), warn: false };
+                assert_eq!(super::facts(&[file], false)[0].value.as_str(), name);
+            }
+        });
+    }
 
     #[test]
     fn a_key_press_drops_the_pointer_moves_queued_before_it_but_never_a_click() {
