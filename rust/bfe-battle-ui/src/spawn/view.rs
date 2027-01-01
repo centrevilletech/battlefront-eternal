@@ -758,19 +758,16 @@ impl ClassicSpawnView {
             layout.fh,
         );
 
-        let objectives = port
-            .team_facts(model.team)
-            .map(|t| t.objectives)
-            .unwrap_or_default();
+        let facts = port.team_facts(model.team).unwrap_or_default();
         // Uppercase all objective paragraphs into `scratch_utf16` and wrap each
         // paragraph into `(start, end)` slice ranges without per-word heap allocations.
         let width = box_l.w - 16.0;
         self.scratch_utf16.clear();
         self.scratch_paragraphs.clear();
-        for obj in &objectives {
+        for obj in facts.objective_lines() {
             let start = self.scratch_utf16.len();
             let mut units = [0; 2];
-            for c in bfe_render::hud_model2::captions::caption(obj).chars().flat_map(bfe_text::upper_char) {
+            for c in obj.chars().flat_map(bfe_text::upper_char) {
                 self.scratch_utf16.extend_from_slice(c.encode_utf16(&mut units));
             }
             let end = self.scratch_utf16.len();

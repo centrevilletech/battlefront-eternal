@@ -1201,6 +1201,7 @@ impl LiveSpawnPort {
                     side: side1.to_string(),
                     name: name1.to_string(),
                     logo: logo1.to_string(),
+                    translate_objectives: false,
                     objectives: vec![objective_text.clone()],
                     reinforcements: 150,
                 },
@@ -1208,6 +1209,7 @@ impl LiveSpawnPort {
                     side: side2.to_string(),
                     name: name2.to_string(),
                     logo: logo2.to_string(),
+                    translate_objectives: false,
                     objectives: vec![objective_text],
                     reinforcements: 150,
                 },
@@ -2754,7 +2756,10 @@ impl BattleController {
             };
             spawn_ctrl.view.assets = BattleUiAssets::from_surface(&surface);
         }
-        for (team,objectives) in spawn_port.teams.iter_mut().zip(&scene.spawn_objectives) {team.objectives.clone_from(objectives);}
+        for (team, objectives) in spawn_port.teams.iter_mut().zip(&scene.spawn_objectives) {
+            team.objectives.clone_from(objectives);
+            team.translate_objectives = library && family == GameFamily::Swbf1;
+        }
         spawn_port.post_vehicles=std::mem::take(&mut scene.spawn_vehicles);
         if is_online {
             spawn_port.sync_team_permission(authority.receiver());

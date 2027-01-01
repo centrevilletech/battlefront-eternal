@@ -215,7 +215,36 @@ pub struct SpawnTeamFacts {
     pub name: String,
     pub logo: String,
     pub objectives: Vec<String>,
+    /// Only the original 2004 objectives still need their captions looked up.
+    pub translate_objectives: bool,
     pub reinforcements: i32,
+}
+
+impl SpawnTeamFacts {
+    /// The words ready for either spawn screen.
+    pub fn objective_lines(&self) -> impl Iterator<Item = &str> {
+        self.objectives.iter().map(|text| {
+            if self.translate_objectives { bfe_render::hud_model2::captions::caption(text) } else { text.as_str() }
+        })
+    }
+}
+
+#[test]
+fn a_finished_objective_is_not_a_second_caption() {
+    use bfe_render::hud_model2::language;
+    if std::env::var_os("BFE_TEST_OBJECTIVE_LANGUAGE").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact").arg(std::thread::current().name().unwrap())
+            .env("BFE_TEST_OBJECTIVE_LANGUAGE", "1").status().unwrap();
+        assert!(status.success());
+        return;
+    }
+    let german = language::available().find(|lang| lang.code() == "de").unwrap();
+    language::preview(german);
+    let mut facts = SpawnTeamFacts { objectives: vec!["SPACE".into()], ..Default::default() };
+    assert_eq!(facts.objective_lines().next(), Some("SPACE"));
+    facts.translate_objectives = true;
+    assert_eq!(facts.objective_lines().next(), german.lookup("SPACE"));
 }
 
 /// Playable soldier class entry in a team's spawn roster (`port.roster(team)`).
