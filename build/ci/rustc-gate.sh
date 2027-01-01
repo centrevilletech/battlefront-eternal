@@ -157,6 +157,7 @@ try:
     admission = os.open(os.path.join(gate, "admission"), os.O_RDWR | os.O_CREAT, 0o600)
     # Wait for admission in the kernel, as before; the timer ends that wait.
     signal.signal(signal.SIGALRM, expire)
+    original = signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
     signal.setitimer(signal.ITIMER_REAL, wait_s)
     try:
         fcntl.flock(admission, fcntl.LOCK_EX)
@@ -165,6 +166,7 @@ try:
     finally:
         # A timer still running would survive the exec and end the compiler.
         signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.pthread_sigmask(signal.SIG_SETMASK, original)
     def take(prefix, count, wanted):
         held = set()
         while len(held) < wanted:

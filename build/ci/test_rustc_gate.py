@@ -216,6 +216,21 @@ class GateTests(unittest.TestCase):
         # A step admitted before the time runs out is not stopped by it afterwards.
         self.assertEqual(self.step("bfe_ui", FAKE_SLEEP="2", BFE_RUSTC_GATE_WAIT_S="1").wait(timeout=30), 0)
 
+    def test_a_parent_blocking_alarms_does_not_disable_the_deadline(self):
+        (self.dir / "gate").mkdir()
+        with open(self.dir / "gate" / "admission", "a") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            original = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+            try:
+                late = self.step("bfe_ui", stderr=subprocess.PIPE, BFE_RUSTC_GATE_WAIT_S="1")
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, original)
+            _, error = late.communicate(timeout=5)
+            self.assertEqual(late.returncode, 1)
+            self.assertIn("admission", error)
+            self.assertTrue(self.held("admission"))
+            self.assertFalse(self.log.exists())
+
     def test_a_ci_job_keeps_its_own_gate(self):
         runner = self.dir / "runner"
         runner.mkdir()
