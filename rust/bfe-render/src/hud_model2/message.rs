@@ -333,6 +333,8 @@ fn patterns(lang: Language) -> &'static [Pattern] {
     static TABLES: [OnceLock<Vec<Pattern>>; language::ALL.len()] = [const { OnceLock::new() }; language::ALL.len()];
     TABLES[lang.index()].get_or_init(|| {
         let mut keys: Vec<_> = lang.keys().filter(|key| key.contains('{') && !key.contains('|'))
+            // "The tool was killed by signal 9" is no line of the kill feed.
+            .filter(|key| !key.contains("{victim}"))
             .filter(|key| fixed(key) > 4
                 || matches!(*key, "Army {name}" | "GPU: {name}" | "GPU: {name}, {warning}" | "{game} copy: {message}")
                 || NUMBERS.iter().any(|name| key.contains(&format!("{{{name}}}"))))
@@ -480,6 +482,7 @@ mod tests {
             assert!(output.contains(&hears(lang, "STEREO SPEAKERS")) && output.contains(&hears(lang, "7.1 SURROUND")), "{output}");
             // What no catalogue holds stays as it was said.
             assert_eq!(told_in(lang, "Quux frobnicated 7 zorbs."), "Quux frobnicated 7 zorbs.");
+            assert_eq!(told_in(lang, "xyz was killed by signal 9"), "xyz was killed by signal 9");
         }
     }
 
