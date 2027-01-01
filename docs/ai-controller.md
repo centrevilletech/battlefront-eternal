@@ -478,7 +478,8 @@ setup say. The native owner binds them all:
 This is how it works after Preview 508 (`control/escort.rs`). Until then a
 2005 follower used the 2004 states above: he walked to the spot where the
 player had stood when he called, then copied his steps a few metres off, at a
-walk, and stood until the player was 9 m away.
+walk, and stood until the player was 9 m away. Space battles and flag carriers
+keep the earlier behaviour.
 
 - **His place.** Each follower heads for his own place beside the player all
   the time, left and right in turn, each pair further back. It is wider while
@@ -497,10 +498,10 @@ walk, and stood until the player was 9 m away.
   then. With no room beside the player he stops 2.5 m short of him.
 - **He runs.** While he is behind he runs, by a player's own rules: it costs
   energy, and firing or aiming aside ends it. In Classic he runs when the
-  newest footstep is over 1 m off, as in the original. In Enhanced he starts
+  newest footstep is over 1 m away horizontally, as in the original. In Enhanced he starts
   at 4 m, so he has energy left when he needs it. Over 12 m behind he looks
   where he runs instead of at an enemy.
-- **What ends it.** The player dies, leaves, dismisses him or boards
+- **What ends it.** The player dies, leaves, becomes an enemy, dismisses him or boards
   something. Neither distance nor time ends it. A fight does not either: he
   shoots while he follows.
 

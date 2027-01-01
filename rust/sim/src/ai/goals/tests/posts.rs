@@ -600,6 +600,35 @@ fn a_2005_follower_stays_by_the_player_in_the_open_and_round_a_wall() {
 }
 
 #[test]
+fn a_2005_follower_forgets_a_dismissed_order_and_a_leader_who_changes_sides() {
+    for (dismiss, recovering) in [(true, false), (false, false), (false, true)] {
+        let mut arena = battle(true, false, &[player(1., 0., 0.), soldier(1., 0., 20.)]);
+        add_post(&mut arena, 1., -60., 0., 10.);
+        arena.activate();
+        arena.run(12);
+        assert_eq!(squad_press(&mut arena, 0, 1), Some(2));
+        arena.run(30);
+        assert_eq!(arena.controller(1).fsm.state, state::FOLLOW);
+        if recovering {
+            let orders = &mut arena.controller_mut(1).commands;
+            assert!(orders.prepend_two(orders.current_copy(), SourceGoal::new(goal::RECOVERY)));
+            arena.run(4);
+            assert!(arena.controller(1).trail.is_some());
+        }
+        if dismiss {
+            assert_eq!(squad_press(&mut arena, 0, 1), Some(0));
+        } else {
+            let leader = character(&arena, 0);
+            arena.w.sim.store.character.get_mut(leader).unwrap().team = 2.;
+            arena.w.sim.store.unit.get_mut(arena.units[0]).unwrap().team = 2.;
+        }
+        arena.run(30);
+        assert!(!arena.controller(1).commands.under_order());
+        assert!(arena.controller(1).trail.is_none());
+    }
+}
+
+#[test]
 fn swbf2_squad_command_replaces_the_followers_of_a_full_squad_one_at_a_time() {
     use crate::battle::rules::awards::{MedalCareer, MEDALS};
     let mut arena = battle(true, false, &[player(1., 0., 0.), soldier(1., 0., 5.), soldier(1., 5., 0.)]);

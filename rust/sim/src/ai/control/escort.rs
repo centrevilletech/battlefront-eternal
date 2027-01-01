@@ -41,7 +41,7 @@ enum Walk { Stand, Place, Mark(u32), Route }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Escort {
     marks: [Vec3; MARKS],
-    /// How many marks were ever left; the newest is `made - 1`.
+    /// The next mark number. The newest is `made - 1`.
     made: u32,
     /// The first footstep he has not reached yet.
     next: u32,
@@ -72,6 +72,13 @@ impl Escort {
 
     fn leave_mark(&mut self, leader: Vec3) {
         if self.mark(self.made.wrapping_sub(1)).is_none_or(|last| v::distance_sq(last, leader) >= MARK_STEP * MARK_STEP) {
+            // Renumber by whole turns of the ring before the counter can overflow.
+            if self.made == u32::MAX {
+                let shift = (self.made / MARKS as u32 - 1) * MARKS as u32;
+                self.made -= shift;
+                self.next = self.next.saturating_sub(shift);
+                if let Walk::Mark(number) = &mut self.walk { *number = number.saturating_sub(shift); }
+            }
             self.marks[self.made as usize % MARKS] = leader;
             self.made += 1;
         }
@@ -116,8 +123,16 @@ impl Core {
 
     /// A 2005 soldier whose order it is to follow a player.
     pub(super) fn follows_player<W: AiWorld + ?Sized>(&self, w: &W, ci: usize) -> bool {
-        self.options.swbf2 && squads::following(&self.controllers[ci].commands).and_then(|leader| self.resolve(w, Some(leader)))
-            .is_some_and(|leader| (0..self.character_count).any(|index| { let who = w.character(index); who.human && who.unit == Some(leader) }))
+        if !self.options.swbf2 { return false; }
+        let controller = &self.controllers[ci];
+        let Some(unit) = controller.unit else { return false };
+        let Some(leader) = squads::following(&controller.commands) else { return false };
+        let player = w.unit(leader.unit);
+        if !player.alive || player.generation != leader.generation { return false; }
+        player.character.filter(|&index| index < self.character_count).is_some_and(|index| {
+            let who = w.character(index);
+            who.human && who.unit == Some(leader.unit) && self.relation(player.team, w.unit_scalars(unit).team) > 0.
+        })
     }
 
     /// His order has ended or something else has come up.
@@ -128,7 +143,10 @@ impl Core {
     /// Something else has come up for a follower: he remembers the player's footsteps.
     pub(super) fn keep_trail(&mut self, ci: usize, mut agent: agents::Agent) -> agents::Agent {
         if let AgentKind::Follow { leader: Some(leader), escort, .. } = &mut agent.kind {
-            self.controllers[ci].trail = escort.take().map(|escort| (*leader, escort));
+            let controller = &mut self.controllers[ci];
+            if controller.commands.queue.iter().any(|g| g.kind == super::goal::FOLLOW && g.ref_a == Some(*leader)) {
+                controller.trail = escort.take().map(|escort| (*leader, escort));
+            }
         }
         agent
     }
@@ -147,9 +165,8 @@ impl Core {
     /// The walk that works a follower loose has done enough: a few steps will do, and no walk may keep him from the
     /// player for good. Meanwhile he notes where the player goes.
     pub(super) fn back_to_player<W: AiWorld + ?Sized>(&mut self, w: &W, ci: usize, moved_sq: f64) -> bool {
-        if !self.follows_player(w, ci) { return false; }
-        let now = self.now(w);
         let Some(&(leader, _)) = self.controllers[ci].trail.as_ref() else { return false };
+        let now = self.now(w);
         let place = self.resolve(w, Some(leader)).map(|leader| w.unit_scalars(leader).position);
         let Some((_, escort)) = &mut self.controllers[ci].trail else { return false };
         if let Some(place) = place { escort.leave_mark(place); }
@@ -182,7 +199,7 @@ impl Core {
             // Neither his footsteps nor the routes get him off this spot.
             if walking && (stuck || held && escort.walk == Walk::Route) {
                 if v::distance_sq(at, escort.stuck_at) > LOOSE * LOOSE { (escort.stuck, escort.stuck_at) = (0, at); }
-                escort.stuck += 1;
+                escort.stuck = escort.stuck.saturating_add(1);
                 // The recovery walk's turn.
                 if escort.held_fast() { return; }
             }
@@ -194,7 +211,7 @@ impl Core {
         }
         let escort = self.escort(ci);
         let newest = escort.mark(escort.made.wrapping_sub(1)).unwrap_or(at);
-        let behind = v::distance_sq(newest, at);
+        let behind = agents::horizontal_distance_sq(newest, at);
         let started = if escort.running || !enhanced { 1. } else { 4. };
         escort.running = escort.walk != Walk::Stand && behind > started * started;
         let running = escort.running;
@@ -307,4 +324,19 @@ impl Core {
             .filter(|&&other| squads::following(&self.controllers[other].commands).and_then(|r| self.resolve(w, Some(r))) == Some(leader))
             .count()
     }
+}
+
+#[test]
+fn a_full_trail_keeps_the_current_footstep_when_its_numbers_start_over() {
+    let mut trail = Escort { made: u32::MAX - MARKS as u32, ..Escort::default() };
+    for i in 1..=MARKS { trail.leave_mark(Vec3::new(i as f64, 0., 0.)); }
+    trail.next = trail.made - 3;
+    trail.walk = Walk::Mark(trail.next);
+    let before = trail.mark(trail.next);
+    trail.leave_mark(Vec3::new(100., 0., 0.));
+    assert_eq!(trail.walk, Walk::Mark(trail.next));
+    assert_eq!(trail.mark(trail.next), before);
+    assert_eq!(trail.mark(trail.made - 1), Some(Vec3::new(100., 0., 0.)));
+    assert_eq!(trail.mark(trail.made - MARKS as u32 - 1), None);
+    assert_eq!(place(Vec3::default(), Vec3::default(), 0, 0.), Vec3::default());
 }

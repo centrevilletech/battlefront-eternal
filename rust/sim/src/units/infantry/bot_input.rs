@@ -146,6 +146,7 @@ impl BotInputs {
     fn install(&mut self, installation: u32) {
         if self.installation != Some(installation) {
             self.rows.fill(None);
+            self.running.fill(None);
             self.installation = Some(installation);
         }
     }
@@ -432,7 +433,11 @@ mod tests {
         assert!(inputs.stage(20, reborn));
         assert!(inputs.take(20, life, Some(weapon)).is_none());
         assert!(inputs.take(20, reborn.stamp.life, Some(weapon)).is_some());
+        inputs.running[1] = Some(life);
+        assert!(inputs.runs(life));
+        assert!(!inputs.runs(reborn.stamp.life));
         inputs.install(4);
+        assert!(!inputs.runs(life));
         assert!(!inputs.stage(20, frame));
         let seated = Frame {
             stamp: Stamp {

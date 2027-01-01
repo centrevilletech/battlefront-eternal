@@ -302,6 +302,12 @@ impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> AiWorld for World<'_,'_,C,M,S> 
     fn unit_sphere_radius(&mut self,key:UKey)->Option<f64> { Some(self.combat(|f,_|CombatWorld::sphere(f,key).radius)) }
     fn unit_forward(&mut self,key:UKey)->Option<Vec3> { Some(point(self.combat(|f,_|CombatWorld::forward(f,key)))) }
     fn unit_origin(&mut self,key:UKey)->Option<Vec3> { Some(point(self.combat(|f,_|CombatWorld::origin(f,key)))) }
+    fn can_escort(&self, key: UKey) -> bool {
+        let Some(super::entities::Entity::Unit(body)) = self.rows.state.entities.get(key) else { return false };
+        let Some(unit) = self.rows.w.sim.store.unit.get(body) else { return false };
+        self.rows.w.space().is_none() && unit.kind == 0. && !unit.human && !unit.hero && unit.seat.is_none()
+            && !self.rows.state.navigation.nav.swbf2.as_ref().is_some_and(|nav| unit.character.is_some_and(|c| nav.carriers.contains(&c)))
+    }
     fn unit_run(&mut self, key: UKey, on: bool) {
         if let Some(super::entities::Entity::Unit(unit)) = self.rows.state.entities.get(key) { crate::units::infantry::bot_input::run(self.rows.w, unit, on); }
     }

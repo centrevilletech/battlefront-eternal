@@ -741,6 +741,8 @@ pub trait AiWorld: Characters {
     /// Where the unit looks and shoots from.
     fn unit_origin(&mut self,key:UKey)->Option<Vec3> { self.unit_aim_point(key) }
     fn squad_limit(&self) -> usize { 1 }
+    /// Space and flag carriers keep their ordinary movement.
+    fn can_escort(&self, key: UKey) -> bool { self.unit_scalars(key).kind == 0. }
     /// A 2005 soldier runs, or walks again.
     fn unit_run(&mut self, _key: UKey, _on: bool) {}
     fn squad_visible(&mut self, _sender: UKey, _recipient: UKey) -> bool { true }

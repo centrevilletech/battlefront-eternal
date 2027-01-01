@@ -419,6 +419,7 @@ impl Core {
             c.fsm = Fsm::new();
             c.commands = controller::CommandQueue::new();
             c.station_scan = None;
+            c.trail = None;
             c.phase = 0.0;
             c.clear_requests();
             c.aim_state = 2.0;
@@ -480,6 +481,7 @@ impl Core {
         let c = &mut self.controllers[ci];
         c.unit = None;
         c.generation = -1.0;
+        c.trail = None;
         c.fsm = Fsm::new();
         c.leader = None;
         w.controller_state_changed(ci,0.);
@@ -698,6 +700,10 @@ impl Core {
 
     pub fn controller_update<W:AiWorld+?Sized>(&mut self, w: &mut W, d: &mut dyn Draws, ci: usize, dt: f64, phase: f64) {
         self.controllers[ci].phase = phase;
+        // A saved order can outlive its leader while a recovery walk is in progress.
+        if (self.keeps_up(ci) || self.controllers[ci].trail.is_some()) && !self.follows_player(w, ci) {
+            self.dismiss(w, ci);
+        }
         let restricted = phase == 0.0;
         if restricted {
             self.controllers[ci].clear_requests();
@@ -942,7 +948,7 @@ impl Core {
                 Made::Kind(AgentKind::Random { start, last_retry: 0.0, retried_at: retried, spot: start, spot_since: self.now(w) })
             }
             10.0 => {
-                let player = self.follows_player(&*w, ci);
+                let player = self.follows_player(&*w, ci) && unit_key.is_some_and(|u| w.can_escort(u));
                 let escort = player.then(|| self.take_up_trail(&*w, ci, goal.ref_a));
                 Made::Kind(AgentKind::Follow { leader: goal.ref_a, leader_point: Vec3::default(), countdown: 1.0, escort })
             }
@@ -1028,7 +1034,6 @@ impl Core {
             self.sync_control(w, ci);
             self.sync_combat_writes(w, ci);
         } else {
-            self.stop_running(w, ci);
             self.helper_terminate(w, ci);
             self.fsm_terminate(w, d, Owner::Agent(ci));
         }
@@ -1036,6 +1041,7 @@ impl Core {
     }
 
     fn dispose_agent<W:AiWorld+?Sized>(&mut self, w: &mut W, ci: usize) {
+        self.stop_running(w, ci);
         let agent = self.controllers[ci].agent.take();
         if let Some(agent) = agent {
             let agent = self.keep_trail(ci, agent);
@@ -1980,6 +1986,12 @@ impl Core {
     }
 
     fn follow_behave<W:AiWorld+?Sized>(&mut self, w: &mut W, d: &mut dyn Draws, ci: usize, dt: f64) {
+        // A follower who picks up the flag resumes the ordinary follow behaviour.
+        if self.keeps_up(ci) && self.agent_unit(ci).is_some_and(|u| !w.can_escort(u)) {
+            self.stop_running(w, ci);
+            self.request_state(Owner::Controller(ci), controller::state::FOLLOW);
+            return;
+        }
         if self.interrupts_tick(w, d, ci) {
             return;
         }
@@ -3869,7 +3881,7 @@ impl Core {
         let checks: [f64; 8] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
         // Nor does a fight keep a player's follower whose body is worked loose from going back to him.
         let holds = self.hold_course.get(ci).copied().unwrap_or(false)
-            || self.controllers[ci].commands.current.kind == goal::RECOVERY && self.follows_player(&*w, ci);
+            || self.controllers[ci].commands.current.kind == goal::RECOVERY && self.controllers[ci].trail.is_some();
         for priority in checks {
             if holds && matches!(priority as u8, 2..=4) {
                 continue;
