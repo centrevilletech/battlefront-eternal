@@ -7,7 +7,8 @@ pub fn encode(text: &str, team: bool) -> Vec<u8> {
     // JavaScript slices at 240 UTF-16 units. Keep complete Unicode scalars
     // while respecting that wire bound, including non-BMP input.
     let mut units = 0;
-    let text = text.trim();
+    let visible = bfe_battle_ui::chat::visible_chat(text);
+    let text = visible.trim();
     let end = text
         .char_indices()
         .find_map(|(at, c)| {
@@ -166,6 +167,18 @@ mod tests {
             assert_eq!(log.messages[6].text, lang.lookup(change).unwrap_or(change).replace("{title}", "VICTORY {name}"));
             let stop = "This server is shutting down.";
             assert_eq!(log.messages[7].text, lang.lookup(stop).unwrap_or(stop));
+        }
+    }
+
+    #[test]
+    fn invisible_characters_cannot_make_a_private_command_public() {
+        for (input, kind) in [
+            ("/rep\u{200b}ort 12 aim", "player-report"),
+            ("/report\u{2028}12 aim", "player-report"),
+            ("\u{2066}/mute 5", "player-command"),
+        ] {
+            let body: serde_json::Value = serde_json::from_slice(&encode(input, false)).unwrap();
+            assert_eq!(body["type"], kind);
         }
     }
 

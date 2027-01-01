@@ -779,6 +779,7 @@ dependencies = [
  "bfe-test-alloc",
  "fontique",
  "harfrust",
+ "icu_normalizer",
  "icu_segmenter",
  "serde_json",
  "swash",

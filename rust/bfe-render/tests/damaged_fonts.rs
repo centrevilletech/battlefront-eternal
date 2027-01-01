@@ -25,9 +25,13 @@ fn a_missing_or_damaged_collection_leaves_question_marks_and_one_line_in_the_log
         return lines();
     }
     let whole = std::fs::read("../bfe-client/assets/fonts/noto-sans-cjk.ttc").unwrap();
+    // A damaged Korean face can leave the Japanese family used to open the file intact.
+    let mut partial = whole.clone();
+    let korean = u32::from_be_bytes(partial[16..20].try_into().unwrap()) as usize;
+    partial[korean..korean + 4].fill(0);
     let folder = std::env::temp_dir().join(format!("bfe-damaged-fonts-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
-    for (bytes, lines) in [(None, 1), (Some(&whole[..4096]), 1), (Some(&whole[..whole.len() / 2]), 1), (Some(&[7; 9000][..]), 1), (Some(&whole[..]), 0)] {
+    for (bytes, lines) in [(None, 1), (Some(&whole[..4096]), 1), (Some(&whole[..whole.len() / 2]), 1), (Some(&[7; 9000][..]), 1), (Some(&partial[..]), 1), (Some(&whole[..]), 0)] {
         let file = folder.join("noto-sans-cjk.ttc");
         match bytes {
             Some(bytes) => std::fs::write(&file, bytes).unwrap(),

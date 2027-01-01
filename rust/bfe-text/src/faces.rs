@@ -116,6 +116,12 @@ pub fn cjk() -> Option<&'static Blob<u8>> {
         };
         let mut fonts = Collection::new(CollectionOptions { shared: false, system_fonts: false });
         fonts.load_fonts_from_paths([&path]);
+        // The HUD addresses all four regions by index. A broken face can leave the
+        // first family readable while the collection can no longer supply the others.
+        if FAMILIES.iter().any(|name| fonts.family_id(name).is_none()) {
+            eprintln!("text: {} is damaged; install the game again to see Chinese, Japanese and Korean", path.display());
+            return None;
+        }
         let mut cache = SourceCache::default();
         let mut query = fonts.query(&mut cache);
         query.set_families([QueryFamily::Named(FAMILIES[0])]);

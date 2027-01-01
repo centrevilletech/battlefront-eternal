@@ -17,7 +17,9 @@ const BAND: usize = 64;
 /// The last rows wait for a frame that needs more letters than the others hold: the rest of
 /// its letters are drawn there at `SPARE` pixels to the em, less sharp for that one frame.
 const KEPT: usize = SIDE - 256;
-const SPARE: u16 = 24;
+// Keep room for a full batch of 2048 different Han glyphs, including their borders.
+// Only overflow glyphs use this small size. The next frame can still use at least 24 px.
+const SPARE: u16 = 12;
 const MARKS: usize = 6;
 const BLANKS: usize = 512;
 /// How far above and below the baseline a mark may reach, in ems. All of Thai stays inside.
@@ -141,6 +143,21 @@ fn units(text: &[u16]) -> Units {
         if shown && count < base + 2 && !out[base..count].contains(&mark) {
             out[count] = mark;
             count += 1;
+        }
+    }
+    // A base and its accents may live in different subsets. For example, Saira has e
+    // and ê, while Exo 2 has ế. Pick the face of the complete letter when it exists.
+    if matches!(out[1], 0x300..=0x36f) {
+        let nfc = icu_normalizer::ComposingNormalizer::new_nfc();
+        let mut letters = nfc.normalize_iter(decode(&out));
+        if let (Some(letter), None) = (letters.next(), letters.next()) {
+            // Keep the original base if the composed form is outside both Latin subsets
+            // (for instance g with acute). Each weight covers the same characters.
+            if Face::Saira(0).has(letter) || Face::Small(0).has(letter) {
+                let mut composed = [0; MARKS];
+                letter.encode_utf16(&mut composed);
+                return composed;
+            }
         }
     }
     out
@@ -421,7 +438,7 @@ pub fn begin_frame() {
     }
     let shown: usize = atlas.shelves.iter().filter(|s| s.used + 1 == atlas.frame).map(|s| s.filled * s.height).sum();
     if shown > SIDE * KEPT / 2 {
-        atlas.most = (atlas.most / 2).max(SPARE);
+        atlas.most = (atlas.most / 2).max(24);
     }
     atlas.pixels.fill(0);
     atlas.cells.clear();
