@@ -66,6 +66,7 @@ test_crates=(
   bfe-environment
   audio-control
   bfe-client
+  bfe-client-core
   bfe-content-native
   bfe-transport
   bfe-online

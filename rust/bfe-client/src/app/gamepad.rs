@@ -76,7 +76,15 @@ impl Face {
 
 use crate::input::controller::PadKey as Key;
 
-impl Key {
+/// What a pad's button means to the menus. A trait: the key is bfe-client-core's.
+pub(super) trait PadKeys: Sized {
+    fn button(b: Button) -> Option<Self>;
+    fn menu(self) -> Option<&'static str>;
+    fn vote_key(self) -> &'static str;
+    fn list_step(self) -> Option<i32>;
+}
+
+impl PadKeys for Key {
     fn button(b: Button) -> Option<Self> {
         Some(match b {
             Button::South => Self::South,

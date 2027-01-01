@@ -26,8 +26,8 @@ something if the battle does not depend on the machine it was drawn on.
 **Enforced today.**
 
 - The step is a constant: `STEP = 1.0 / 60.0` with at most `MAX_STEPS = 8`
-  catch-up steps per frame in `rust/bfe-client/src/host.rs`; the Instant
-  Action world runs on its own thread (`rust/bfe-client/src/local/thread.rs`);
+  catch-up steps per frame in `rust/bfe-client-core/src/host.rs`; the Instant
+  Action world runs on its own thread (`rust/bfe-client-core/src/local/thread.rs`);
   `bfeserver` ticks every `16_666_667` ns
   (`rust/bfe-server/src/local_server.rs`, `TICK_DURATION`). The display gets
   only the fraction between two steps (`present(alpha)`).
@@ -134,7 +134,7 @@ thread in Instant Action, through the same pipeline. A client decides only:
 
 - its own input: held keys, look and mouse totals, action and fire edges,
   spawn-screen and squad choices, and view preferences (the `ClientCommand`
-  record, `rust/bfe-client/src/generated_input.rs`, has no field for a
+  record, `rust/bfe-client-core/src/generated_input.rs`, has no field for a
   position, a hit, damage, ammunition or a score);
 - what it shows: its predicted own soldier or vehicle, everyone else
   interpolated between snapshots, sound, HUD and menus.
@@ -213,7 +213,7 @@ instead of refusing at the door.
   `wire_contract_accepts_only_integral_schema_versions_in_range`
   (`rust/bfe-server/tests/server_tests.rs`).
 - `version_refusal_says_which_side_is_behind`
-  (`rust/bfe-client/src/online/info.rs`).
+  (`rust/bfe-client-core/src/online/info.rs`).
 - `cargo xtask check` (CI: `build/ci/check-generated.sh`) fails when the
   generated contract differs from its schema.
 - Released-format tests keep the 2004 wire as it was:

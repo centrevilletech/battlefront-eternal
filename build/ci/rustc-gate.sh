@@ -19,11 +19,11 @@ previous=""
 for argument in "$@"; do
   case "${previous}" in
     --crate-name)
-      case "${argument}" in bfe_client | bfe_sim | bfe_ui) heavy=1 ;; esac
+      case "${argument}" in bfe_client | bfe_client_core | bfe_sim | bfe_ui) heavy=1 ;; esac
       ;;
     --extern)
       # Every program that links the client is a large link of its own.
-      case "${argument}" in bfe_client=*) heavy=1 ;; esac
+      case "${argument}" in bfe_client=* | bfe_client_core=*) heavy=1 ;; esac
       ;;
   esac
   case "${argument}" in

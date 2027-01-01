@@ -40,6 +40,30 @@ class RatchetTest(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 budgets.check(path, lower, "missing-base")
 
+    def test_split_package_keeps_the_total(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(budgets, "ROOT", Path(tmp)), \
+                patch.object(budgets, "SPLITS", {"part": "whole"}):
+            def git(*args):
+                subprocess.run(["git", "-C", tmp, *args], check=True, capture_output=True)
+
+            git("init", "-q")
+            path = "budget.json"
+            file = Path(tmp) / path
+            file.write_text(json.dumps({"whole": {"wide": 3}}))
+            git("add", path)
+            git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base")
+            for counts, grows in [({"whole": {"wide": 1}, "part": {"wide": 2}}, False),
+                                  ({"whole": {"wide": 0}, "part": {"wide": 2}}, False),
+                                  ({"whole": {"wide": 2}, "part": {"wide": 2}}, True),
+                                  ({"whole": {}, "part": {"unsafe": 1}}, True)]:
+                with self.subTest(counts=counts):
+                    file.write_text(json.dumps(counts))
+                    if grows:
+                        with self.assertRaisesRegex(ValueError, "grew"):
+                            budgets.check(path, counts, "HEAD")
+                    else:
+                        budgets.check(path, counts, "HEAD")
+
     def test_lower_writes_only_reductions(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(budgets, "ROOT", Path(tmp)):
             file = Path(tmp) / "budget.json"

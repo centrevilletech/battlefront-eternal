@@ -34,7 +34,7 @@ WHOLE = ["sim", "content", "bfe-pose", "three", "jsrt", "v8math", "bfe-script", 
 MODULES = {
     "bfe-presentation": ["network", "network_layout", "layout", "aim", "cameras::soldier",
                          "cameras::math", "ordnance"],
-    "bfe-client": ["host", "local"],
+    "bfe-client-core": ["host", "local"],
     "bfe-server": ["world_worker", "game_session", "local_server"],
 }
 MIR = WHOLE

@@ -15,9 +15,11 @@ host-stills = []
 # (bfe-desktop's `update-test-key`). Never part of a release.
 update-test-key = ["bfe-desktop/update-test-key"]
 # Optional NVIDIA SDK integration. The ordinary client has no NGX build dependency.
-dlss = ["dep:dlss_wgpu"]
+dlss = ["dep:dlss_wgpu", "bfe-client-core/dlss"]
 
 [dependencies]
+# Everything but the menus, built beside the generated interface.
+bfe-client-core = { path = "../bfe-client-core" }
 bfe-text = { path = "../bfe-text" }
 arrayvec = "0.7"
 gilrs = "0.11"
@@ -84,6 +86,8 @@ bfe-script = { path = "../bfe-script" }
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 
 [dev-dependencies]
+# The test hooks of the battle's code (the held pacing clock, the log's test lock).
+bfe-client-core = { path = "../bfe-client-core", features = ["test-support"] }
 bfe-test-alloc = { path = "../bfe-test-alloc" }
 # The rotation tests run a server, which hosts 2005 battles under the test-only open gate.
 bfe-server = { path = "../bfe-server" }

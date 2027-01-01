@@ -1,5 +1,5 @@
 {
-  "bfe-client": {
+  "bfe-client-core": {
     "f64::atan2": 1,
     "f64::cos": 1,
     "f64::max": 17,

@@ -361,13 +361,13 @@ offers only what its Sound settings set (for example 24 bit at 96 kHz, in
 the speaker setup's channel count), so the client takes that rate and
 width, in any of 32-bit float, 64-bit float, 32, 16 or 8-bit integers, and
 resamples and maps the channels itself (stereo onto the front pair, the
-front pair's average on a mono device; `rust/bfe-client/src/audio/negotiate.rs`).
+front pair's average on a mono device; `rust/bfe-client-core/src/audio/negotiate.rs`).
 The log names the device and format opened (`audio device: ...`). Only when
 no tried device offers anything the client can write is there no sound; the
 log and the main menu then say so, with the formats offered.
 
 The stream has a thread of its own, which also opens and closes it, so a slow
-sound system never holds up a frame (`rust/bfe-client/src/audio/follow.rs`).
+sound system never holds up a frame (`rust/bfe-client-core/src/audio/follow.rs`).
 On Windows and macOS it follows the system's default output: twice a second
 it compares the default with the device it plays on, and moves there when
 they differ. A stream that reports a fault and stops, or stops asking for
@@ -874,7 +874,7 @@ Things only a person with the hardware can check, in rough order:
 A 2005 battle (`GameFamily::Swbf2`) runs through the same mixer and
 voice engine (`rust/audio`), with a separate control mapping
 (`rust/audio-control/src/swbf2/`) and manifest loader
-(`rust/bfe-client/src/online/sound_data_swbf2.rs`) beside the 2004 path.
+(`rust/bfe-client-core/src/online/sound_data_swbf2.rs`) beside the 2004 path.
 The 2004 control path, mixer, and movie muting are unchanged.
 
 ### Implemented and reachable in a 2005 battle today

@@ -1991,7 +1991,7 @@ impl NativeWorldHost {
 
     /// Runs a generated record operation (`run_operation_into`) using pre-allocated `op_words`,
     /// `op_heap`, and `op_block` buffers (`Arguments::record` + `Arguments::run` in
-    /// `rust/bfe-client/src/local/arguments.rs`).
+    /// `rust/bfe-client-core/src/local/arguments.rs`).
     fn run_record_op(
         &mut self,
         op: u32,
@@ -3116,7 +3116,7 @@ impl NativeWorldHost {
 
         // Push per-tick movement/look commands (`pkt.commands`) into the client's mailbox
         // (`world.input(id, command)` and `Native::submit` in
-        // `rust/bfe-client/src/local/context.rs`).
+        // `rust/bfe-client-core/src/local/context.rs`).
         let mailbox_handle = self
             .mailbox_by_native
             .get(&native_id)

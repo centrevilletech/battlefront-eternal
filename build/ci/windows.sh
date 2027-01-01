@@ -32,6 +32,7 @@ export CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-0}"
 echo "==> Step 1: Running device-independent Windows crate tests (${target})"
 test_crates=(
   bfe-client
+  bfe-client-core
   bfe-content-native
   bfe-transport
   bfe-online

@@ -39,7 +39,7 @@ For building, testing and schema generation, see [development.md](development.md
 It runs the shell (`bfe-shell`), battle UI overlays (`bfe-battle-ui`), online
 server browser and identity (`bfe-online`), and platform services
 (`bfe-desktop`) in a single process. In `InstantAction`, `bfe-client` spawns a
-dedicated 60 Hz local world thread (`rust/bfe-client/src/local/`) that communicates
+dedicated 60 Hz local world thread (`rust/bfe-client-core/src/local/`) that communicates
 with the render thread exclusively through a pre-allocated non-blocking command
 ring and publication slot pool (`try_lock` only on the render thread), feeding
 the same `Receiver` / `Sender` / `Replay` / `Scene` presentation pipeline used

@@ -80,7 +80,7 @@ Every authoritative snapshot emitted at `simTick` contains:
         - Re-simulate all buffered local inputs with `seq > lastProcessedInputSeq` through the shared movement & weapon step function (`rust/sim`).
         - Accumulate visual smoothing offset (`visualErrorOffset`) so the camera/mesh interpolates smoothly over `50 to 100ms` without affecting simulation coordinates.
 
-3. **When the connection goes silent** (`rust/bfe-client/src/online/input.rs`, both games):
+3. **When the connection goes silent** (`rust/bfe-client-core/src/online/input.rs`, both games):
    - The server releases a player's keys when it has received nothing from him for more than `500 ms`.
    - The client makes a soldier on foot stand still, on screen and in the commands sent, when nothing has arrived from the server for more than `46` ticks (`767 ms`). Only movement, jumps and rolls stop. He moves again with the first state that arrives.
    - It starts that late on purpose. In a gap of up to `600 ms` most of what he walks is right, and stopping him would move him more than it saves.

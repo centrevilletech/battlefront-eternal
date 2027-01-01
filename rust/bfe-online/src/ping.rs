@@ -3,7 +3,7 @@
 //
 // Ports `measureLatency`, `withLatency`, `directInfo`, and `fetchJson` from
 // the online ping client, plus HTTP `/info` framing from
-// `rust/bfe-client/src/online/info.rs`.
+// `rust/bfe-client-core/src/online/info.rs`.
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};

@@ -64,7 +64,7 @@ presets, an optional frame cap, and adaptive resolution. Rendering defaults to
 the display's refresh rate. Performance targets 30 FPS on weaker hardware;
 this is a qualification target, not a measured minimum PC.
 In single-player, the battle runs on a local server thread inside `bfe-client`
-(`rust/bfe-client/src/local/`), off the window's render thread: the
+(`rust/bfe-client-core/src/local/`), off the window's render thread: the
 client sends the player's input as commands, draws the world from the server
 thread's published snapshots, and predicts the player's own soldier, hull,
 mounted guns, recon droid and shots ahead of them, just as an online client
@@ -224,7 +224,8 @@ The engine, desktop client, dedicated server, and build tools live in the Cargo 
 - `rust/bfe-presentation`: the effect and displayed-unit state owner ([docs/presentation.md](presentation.md)), sharing generated frame records and `bfe-pose` with simulation.
 - `rust/bfe-environment`: the destruction and weather presentation phase (`rust/bfe-environment/layout.json`).
 - `rust/bfe-render`: the battle and UI renderer (`bfe_render`, [docs/rendering.md](rendering.md)). It owns clears, bindings, shader program preparation, diagnostic counters, frame execution, PNG and lossless WebP decoding, and KTX2/Basis transcoding (`rust/basis-transcode`).
-- `rust/bfe-client`: the native desktop window, input, menu, network and audio host (`winit`, `glutin`, `cpal`; [docs/native-client.md](native-client.md) and [docs/desktop.md](desktop.md)).
+- `rust/bfe-client`: the native desktop program: the menus and the window around them (`bfe_ui`, [docs/native-client.md](native-client.md) and [docs/desktop.md](desktop.md)).
+- `rust/bfe-client-core`: everything in the client but the menus: window and graphics setup, input, network, audio, local battles and drawing (`winit`, `glutin`, `cpal`). It does not depend on `bfe-ui`, so it compiles beside the generated menus.
 - `rust/bfe-parity`: the parity harness ([docs/parity-harness.md](parity-harness.md)): each number the simulation uses beside the value the player's own game data states, the scripted behaviour measurements beside the original game's, and the generated [parity page](parity.md).
 - `rust/bfe-server`: the native dedicated server executable (`bfeserver`; [docs/host-qualification.md](host-qualification.md) and [docs/server-updates.md](server-updates.md)).
 - `rust/bfe-desktop`: desktop installation detection, game data preparation, self-update staging and local server hosting ([docs/desktop.md](desktop.md) and [docs/desktop-updates.md](desktop-updates.md)).

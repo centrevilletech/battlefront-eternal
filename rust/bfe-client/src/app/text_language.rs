@@ -307,7 +307,9 @@ mod tests {
     #[test]
     fn every_key_shown_goes_through_the_names_of_the_keyboard() {
         let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        for (file, places) in [("app/battle/screens.rs", 2), ("app/control_strings.rs", 1), ("online/hud.rs", 2)] {
+        // The battle's own code is in bfe-client-core.
+        let core = source.join("../../bfe-client-core/src");
+        for (file, places) in [("app/battle/screens.rs", 2), ("app/control_strings.rs", 1), ("../../bfe-client-core/src/online/hud.rs", 2)] {
             let text = std::fs::read_to_string(source.join(file)).unwrap();
             assert_eq!(text.matches("binding_keys(").count(), places, "{file}");
         }
@@ -321,6 +323,7 @@ mod tests {
         }
         let mut found = Vec::new();
         namers(&source, &mut found);
+        namers(&core, &mut found);
         found.sort();
         // battle.rs hands its key to the HUD, which names it; control_capture.rs asks in a test.
         assert_eq!(found, ["battle.rs", "control_capture.rs", "control_strings.rs", "hud.rs", "screens.rs", "text_language.rs"]);

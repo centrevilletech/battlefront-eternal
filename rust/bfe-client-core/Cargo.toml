@@ -1,0 +1,96 @@
+[package]
+name = "bfe-client-core"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+description = "The client's battle, network, drawing and device code, without the menus' generated interface"
+
+[features]
+# Optional NVIDIA SDK integration. The ordinary client has no NGX build dependency.
+dlss = ["dep:dlss_wgpu"]
+# The test hooks bfe-client's own tests share: the held pacing clock, the log's test lock.
+test-support = []
+
+[dependencies]
+bfe-text = { path = "../bfe-text" }
+arrayvec = "0.7"
+gilrs = "0.11"
+bfe-wide = { path = "../bfe-wide" }
+bfe-upscale = { path = "../bfe-upscale" }
+bfe-fsr = { path = "../bfe-fsr" }
+smallvec = "1"
+slint = { workspace = true, features = ["renderer-femtovg-wgpu", "unstable-wgpu-30"] }
+bfe-render = { path = "../bfe-render" }
+bfe-battle-ui = { path = "../bfe-battle-ui" }
+bfe-family = { path = "../bfe-family" }
+bfe-vectorize = { path = "../bfe-vectorize" }
+bfe-interface = { path = "../bfe-interface" }
+audio = { path = "../audio" }
+glow = "0.18"
+libloading = "0.8"
+# Only native backends. The OpenGL renderer continues to use glutin directly.
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "metal"] }
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"
+glutin = { version = "0.32", default-features = false, features = ["egl", "glx", "x11", "wayland", "wgl"] }
+glutin-winit = { version = "0.5", default-features = false, features = ["egl", "glx", "x11", "wayland", "wgl"] }
+winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "rwh_06"] }
+raw-window-handle = "0.6"
+cpal = "0.15"
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+bfe-content-native = { path = "../bfe-content-native" }
+bfe-presentation = { path = "../bfe-presentation", default-features = false }
+bfe-pose = { path = "../bfe-pose" }
+bfe-shell = { path = "../bfe-shell" }
+sha2 = "0.10"
+png = "0.18"
+tempfile = "3"
+# Resample HUD glyph coverage without enabling additional image decoders.
+image = { version = "0.25", default-features = false }
+audio-control = { path = "../audio-control" }
+audio-decode = { path = "../audio-decode" }
+three = { path = "../three" }
+jsrt = { path = "../jsrt" }
+bfe-environment = { path = "../bfe-environment" }
+bfe-storage = { path = "../bfe-storage" }
+bfe-transport = { path = "../bfe-transport" }
+bfe-online = { path = "../bfe-online" }
+sim = { path = "../sim" }
+content = { path = "../content" }
+base64 = "0.22"
+bfe-desktop = { path = "../bfe-desktop" }
+bfe-script = { path = "../bfe-script" }
+
+[dev-dependencies]
+bfe-test-alloc = { path = "../bfe-test-alloc" }
+# The rotation tests run a server, which hosts 2005 battles under the test-only open gate.
+bfe-server = { path = "../bfe-server" }
+bfe-test-gate = { path = "../bfe-test-gate" }
+# The simulation's test-only readers, for the headless probes (characters::heronet::jedi).
+sim = { path = "../sim", features = ["test-support"] }
+
+[target.'cfg(any(target_os = "linux", windows))'.dev-dependencies]
+# Inspect the instructions wgpu submits to Vulkan without opening a device.
+spirv = "0.4"
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+# XeSS-SR is discovered on the Vulkan device when the SDK runtime is installed.
+bfe-xess = { path = "../bfe-xess" }
+
+[target.'cfg(windows)'.dependencies]
+# Windows desktops typically have a runtime registered, with no loader on PATH.
+openxr = { version = "0.23", default-features = false, features = ["static"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Load the system OpenXR loader only when the player requests VR.
+openxr = "0.23"
+
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+# OpenXR requires access to the native Vulkan graphics binding.
+ash = "0.38"
+dlss_wgpu = { version = "6.0.1", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+bfe-metalfx = { path = "../bfe-metalfx" }
