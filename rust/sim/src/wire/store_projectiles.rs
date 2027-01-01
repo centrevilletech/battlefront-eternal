@@ -167,3 +167,42 @@ fn grenade_contact_survives_the_wire_without_aliasing_another_life() {
     assert_eq!(grenade_end(1., 4096., [0.; 3]), None);
     assert_eq!(grenade_end(2., 1., [64., 0., 0.]), None);
 }
+
+#[test]
+fn a_carried_grenade_publishes_its_contact_as_often_as_a_flying_one() {
+    let mut store = Store::default();
+    let hull = store.vehicle.insert(Vehicle { alive: true, target_id: 7., target_generation: 2., ..Default::default() });
+    let stuck = Grenade { position: [90., 130., 5.], quaternion: [0., 0., 0., 1.], resting: true, fuse: Some(0.5),
+        carrier: Some(hull), carrier_life: 2., carried: [1.5, 0.75, -2.], ..Default::default() };
+    for g in [stuck.clone(), Grenade { carrier: None, resting: false, fuse: None, velocity: [3., 1., 0.], ..stuck }] {
+        let r = store.grenade.insert(g);
+        store.ordnance.grenades.push(r);
+    }
+    let (mut capture, mut events) = (Capture::default(), Events::default());
+    let mut ends = |tick: f64, store: &Store| {
+        events.begin();
+        capture.take_with(tick, store, &mut events, |s| Ok(WireDynamicFact { id: s.slot as f64 + 1., generation: 1., definition_id: 1., ..Default::default() }));
+        assert_eq!(capture.error, None);
+        let sent = events.cosmetics();
+        // One record each, of one size, whatever the end point says.
+        assert_eq!((sent.len(), sent[0].bytes.len()), (2, sent[1].bytes.len()));
+        [0, 1].map(|i| {
+            let record = &sent[i].bytes[sent[i].bytes.len() - 82..];
+            let at = |n: usize| -> [f64; 3] { std::array::from_fn(|k| f32::from_le_bytes(record[n + k * 4..][..4].try_into().unwrap()) as f64) };
+            (at(25), at(65))
+        })
+    };
+    let contact = Some(((7, 2), [1.5, 0.75, -2.]));
+    let [(world, end), (position, same)] = ends(10., &store);
+    assert_eq!((world, grenade_contact(end)), ([90., 130., 5.], contact));
+    // A flying one this high would read as a contact too. Drawing compares it with the position first.
+    assert_eq!(position, same);
+    // The hull drives on: the same contact again. Another life of it: the world point.
+    let g = store.ordnance.grenades[0];
+    store.grenade.get_mut(g).unwrap().position = [94., 130., 5.];
+    let [(world, end), _] = ends(13., &store);
+    assert_eq!((world, grenade_contact(end)), ([94., 130., 5.], contact));
+    store.vehicle.get_mut(hull).unwrap().target_generation = 3.;
+    let [(world, end), _] = ends(16., &store);
+    assert_eq!(world, end);
+}
