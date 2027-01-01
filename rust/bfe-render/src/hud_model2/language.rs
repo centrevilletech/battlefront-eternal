@@ -52,13 +52,18 @@ impl Language {
         let at = list.partition_point(|entry| capitals(entry.key).lt(capitals(key)));
         // A heading and a label can have different translations, even with the same English words.
         let wanted = !key.contains(char::is_lowercase);
-        let mut matches = list[at..].iter().take_while(|entry| capitals(entry.key).eq(capitals(key)));
-        let entry = matches.next()?;
-        let held = !entry.key.contains(char::is_lowercase);
-        if wanted == held { return Some(entry.text); }
-        if let Some(other) = matches.find(|other| other.key.contains(char::is_lowercase) == held) {
-            return Some(other.text);
+        let matches = list[at..].iter().take_while(|entry| capitals(entry.key).eq(capitals(key)));
+        let raised = |entry: &Respelled| !entry.key.contains(char::is_lowercase);
+        let entry = matches.clone().find(|entry| raised(entry) == wanted).or_else(|| matches.clone().next())?;
+        let held = raised(entry);
+        // Even two labels can mean different things ("Vote" is a command,
+        // "vote" a noun). An unseen spelling does not tell us which one.
+        if matches.filter(|other| raised(other) == held).any(|other| {
+            other.text != entry.text && !capitals(other.text).eq(capitals(entry.text))
+        }) {
+            return None;
         }
+        if wanted == held { return Some(entry.text); }
         Some(entry.raised.get_or_init(|| if wanted {
             bfe_family::casing::uppercase(entry.text, self.code)
         } else {
@@ -266,6 +271,14 @@ mod tests {
         for key in ["Capture The Flag", "capture the flag"] {
             assert_eq!(german.lookup(key), german.lookup("Capture the Flag"));
         }
+    }
+
+    #[test]
+    fn an_ambiguous_alternate_spelling_does_not_guess_a_meaning() {
+        let polish = match_locale("pl").unwrap();
+        assert_ne!(polish.lookup("vote"), polish.lookup("Vote"));
+        assert_eq!(polish.lookup("VOTE"), None);
+        assert_eq!(polish.lookup("VoTe"), None);
     }
 
     #[test]
