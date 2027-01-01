@@ -288,6 +288,36 @@ class GateTests(unittest.TestCase):
         self.procs = []
         self.assertFalse(self.log.exists())
 
+    def test_mac_release_uses_release_peaks_and_keeps_the_nested_wrapper(self):
+        wrapper = self.dir / "workspace-wrapper"
+        wrapper.write_text('#!/bin/sh\nexec "$@"\n')
+        wrapper.chmod(0o755)
+        # Each invocation has its own empty directory. Count the token files
+        # created by the real wrapper with enough room to show the whole request.
+        for crate, binary, expected in [
+            ("bfe_client", "bfe-client", 6), ("bfe_client", "", 3),
+            ("bfeserver", "bfeserver", 5), ("bfe_desktop", "", 2),
+            ("bfe_sim", "", 5), ("bfe_ui", "", 6), ("bfe_client_core", "", 3),
+            ("small", "", 0),
+        ]:
+            gate = self.dir / (crate + binary)
+            env = dict(self.env, BFE_RUSTC_GATE_PROFILE="mac-release",
+                       BFE_RUSTC_GATE_DIR=str(gate), BFE_RUSTC_GATE_MB="11264",
+                       CARGO_BIN_NAME=binary, FAKE_SLEEP="0")
+            args = ["--crate-name", crate, "--emit=dep-info,link"]
+            log = self.dir / (gate.name + ".args")
+            subprocess.run(["bash", str(GATE), str(wrapper), str(self.rustc), *args],
+                           env=dict(env, FAKE_ARGS_LOG=str(log)), check=True, timeout=15)
+            self.assertEqual(log.read_text().split(), args)
+            self.assertEqual(len(list(gate.glob("token-*"))), expected, crate)
+
+    def test_mac_release_on_a_small_runner_serializes_desktop_and_server(self):
+        env = dict(BFE_RUSTC_GATE_PROFILE="mac-release", BFE_RUSTC_GATE_MB="2048")
+        self.step("bfe_desktop", **env)
+        self.step("bfeserver", **env)
+        self.finish()
+        self.assertFalse(self.overlap("bfe_desktop", "bfeserver"))
+
     def test_arm64_linux_uses_lld_for_every_test_binary_only(self):
         sysroot = self.dir / "sysroot"
         lld_dir = sysroot / "lib/rustlib/aarch64-unknown-linux-gnu/bin/gcc-ld"

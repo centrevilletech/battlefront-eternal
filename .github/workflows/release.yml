@@ -653,6 +653,8 @@ jobs:
       - name: Build, package and check the app, its disk image and update payload
         env:
           BFE_MAC_BUILD_INPUT: "1"
+          BFE_RUSTC_GATE_PROFILE: mac-release
+          RUSTC_WRAPPER: ${{ github.workspace }}/build/ci/rustc-gate.sh
           RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/build/ci/rustc-arm64-client.sh
         run: |
           bash build/ci/macos-package.sh darwin-arm64 "${{ steps.meta.outputs.version }}" release

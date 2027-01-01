@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# RUSTC_WRAPPER of the CI test builds (build/ci/memory.sh sets it): the compiles and links that need
+# RUSTC_WRAPPER of the macOS release and CI test builds (build/ci/memory.sh sets it): the compiles and links that need
 # gigabytes share a memory budget, everything else runs beside them as cargo plans it.
 #
 # The generated UI library and the simulation built with its tests need about 5 GB each to compile,
@@ -24,6 +24,7 @@
 #
 #   rustc-gate.sh <rustc> <arguments...>
 #
+# BFE_RUSTC_GATE_PROFILE=mac-release selects the peaks for the macOS fat LTO build.
 # Settings: BFE_RUSTC_GATE_MB (the budget in MB, instead of memory less reserve),
 # BFE_RUSTC_GATE_RESERVE_MB, BFE_RUSTC_GATE_LINKS (client programs linked side by side, at least 1),
 # BFE_RUSTC_GATE_DIR (the token folder: on a CI runner one per job, in its RUNNER_TEMP; elsewhere one
@@ -64,6 +65,20 @@ case "${crate}:${harness}" in
   bfe_client:* | bfe_client_core:0) weight=2560 ;;
   *) if [[ "${client_program}" == 1 ]]; then weight=2048; fi ;;
 esac
+# Only the macOS release packaging step sets this. Its fat LTO client and server
+# peak around 5.9 and 4.9 GiB. Keep the server's full allowance with outlining.
+# On a 7 GiB runner the reserve leaves two tokens, so these six jobs serialize.
+if [[ "${BFE_RUSTC_GATE_PROFILE:-}" == mac-release && "${harness}" == 0 ]]; then
+  case "${crate}" in
+    bfe_client)
+      if [[ "${CARGO_BIN_NAME:-}" == bfe-client ]]; then weight=6144; else weight=2560; fi ;;
+    bfeserver) weight=5120 ;;
+    bfe_ui) weight=5632 ;;
+    bfe_sim) weight=4608 ;;
+    bfe_client_core) weight=3072 ;;
+    bfe_desktop) weight=2048 ;;
+  esac
+fi
 # A check (clippy, the budgets) writes no machine code and needs little.
 if [[ "${links}" != 1 ]]; then
   exec "${rustc}" "$@"
