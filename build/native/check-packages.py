@@ -47,6 +47,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
+from concurrent.futures import ThreadPoolExecutor
+from typing import Callable
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -610,43 +612,63 @@ def main() -> None:
     args = parser.parse_args()
 
     platform = normalize_platform(args.platform)
-    sizes: list[tuple[str, Path]] = []
-
+    # The staged tree and the Linux and Windows packages are checked at the same time: each check
+    # reads its own package into a folder of its own. Their results print in this order; the macOS
+    # checks (which sign, mount and run programs) come after, one after the other.
+    checks: list[tuple[str, Callable[[], None], str, Path | None]] = []
     if args.staged_dir:
-        check_staged_dir(args.staged_dir, platform)
-        print(f'[OK] Staged unpacked directory verified: {args.staged_dir}')
+        checks.append((f'[OK] Staged unpacked directory verified: {args.staged_dir}',
+                       lambda: check_staged_dir(args.staged_dir, platform), '', None))
     if args.deb:
-        check_deb(args.deb, platform, install_deb=args.install_deb)
-        sizes.append(('Debian package (.deb)', args.deb))
-        print(f'[OK] Debian package verified: {args.deb}')
+        checks.append((f'[OK] Debian package verified: {args.deb}',
+                       lambda: check_deb(args.deb, platform, install_deb=args.install_deb),
+                       'Debian package (.deb)', args.deb))
     if args.appimage:
-        check_appimage(args.appimage, platform)
-        sizes.append(('Linux AppImage (.AppImage)', args.appimage))
-        print(f'[OK] AppImage verified: {args.appimage}')
+        checks.append((f'[OK] AppImage verified: {args.appimage}', lambda: check_appimage(args.appimage, platform),
+                       'Linux AppImage (.AppImage)', args.appimage))
     if args.server_archive:
         if args.server_archive.is_file():
-            check_server_archive(args.server_archive, platform)
-            sizes.append(('Dedicated server archive (.tar.xz)', args.server_archive))
-            print(f'[OK] Dedicated server archive verified: {args.server_archive}')
+            checks.append((f'[OK] Dedicated server archive verified: {args.server_archive}',
+                           lambda: check_server_archive(args.server_archive, platform),
+                           'Dedicated server archive (.tar.xz)', args.server_archive))
         else:
             print(f'[INFO] Dedicated server archive {args.server_archive} not present (bfeserver crate not yet in workspace); skipping server archive check')
     elif platform.startswith('linux-'):
         print('[INFO] No --server-archive provided (bfeserver crate not yet in workspace); skipping server archive check')
     if args.windows_installer:
-        check_windows_installer(args.windows_installer, platform)
-        sizes.append(('Windows NSIS installer (.exe)', args.windows_installer))
-        print(f'[OK] Windows NSIS installer verified: {args.windows_installer}')
+        checks.append((f'[OK] Windows NSIS installer verified: {args.windows_installer}',
+                       lambda: check_windows_installer(args.windows_installer, platform),
+                       'Windows NSIS installer (.exe)', args.windows_installer))
+    late: list[tuple[str, Callable[[], None], str, Path | None]] = []
     if args.macos_app:
-        check_macos_app(args.macos_app, platform, notarized=args.notarized, run_programs=not args.no_run)
-        print(f'[OK] macOS app bundle verified: {args.macos_app}')
+        late.append((f'[OK] macOS app bundle verified: {args.macos_app}',
+                     lambda: check_macos_app(args.macos_app, platform, notarized=args.notarized,
+                                             run_programs=not args.no_run), '', None))
     if args.dmg:
-        check_dmg(args.dmg, platform, notarized=args.notarized, run_programs=not args.no_run)
-        sizes.append(('macOS disk image (.dmg)', args.dmg))
-        print(f'[OK] macOS disk image verified: {args.dmg}')
+        late.append((f'[OK] macOS disk image verified: {args.dmg}',
+                     lambda: check_dmg(args.dmg, platform, notarized=args.notarized, run_programs=not args.no_run),
+                     'macOS disk image (.dmg)', args.dmg))
     if args.update_payload:
-        check_update_payload(args.update_payload, platform)
-        sizes.append(('Update payload (.tar)', args.update_payload))
-        print(f'[OK] Update payload verified: {args.update_payload}')
+        (late if late else checks).append((f'[OK] Update payload verified: {args.update_payload}',
+                                           lambda: check_update_payload(args.update_payload, platform),
+                                           'Update payload (.tar)', args.update_payload))
+
+    sizes: list[tuple[str, Path]] = []
+    with ThreadPoolExecutor(max_workers=max(1, len(checks))) as pool:
+        running = [pool.submit(check) for _, check, _, _ in checks]
+        # Every check ends before the first failure is raised, in the order above.
+        errors = [future.exception() for future in running]
+    for (done, _, kind, path), error in zip(checks, errors):
+        if error is not None:
+            raise error
+        print(done)
+        if path is not None:
+            sizes.append((kind, path))
+    for done, check, kind, path in late:
+        check()
+        print(done)
+        if path is not None:
+            sizes.append((kind, path))
 
     if sizes:
         lines = [

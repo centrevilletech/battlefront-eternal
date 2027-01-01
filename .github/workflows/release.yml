@@ -213,22 +213,17 @@ jobs:
             --toolchain-dir toolchain/linux-x64 \
             --out-dir release/linux-unpacked \
             --release-json build/bfe-release.json
-          python3 build/native/package-linux.py \
-            --staged-dir release/linux-unpacked \
-            --platform linux-x64 \
-            --version "${VERSION}" \
-            --out-dir release
-          python3 build/native/server-archive.py \
-            --staged-dir release/linux-unpacked \
-            --platform linux-x64 \
-            --version "${VERSION}" \
-            --out-dir release
-          python3 build/native/update-payload.py \
-            --tree release/linux-unpacked \
-            --platform linux-x64 \
-            --version "${VERSION}" \
-            --known build/known-blobs.json \
-            --out release/update-linux-x64.tar
+          # Each reads the staged tree and writes its own file: they run at the same time.
+          python3 build/native/together.py \
+            -- python3 build/native/package-linux.py --skip-appimage \
+                 --staged-dir release/linux-unpacked --platform linux-x64 --version "${VERSION}" --out-dir release \
+            -- python3 build/native/package-linux.py --skip-deb \
+                 --staged-dir release/linux-unpacked --platform linux-x64 --version "${VERSION}" --out-dir release \
+            -- python3 build/native/server-archive.py \
+                 --staged-dir release/linux-unpacked --platform linux-x64 --version "${VERSION}" --out-dir release \
+            -- python3 build/native/update-payload.py \
+                 --tree release/linux-unpacked --platform linux-x64 --version "${VERSION}" \
+                 --known build/known-blobs.json --out release/update-linux-x64.tar
 
       - name: Record compatibility scope
         run: |
@@ -389,22 +384,17 @@ jobs:
             --toolchain-dir toolchain/linux-arm64 \
             --out-dir release/linux-arm64-unpacked \
             --release-json build/bfe-release.json
-          python3 build/native/package-linux.py \
-            --staged-dir release/linux-arm64-unpacked \
-            --platform linux-arm64 \
-            --version "${VERSION}" \
-            --out-dir release
-          python3 build/native/server-archive.py \
-            --staged-dir release/linux-arm64-unpacked \
-            --platform linux-arm64 \
-            --version "${VERSION}" \
-            --out-dir release
-          python3 build/native/update-payload.py \
-            --tree release/linux-arm64-unpacked \
-            --platform linux-arm64 \
-            --version "${VERSION}" \
-            --known build/known-blobs.json \
-            --out release/update-linux-arm64.tar
+          # Each reads the staged tree and writes its own file: they run at the same time.
+          python3 build/native/together.py \
+            -- python3 build/native/package-linux.py --skip-appimage \
+                 --staged-dir release/linux-arm64-unpacked --platform linux-arm64 --version "${VERSION}" --out-dir release \
+            -- python3 build/native/package-linux.py --skip-deb \
+                 --staged-dir release/linux-arm64-unpacked --platform linux-arm64 --version "${VERSION}" --out-dir release \
+            -- python3 build/native/server-archive.py \
+                 --staged-dir release/linux-arm64-unpacked --platform linux-arm64 --version "${VERSION}" --out-dir release \
+            -- python3 build/native/update-payload.py \
+                 --tree release/linux-arm64-unpacked --platform linux-arm64 --version "${VERSION}" \
+                 --known build/known-blobs.json --out release/update-linux-arm64.tar
 
       - name: Verify Linux ARM64 packages and report sizes
         run: |
@@ -541,17 +531,14 @@ jobs:
             --toolchain-dir toolchain/win-x64 \
             --out-dir release/win-unpacked \
             --release-json build/bfe-release.json
-          python build/native/package-windows.py \
-            --staged-dir release/win-unpacked \
-            --version "${VERSION}" \
-            --out-dir release \
-            --makensis "${{ steps.nsis.outputs.makensis }}"
-          python build/native/update-payload.py \
-            --tree release/win-unpacked \
-            --platform win32-x64 \
-            --version "${VERSION}" \
-            --known build/known-blobs.json \
-            --out release/update-win32-x64.tar
+          # Each reads the staged tree and writes its own file: they run at the same time.
+          python build/native/together.py \
+            -- python build/native/package-windows.py \
+                 --staged-dir release/win-unpacked --version "${VERSION}" --out-dir release \
+                 --makensis "${{ steps.nsis.outputs.makensis }}" \
+            -- python build/native/update-payload.py \
+                 --tree release/win-unpacked --platform win32-x64 --version "${VERSION}" \
+                 --known build/known-blobs.json --out release/update-win32-x64.tar
 
       - name: Verify Windows NSIS installer and report sizes
         shell: bash
