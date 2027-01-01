@@ -167,10 +167,10 @@ impl NextMatch {
         CardText { title: name, label, battle, rule }
     }
 
-    /// Keep a host's title as typed, even in a heading drawn in capitals.
+    /// The name as a heading in capitals. A host's own title never takes the text language's rules.
     pub(crate) fn heading(&self) -> String {
         if let Some(scenario) = &self.scenario {
-            if !scenario.source.display_name.trim().is_empty() { return scenario.title.clone(); }
+            if !scenario.source.display_name.trim().is_empty() { return scenario.title.to_uppercase(); }
         }
         bfe_render::hud_model2::message::uppercase(&self.title())
     }
@@ -381,6 +381,8 @@ mod tests {
             assert_eq!(next.ready_at, 3042.);
             let caption = next.scenario.as_ref().unwrap();
             assert_eq!(caption.title, "Yard West");
+            assert_eq!(caption.title, "Yard West");
+            assert_eq!(next.heading(), "YARD WEST");
             assert_eq!(caption.label, "Day &heroes=0");
             assert_eq!(caption.detail, expected);
             message["scenario"] = serde_json::json!({"label": 4});
