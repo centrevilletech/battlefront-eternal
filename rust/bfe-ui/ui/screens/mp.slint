@@ -267,7 +267,6 @@ component InfoChip inherits Rectangle {
         width: parent.width - 14px;
         height: parent.height;
         text: Theme.upper(root.label);
-        font-family: Theme.font-family;
         font-size: min(12px, max(10px, 1.3 * Theme.vh));
         font-weight: 800;
         letter-spacing: 0.12 * self.font-size;
@@ -429,7 +428,6 @@ export component MultiplayerScreen inherits Rectangle {
         width: root.info-details-w;
         visible: false;
         text: MpModel.info-name;
-        font-family: Theme.font-family;
         font-size: min(22px, max(15px, 2.2 * Theme.vh));
         font-weight: 800;
         letter-spacing: 0.02 * self.font-size;
@@ -439,7 +437,6 @@ export component MultiplayerScreen inherits Rectangle {
         x: 0px; y: 0px;
         visible: false;
         text: "M";
-        font-family: Theme.font-family;
         font-size: min(22px, max(15px, 2.2 * Theme.vh));
         font-weight: 800;
     }
@@ -526,7 +523,6 @@ export component MultiplayerScreen inherits Rectangle {
         Text {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             text: "\u{00d7}";
-            font-family: Theme.font-family;
             font-size: 18px;
             font-weight: 700;
             color: search-clear.hovered ? Theme.bfe-text : Theme.bfe-text-dim;
@@ -705,7 +701,6 @@ export component MultiplayerScreen inherits Rectangle {
                         text: MpModel.source-index == 1
                             ? Theme.localized("LOOKING FOR SERVERS ON YOUR NETWORK\u{2026}")
                             : Theme.localized("SEARCHING FOR SERVERS\u{2026}");
-                        font-family: Theme.font-family;
                         font-size: min(17px, max(13px, 1.8 * Theme.vh));
                         font-weight: 800;
                         letter-spacing: 0.16 * self.font-size;
@@ -720,7 +715,6 @@ export component MultiplayerScreen inherits Rectangle {
 
                     Text {
                         text: Theme.localized("ONLINE PLAY NEEDS YOUR OK FIRST");
-                        font-family: Theme.font-family;
                         font-size: min(17px, max(13px, 1.8 * Theme.vh));
                         font-weight: 800;
                         letter-spacing: 0.16 * self.font-size;
@@ -730,7 +724,6 @@ export component MultiplayerScreen inherits Rectangle {
 
                     Text {
                         text: Theme.localized("Read how the online service handles your connection, then accept to see the servers.");
-                        font-family: Theme.font-family;
                         font-size: 13px;
                         font-weight: 600;
                         letter-spacing: 0.04 * self.font-size;
@@ -755,7 +748,6 @@ export component MultiplayerScreen inherits Rectangle {
 
                     Text {
                         text: MpModel.browser-error != "" ? MpModel.browser-error : Theme.localized("THE SERVER LIST COULD NOT BE LOADED");
-                        font-family: Theme.font-family;
                         font-size: min(17px, max(13px, 1.8 * Theme.vh));
                         font-weight: 800;
                         letter-spacing: 0.16 * self.font-size;
@@ -784,7 +776,6 @@ export component MultiplayerScreen inherits Rectangle {
                             : MpModel.source-index == 1
                                 ? (Theme.localized("NO SERVERS ON YOUR NETWORK"))
                                 : (Theme.localized("NO SERVERS ONLINE RIGHT NOW"));
-                        font-family: Theme.font-family;
                         font-size: min(17px, max(13px, 1.8 * Theme.vh));
                         font-weight: 800;
                         letter-spacing: 0.16 * self.font-size;
@@ -796,7 +787,6 @@ export component MultiplayerScreen inherits Rectangle {
                         text: MpModel.is-filtered
                             ? (Theme.localized("Clear a filter to see more."))
                             : (Theme.localized("Host one with CREATE, or reach one by its address with DIRECT CONNECT."));
-                        font-family: Theme.font-family;
                         font-size: 13px;
                         font-weight: 600;
                         letter-spacing: 0.04 * self.font-size;
@@ -817,7 +807,6 @@ export component MultiplayerScreen inherits Rectangle {
 
         Text {
             text: Theme.upper(MpModel.count-label);
-            font-family: Theme.font-family;
             font-size: min(13px, max(11px, 1.4 * Theme.vh));
             font-weight: 700;
             letter-spacing: 0.16 * self.font-size;
@@ -828,7 +817,6 @@ export component MultiplayerScreen inherits Rectangle {
 
         Text {
             text: Theme.upper(MpModel.updated-label);
-            font-family: Theme.font-family;
             font-size: min(13px, max(11px, 1.4 * Theme.vh));
             font-weight: 700;
             letter-spacing: 0.16 * self.font-size;
@@ -864,7 +852,6 @@ export component MultiplayerScreen inherits Rectangle {
             if !MpModel.has-selected-server: Text {
                 x: 0px; y: 0px; width: parent.width; height: parent.height;
                 text: Theme.localized("PICK A SERVER TO SEE ITS GAME INFO");
-                font-family: Theme.font-family;
                 font-size: min(17px, max(13px, 1.8 * Theme.vh));
                 font-weight: 800;
                 letter-spacing: 0.16 * self.font-size;
@@ -938,7 +925,6 @@ export component MultiplayerScreen inherits Rectangle {
                             // The whole name: a name wider than the column wraps to the next line, never cut.
                             Text {
                                 text: MpModel.info-name;
-                                font-family: Theme.font-family;
                                 font-size: min(22px, max(15px, 2.2 * Theme.vh));
                                 font-weight: 800;
                                 letter-spacing: 0.02 * self.font-size;
@@ -948,7 +934,6 @@ export component MultiplayerScreen inherits Rectangle {
 
                             if MpModel.info-description != "": Text {
                                 text: MpModel.info-description;
-                                font-family: Theme.font-family;
                                 font-size: min(15px, max(12px, 1.55 * Theme.vh));
                                 font-weight: 500;
                                 color: Theme.bfe-text-dim;
@@ -1539,7 +1524,6 @@ export component DirectConnectModal inherits Rectangle {
         visible: false;
         width: root.card-w - 64px * root.sx;
         text: Theme.fit-text ? MpModel.direct-status-text : "";
-        font-family: Theme.font-family;
         font-size: 14px;
         font-weight: 400;
         wrap: word-wrap;
@@ -1561,7 +1545,6 @@ export component DirectConnectModal inherits Rectangle {
             x: 32px * root.sx;
             y: 44px;
             text: Theme.localized("DIRECT CONNECTION");
-            font-family: Theme.font-family;
             font-size: 27px;
             font-weight: 800;
             letter-spacing: 0.06 * self.font-size;
@@ -1573,7 +1556,6 @@ export component DirectConnectModal inherits Rectangle {
             y: 83px;
             height: 29px;
             text: Theme.localized("Server IPv4 or IPv6 address");
-            font-family: Theme.font-family;
             font-size: 18px;
             font-weight: 400;
             color: Theme.bfe-text;
@@ -1596,7 +1578,6 @@ export component DirectConnectModal inherits Rectangle {
             y: 116px;
             height: 44px;
             text: Theme.localized("Port");
-            font-family: Theme.font-family;
             font-size: 18px;
             font-weight: 400;
             color: Theme.bfe-text;
@@ -1619,7 +1600,6 @@ export component DirectConnectModal inherits Rectangle {
             width: root.card-w - 64px * root.sx;
             height: Theme.fit-text ? 20px + root.status-extra : 20px;
             text: MpModel.direct-status-text;
-            font-family: Theme.font-family;
             font-size: 14px;
             font-weight: 400;
             color: MpModel.direct-status-error ? Theme.bfe-note : Theme.bfe-text-dim;
@@ -1703,7 +1683,6 @@ export component PasswordModal inherits Rectangle {
         visible: false;
         width: root.card-w - 64px * root.sx;
         text: Theme.fit-text ? MpModel.password-note : "";
-        font-family: Theme.font-family;
         font-size: 15px;
         wrap: word-wrap;
     }
@@ -1724,7 +1703,6 @@ export component PasswordModal inherits Rectangle {
             x: 32px * root.sx;
             y: 36px;
             text: Theme.localized("PASSWORD");
-            font-family: Theme.font-family;
             font-size: 27px;
             font-weight: 800;
             letter-spacing: 0.06 * self.font-size;
@@ -1738,7 +1716,6 @@ export component PasswordModal inherits Rectangle {
             width: root.card-w - 64px * root.sx;
             height: 52px;
             text: MpModel.password-server == "" ? Theme.localized("This server asks for a password.") : MpModel.password-server;
-            font-family: Theme.font-family;
             font-size: pw-measure.preferred-width > self.width ? 14px : 18px;
             color: Theme.bfe-text;
             vertical-alignment: center;
@@ -1749,7 +1726,6 @@ export component PasswordModal inherits Rectangle {
             x: 0px; y: 0px; width: 0px; height: 0px;
             visible: false;
             text: pw-line.text;
-            font-family: Theme.font-family;
             font-size: 18px;
         }
 
@@ -1771,7 +1747,6 @@ export component PasswordModal inherits Rectangle {
             width: root.card-w - 64px * root.sx;
             height: Theme.fit-text ? 22px + root.note-extra : 22px;
             text: MpModel.password-note;
-            font-family: Theme.font-family;
             font-size: 15px;
             color: Theme.bfe-note;
             vertical-alignment: center;

@@ -48,7 +48,6 @@ export component BrowserColHeader inherits Interaction {
     head-ruler := Text {
         visible: false;
         text: Theme.fit-text ? Theme.upper(root.label) : "";
-        font-family: Theme.font-family;
         font-size: min(16px, max(12px, 1.55 * Theme.vh));
         font-weight: 400;
         letter-spacing: 0.14 * self.font-size;
@@ -62,7 +61,6 @@ export component BrowserColHeader inherits Interaction {
         Text {
             min-width: 0px;
             text: Theme.upper(root.label);
-            font-family: Theme.font-family;
             // Scales from 16px at 1080p down to 12px on compact viewports so narrow column
             // headers (PLAYERS, PING, LOCATION) stay whole alongside their sort arrow.
             // A longer heading steps down further to keep a gap before the
@@ -150,7 +148,6 @@ component BrowserHeaderChrome inherits Rectangle {
         width: parent.width - 2 * self.x;
         height: parent.height;
         text: Theme.upper(root.label);
-        font-family: Theme.font-family;
         font-size: min(14px, max(11px, 1.45 * Theme.vh));
         font-weight: 800;
         letter-spacing: 0.2 * self.font-size;
@@ -210,7 +207,6 @@ export component FlagCodeBadge inherits Rectangle {
     Text {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         text: Theme.upper(root.code);
-        font-family: Theme.font-family;
         font-size: 9px;
         font-weight: 800;
         letter-spacing: 0.6px;
@@ -346,7 +342,6 @@ export component BrowserServerRow inherits Interaction {
             name-txt := Text {
                 min-width: 0px;
                 text: root.item.name;
-                font-family: Theme.font-family;
                 font-size: root.cell-font;
                 font-weight: 700;
                 letter-spacing: 0.02 * self.font-size;
@@ -369,7 +364,6 @@ export component BrowserServerRow inherits Interaction {
                     width: parent.width - 10px;
                     height: parent.height;
                     text: root.item.games;
-                    font-family: Theme.font-family;
                     font-size: 9px;
                     font-weight: 700;
                     letter-spacing: 1px;
@@ -391,7 +385,6 @@ export component BrowserServerRow inherits Interaction {
                     width: parent.width - 10px;
                     height: parent.height;
                     text: root.item.tag;
-                    font-family: Theme.font-family;
                     font-size: 9px;
                     font-weight: 700;
                     letter-spacing: 1px;
@@ -409,7 +402,6 @@ export component BrowserServerRow inherits Interaction {
 
             Text {
                 text: Theme.upper(root.item.players-text);
-                font-family: Theme.font-family;
                 font-size: root.cell-font;
                 font-weight: 700;
                 letter-spacing: 0.06 * self.font-size;
@@ -435,7 +427,6 @@ export component BrowserServerRow inherits Interaction {
         Text {
             width: root.w-map;
             text: Theme.upper(root.item.map-name);
-            font-family: Theme.font-family;
             font-size: root.cell-font;
             font-weight: 700;
             letter-spacing: 0.06 * self.font-size;
@@ -448,7 +439,6 @@ export component BrowserServerRow inherits Interaction {
         Text {
             width: root.w-mode;
             text: Theme.upper(root.item.mode-label);
-            font-family: Theme.font-family;
             font-size: root.cell-font;
             font-weight: 700;
             letter-spacing: 0.06 * self.font-size;
@@ -461,7 +451,6 @@ export component BrowserServerRow inherits Interaction {
         Text {
             width: root.w-era;
             text: Theme.upper(root.item.era-label);
-            font-family: Theme.font-family;
             font-size: root.cell-font;
             font-weight: 700;
             letter-spacing: 0.06 * self.font-size;
@@ -484,7 +473,6 @@ export component BrowserServerRow inherits Interaction {
 
             Text {
                 text: Theme.upper(root.item.ping-text);
-                font-family: Theme.font-family;
                 font-size: root.item.ping-bars > 0 ? root.cell-font : min(root.cell-font, root.w-ping / 10);
                 font-weight: 700;
                 letter-spacing: 0.06 * self.font-size;
@@ -507,7 +495,6 @@ export component BrowserServerRow inherits Interaction {
 
             Text {
                 text: Theme.upper(root.item.location);
-                font-family: Theme.font-family;
                 font-size: root.cell-font;
                 font-weight: 700;
                 letter-spacing: 0.06 * self.font-size;
@@ -545,7 +532,6 @@ export component BrowserServerRow inherits Interaction {
             width: parent.width - 2 * parent.pad;
             height: parent.height - 2 * parent.pad;
             text: root.item.name;
-            font-family: Theme.font-family;
             font-size: root.cell-font;
             font-weight: 700;
             letter-spacing: 0.02 * self.font-size;
@@ -558,7 +544,6 @@ export component BrowserServerRow inherits Interaction {
 
 // A label of the `GAME INFO` facts (`.bfe-facts dt`).
 component BrowserFactLabel inherits Text {
-    font-family: Theme.font-family;
     font-size: min(14px, max(11px, 1.45 * Theme.vh));
     font-weight: 700;
     letter-spacing: 0.08 * self.font-size;
@@ -581,7 +566,6 @@ component BrowserFactValue inherits HorizontalLayout {
         min-width: 0px;
         preferred-width: 0px;
         text: root.text;
-        font-family: Theme.font-family;
         font-size: min(14px, max(11px, 1.45 * Theme.vh));
         font-weight: 700;
         letter-spacing: 0.08 * self.font-size;
@@ -691,7 +675,6 @@ export component BrowserPreviewCard inherits VerticalLayout {
             y: 0px;
             height: parent.height;
             text: root.mark;
-            font-family: Theme.font-family;
             // One line per word of the game's name, "BATTLEFRONT" fitting the frame's width.
             font-size: min(15px, max(8px, parent.width / 10));
             font-weight: 800;
@@ -706,7 +689,6 @@ export component BrowserPreviewCard inherits VerticalLayout {
     caption-text := Text {
         width: parent.width;
         text: Theme.upper(root.caption);
-        font-family: Theme.font-family;
         font-size: min(14px, max(11px, 1.45 * Theme.vh));
         font-weight: 800;
         letter-spacing: 0.14 * self.font-size;
@@ -746,7 +728,6 @@ export component BrowserSponsorBox inherits Rectangle {
         Text {
             // The screen balances the label over two lines in its 15em column: after GENEROUSLY.
             text: Theme.upper(Theme.localized("Hosting Generously\nDonated By"));
-            font-family: Theme.font-family;
             font-size: min(11px, max(10px, 1.2 * Theme.vh));
             font-weight: 700;
             letter-spacing: 0.18 * self.font-size;
@@ -763,7 +744,6 @@ export component BrowserSponsorBox inherits Rectangle {
 
         if !root.has-logo && root.sponsor-title != "": Text {
             text: root.sponsor-title;
-            font-family: Theme.font-family;
             font-size: min(17px, max(13px, 1.8 * Theme.vh));
             font-weight: 700;
             letter-spacing: 0.06 * self.font-size;
@@ -782,7 +762,6 @@ export component BrowserSponsorBox inherits Rectangle {
                 text: root.sponsor-display-link != ""
                     ? root.sponsor-display-link
                     : root.sponsor-url;
-                font-family: Theme.font-family;
                 // `.bfe-sponsor-link` is a button: `.bfe-page button { font: inherit; color: inherit }`
                 // wins over its own size, weight and colour (hover restores the accent).
                 font-size: min(16px, max(12px, 1.55 * Theme.vh));

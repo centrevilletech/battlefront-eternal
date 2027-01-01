@@ -22,7 +22,6 @@ export component ReleaseNotesList inherits VerticalLayout {
         Text {
             width: root.width;
             text: Theme.localized("NEW");
-            font-family: Theme.font-family;
             font-size: root.heading-font-size;
             font-weight: 800;
             letter-spacing: 0.22 * self.font-size;
@@ -45,7 +44,6 @@ export component ReleaseNotesList inherits VerticalLayout {
                 y: 0px;
                 width: max(40px, root.width - 16px);
                 text: item;
-                font-family: Theme.font-family;
                 font-size: root.item-font-size;
                 font-weight: 500;
                 letter-spacing: 0.02 * self.font-size;
@@ -68,7 +66,6 @@ export component ReleaseNotesList inherits VerticalLayout {
         Text {
             width: root.width;
             text: Theme.localized("BUG FIXES");
-            font-family: Theme.font-family;
             font-size: root.heading-font-size;
             font-weight: 800;
             letter-spacing: 0.22 * self.font-size;
@@ -91,7 +88,6 @@ export component ReleaseNotesList inherits VerticalLayout {
                 y: 0px;
                 width: max(40px, root.width - 16px);
                 text: item;
-                font-family: Theme.font-family;
                 font-size: root.item-font-size;
                 font-weight: 500;
                 letter-spacing: 0.02 * self.font-size;
@@ -284,7 +280,6 @@ export component PopupBox inherits Rectangle {
                 y: 0px;
                 width: root.notes-inner-w;
                 text: root.notes-title;
-                font-family: Theme.font-family;
                 font-size: min(22px, max(16px, 2.2 * Theme.vh));
                 font-weight: 800;
                 letter-spacing: 0.08 * self.font-size;
@@ -350,7 +345,6 @@ export component PopupBox inherits Rectangle {
                 y: root.notes-title-h + root.notes-scroll-h + root.notes-gap * 0.9;
                 width: root.notes-inner-w;
                 text: root.notes-footer;
-                font-family: Theme.font-family;
                 font-size: min(14px, max(12px, 1.45 * Theme.vh));
                 font-weight: 500;
                 letter-spacing: 0.02 * self.font-size;
@@ -425,14 +419,13 @@ export component PageDialog inherits Surface {
         Text {
             height: 43px;
             text: Theme.upper(root.title);
-            font-family: Theme.font-family; font-size: 27px; font-weight: 800;
+            font-size: 27px; font-weight: 800;
             letter-spacing: 0.06 * self.font-size;
             color: Theme.bfe-text;
             vertical-alignment: center;
         }
         if root.note != "": note-text := Text {
             text: root.note;
-            font-family: Theme.font-family;
             font-size: 18px;
             font-weight: 400;
             color: Theme.bfe-text;
@@ -446,7 +439,6 @@ export component PageDialog inherits Surface {
                 width: Theme.fit-text ? max(117px, self.preferred-width) : 117px;
                 height: 43px;
                 text: root.message;
-                font-family: Theme.font-family;
                 font-size: 18px;
                 font-weight: 400;
                 color: Theme.bfe-text;
@@ -507,18 +499,18 @@ component OfferDialogBody inherits Rectangle {
         ruler := VerticalLayout {
             Text {
                 text: Theme.fit-text ? Theme.upper(root.title) : "";
-                font-family: Theme.font-family; font-size: 28px; font-weight: 800;
+                font-size: 28px; font-weight: 800;
                 letter-spacing: 0.06 * self.font-size;
                 wrap: word-wrap;
             }
             for para in Theme.fit-text ? root.paragraphs : []: Text {
                 text: para;
-                font-family: Theme.font-family; font-size: 17px; font-weight: 400;
+                font-size: 17px; font-weight: 400;
                 wrap: word-wrap;
             }
             if Theme.fit-text && root.status-text != "": Text {
                 text: root.status-text;
-                font-family: Theme.font-family; font-size: 15px; font-weight: 600;
+                font-size: 15px; font-weight: 600;
                 wrap: word-wrap;
             }
         }
@@ -531,7 +523,6 @@ component OfferDialogBody inherits Rectangle {
             Text {
                 height: 20px;
                 text: Theme.upper(root.eyebrow);
-                font-family: Theme.font-family;
                 font-size: 13px;
                 font-weight: 400;
                 letter-spacing: 1.3px;
@@ -543,7 +534,6 @@ component OfferDialogBody inherits Rectangle {
         }
         Text {
             text: Theme.upper(root.title);
-            font-family: Theme.font-family;
             font-size: 28px * root.fit;
             font-weight: 800;
             letter-spacing: 0.06 * self.font-size;
@@ -555,7 +545,6 @@ component OfferDialogBody inherits Rectangle {
             spacing: 16px * root.fit;
             for para in root.paragraphs: Text {
                 text: para;
-                font-family: Theme.font-family;
                 font-size: 17px * root.fit;
                 font-weight: 400;
                 color: Theme.bfe-text;
@@ -567,7 +556,6 @@ component OfferDialogBody inherits Rectangle {
             Rectangle { height: 14px * root.fit; background: transparent; }
             Text {
                 text: root.status-text;
-                font-family: Theme.font-family;
                 font-size: Theme.fit-text ? max(8px, 15px * root.fit) : 15px;
                 font-weight: 600;
                 color: root.status-error ? Theme.offer-error : Theme.bfe-text-dim;

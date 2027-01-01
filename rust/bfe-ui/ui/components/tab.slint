@@ -40,7 +40,6 @@ export component PageTab inherits Interaction {
             width: root.badge == "" ? parent.width : self.preferred-width;
             height: parent.height;
             text: Theme.format-label(Theme.localized(root.label), !Theme.bf2);
-            font-family: Theme.font-family;
             font-size: root.label-size;
             font-weight: 400;
             letter-spacing: 0.16 * self.font-size;
@@ -65,7 +64,6 @@ export component PageTab inherits Interaction {
             badge-text := Text {
                 x: 0px; y: 0px; width: parent.width; height: parent.height;
                 text: Theme.format-label(root.badge, true);
-                font-family: Theme.font-family;
                 font-size: root.badge-font-size;
                 font-weight: 600;
                 letter-spacing: 0.12 * self.font-size;

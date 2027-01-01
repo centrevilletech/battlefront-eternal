@@ -104,7 +104,6 @@ export component PageButton inherits Interaction {
         natural := Text {
             visible: false;
             text: root.literal-label ? root.label : Theme.format-label(Theme.localized(root.label), root.dialog || !Theme.bf2);
-            font-family: Theme.font-family;
             font-size: root.size;
             font-weight: root.dialog ? 700 : Theme.button-weight;
             letter-spacing: root.size * root.tracking;
@@ -174,7 +173,6 @@ export component PageButton inherits Interaction {
                 width: max(0px, parent.width - 2 * self.x);
                 height: parent.height;
                 text: natural.text;
-                font-family: natural.font-family;
                 font-weight: natural.font-weight;
                 property <length> spare: self.width - natural.preferred-width;
                 // The natural width at full size with its letter spacing counted in, so the

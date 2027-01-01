@@ -207,7 +207,6 @@ component ModPicture inherits Rectangle {
     if !root.has-picture: Text {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         text: root.mark;
-        font-family: Theme.font-family;
         font-size: min(parent.height * 0.42, parent.width * 0.22);
         font-weight: 800;
         letter-spacing: 0.08 * self.font-size;
@@ -231,7 +230,6 @@ component ModPicture inherits Rectangle {
         border-radius: Theme.bf2 ? 4px : 0px;
         game-text := Text {
             text: root.game;
-            font-family: Theme.font-family;
             font-size: max(9px, min(12px, root.height * 0.1));
             font-weight: 700;
             letter-spacing: 0.1 * self.font-size;
@@ -267,7 +265,6 @@ component ModChip inherits Rectangle {
         background: root.solid ? Theme.bfe-pill-bg : root.ink.transparentize(0.88);
         label := Text {
             text: root.text;
-            font-family: Theme.font-family;
             font-size: max(10px, min(12px, 1.25 * Theme.vh));
             font-weight: 700;
             letter-spacing: 0.1 * self.font-size;
@@ -329,7 +326,6 @@ component ModRowButton inherits Interaction {
         border-color: root.lit ? Theme.bfe-value-focus : root.backed ? Theme.bfe-pill-border : Theme.bfe-row-line;
         Text {
             text: root.glyph;
-            font-family: Theme.font-family;
             font-size: 0.5 * root.size;
             font-weight: 800;
             color: root.danger && (root.lit || root.pointer-lit) ? Theme.tag-warn-ink : Theme.bfe-text;
@@ -394,7 +390,6 @@ component ModRow inherits Interaction {
             spacing: 8px;
             Text {
                 text: root.item.name;
-                font-family: Theme.font-family;
                 font-size: Theme.list-font-size * 1.08;
                 font-weight: 700;
                 color: root.item.enabled && !root.classic ? Theme.bfe-text : Theme.bfe-text-dim;
@@ -407,7 +402,6 @@ component ModRow inherits Interaction {
         }
         Text {
             text: root.item.byline;
-            font-family: Theme.font-family;
             font-size: Theme.note-font-size;
             font-weight: 500;
             color: Theme.bfe-text-dim;
@@ -415,7 +409,6 @@ component ModRow inherits Interaction {
         }
         Text {
             text: root.item.kinds + (root.item.size != "" ? "  \u{00b7}  " + root.item.size : "") + (root.item.order != "" ? "  \u{00b7}  " + root.item.order : "");
-            font-family: Theme.font-family;
             font-size: Theme.note-font-size * 0.92;
             font-weight: 500;
             color: Theme.bfe-text-faint;
@@ -506,7 +499,6 @@ component ModOptionRow inherits Interaction {
         opacity: root.item.disabled ? Theme.disabled-opacity : 1;
         Text {
             text: root.item.label;
-            font-family: Theme.font-family;
             font-size: Theme.note-font-size;
             font-weight: root.lit ? 700 : 600;
             color: root.lit ? Theme.bfe-text : root.item.disabled ? Theme.bfe-text-faint : Theme.bfe-text-dim;
@@ -529,7 +521,6 @@ component ModOptionRow inherits Interaction {
             }
             Text {
                 text: root.item.value;
-                font-family: Theme.font-family;
                 font-size: Theme.note-font-size;
                 font-weight: 700;
                 color: root.lit ? Theme.bfe-value-focus : root.item.changed ? Theme.bfe-accent : Theme.bfe-text;
@@ -555,7 +546,6 @@ component ModOptionRow inherits Interaction {
 
 component ModDescription inherits Text {
     text: ModsModel.detail-text;
-    font-family: Theme.font-family;
     font-size: Theme.note-font-size;
     font-weight: 500;
     color: Theme.bfe-text-dim;
@@ -668,7 +658,6 @@ component ModDetail inherits Surface {
                     spacing: 10px;
                     Text {
                         text: ModsModel.detail-name;
-                        font-family: Theme.font-family;
                         font-size: Theme.heading-font-size * 1.15;
                         font-weight: 800;
                         color: Theme.bfe-text;
@@ -680,7 +669,6 @@ component ModDetail inherits Surface {
                 if ModsModel.detail-byline != "": Text {
                     width: col.width;
                     text: ModsModel.detail-byline;
-                    font-family: Theme.font-family;
                     font-size: Theme.note-font-size;
                     font-weight: 600;
                     color: Theme.bfe-accent;
@@ -698,7 +686,6 @@ component ModDetail inherits Surface {
                     spacing: 8px;
                     Text {
                         text: Theme.localized("OPTIONS");
-                        font-family: Theme.font-family;
                         font-size: Theme.note-font-size * 0.85;
                         font-weight: 800;
                         letter-spacing: 0.16 * self.font-size;
@@ -724,7 +711,6 @@ component ModDetail inherits Surface {
                         reset-label := Text {
                             x: 0px; y: 0px; width: parent.width; height: parent.height;
                             text: Theme.localized("RESET DEFAULTS");
-                            font-family: Theme.font-family;
                             font-size: Theme.note-font-size * 0.78;
                             font-weight: 700;
                             letter-spacing: 0.1 * self.font-size;
@@ -738,7 +724,6 @@ component ModDetail inherits Surface {
                     spacing: 2px;
                     if opt.section != "": Text {
                         text: opt.section;
-                        font-family: Theme.font-family;
                         font-size: Theme.note-font-size * 0.78;
                         font-weight: 800;
                         letter-spacing: 0.16 * self.font-size;
@@ -761,7 +746,6 @@ component ModDetail inherits Surface {
                 padding-top: 0.4 * Theme.vh;
                 Text {
                     text: fact.label;
-                    font-family: Theme.font-family;
                     font-size: Theme.note-font-size * 0.85;
                     font-weight: 800;
                     letter-spacing: 0.16 * self.font-size;
@@ -773,7 +757,6 @@ component ModDetail inherits Surface {
                     // scroll stopped short of the last lines).
                     width: col.width;
                     text: fact.value;
-                    font-family: Theme.font-family;
                     font-size: Theme.note-font-size;
                     font-weight: 500;
                     color: fact.warn ? Theme.tag-warn-ink : Theme.bfe-text;
@@ -793,7 +776,6 @@ component ModDetail inherits Surface {
                 page-text := Text {
                     x: 0px; y: 4px; width: parent.width;
                     text: "\u{2197}  " + ModsModel.detail-page;
-                    font-family: Theme.font-family;
                     font-size: Theme.note-font-size;
                     font-weight: 600;
                     color: root.page-lit || parent.pointer-lit ? Theme.bfe-value-focus : Theme.bfe-accent;
@@ -843,7 +825,6 @@ component ModDetail inherits Surface {
             y: 6px;
             width: parent.width - 16px;
             text: ModsModel.detail-option-note;
-            font-family: Theme.font-family;
             font-size: Theme.note-font-size * 0.9;
             font-weight: 500;
             color: Theme.bfe-text-dim;
@@ -896,7 +877,6 @@ component ModCard inherits Interaction {
         x: root.pad; y: pic.y + pic.height + 0.8 * Theme.vh;
         width: root.text-w;
         text: root.item.name;
-        font-family: Theme.font-family;
         font-size: Theme.list-font-size * 1.05;
         font-weight: 800;
         color: Theme.bfe-text;
@@ -906,7 +886,6 @@ component ModCard inherits Interaction {
         x: root.pad; y: name-text.y + name-text.preferred-height + 1px;
         width: root.text-w;
         text: root.item.byline;
-        font-family: Theme.font-family;
         font-size: Theme.note-font-size * 0.92;
         font-weight: 600;
         color: Theme.bfe-accent;
@@ -925,7 +904,6 @@ component ModCard inherits Interaction {
         height: root.item.needs == "" ? 0px : self.preferred-height;
         visible: root.item.needs != "";
         text: root.item.needs;
-        font-family: Theme.font-family;
         font-size: Theme.note-font-size * 0.88;
         font-weight: 700;
         color: root.item.state-kind == 5 ? Theme.bfe-text-faint : Theme.ping-bar-q2;
@@ -935,7 +913,6 @@ component ModCard inherits Interaction {
         x: root.pad; y: chip.y; height: chip.height;
         width: chip.x - root.pad - 8px;
         text: root.item.size;
-        font-family: Theme.font-family;
         font-size: Theme.note-font-size * 0.92;
         font-weight: 600;
         color: Theme.bfe-text-faint;
@@ -951,7 +928,6 @@ component ModCard inherits Interaction {
         Text {
             x: 0px; y: 0px; width: parent.width;
             text: root.item.adds;
-            font-family: Theme.font-family;
             font-size: Theme.note-font-size * 0.92;
             font-weight: 500;
             color: Theme.bfe-text-dim;
@@ -991,7 +967,6 @@ component ClassicBar inherits Interaction {
         spacing: 0px;
         Text {
             text: Theme.localized("CLASSIC ONLY");
-            font-family: Theme.font-family;
             font-size: Theme.heading-font-size;
             font-weight: 800;
             letter-spacing: 0.18 * self.font-size;
@@ -999,7 +974,6 @@ component ClassicBar inherits Interaction {
         }
         Text {
             text: ModsModel.classic-line;
-            font-family: Theme.font-family;
             font-size: Theme.note-font-size;
             font-weight: 500;
             color: Theme.bfe-text-dim;
@@ -1054,7 +1028,6 @@ component InstalledBody inherits Rectangle {
             spacing: 1.2 * Theme.vh;
             Text {
                 text: ModsModel.empty-title;
-                font-family: Theme.font-family;
                 font-size: Theme.heading-font-size * 1.2;
                 font-weight: 800;
                 letter-spacing: 0.12 * self.font-size;
@@ -1064,7 +1037,6 @@ component InstalledBody inherits Rectangle {
             }
             Text {
                 text: ModsModel.empty-line;
-                font-family: Theme.font-family;
                 font-size: Theme.note-font-size;
                 font-weight: 500;
                 color: Theme.bfe-text-dim;
@@ -1162,7 +1134,6 @@ component FeaturedBody inherits Rectangle {
         x: 0px; y: 0px; width: root.width;
         visible: ModsModel.featured-note != "";
         text: ModsModel.featured-note;
-        font-family: Theme.font-family;
         font-size: Theme.note-font-size;
         font-weight: 600;
         color: ModsModel.featured-note-warn ? Theme.bfe-note : Theme.bfe-text-dim;
@@ -1174,7 +1145,6 @@ component FeaturedBody inherits Rectangle {
         spacing: 1.2 * Theme.vh;
         Text {
             text: ModsModel.empty-title;
-            font-family: Theme.font-family;
             font-size: Theme.heading-font-size * 1.2;
             font-weight: 800;
             color: Theme.bfe-text;
@@ -1183,7 +1153,6 @@ component FeaturedBody inherits Rectangle {
         }
         Text {
             text: ModsModel.empty-line;
-            font-family: Theme.font-family;
             font-size: Theme.note-font-size;
             font-weight: 500;
             color: Theme.bfe-text-dim;
@@ -1276,7 +1245,6 @@ component AddBody inherits Rectangle {
                 }
                 Text {
                     text: Theme.localized("DROP A MOD HERE");
-                    font-family: Theme.font-family;
                     font-size: Theme.heading-font-size * 1.25;
                     font-weight: 800;
                     letter-spacing: 0.2 * self.font-size;
@@ -1285,7 +1253,6 @@ component AddBody inherits Rectangle {
                 }
                 Text {
                     text: ModsModel.drop-line;
-                    font-family: Theme.font-family;
                     font-size: Theme.note-font-size;
                     font-weight: 500;
                     color: Theme.bfe-text-dim;
@@ -1326,7 +1293,6 @@ component AddBody inherits Rectangle {
                 spacing: 0.8 * Theme.vh;
                 Text {
                     text: Theme.localized("OR PASTE A LINK TO THE MOD'S DOWNLOAD");
-                    font-family: Theme.font-family;
                     font-size: Theme.note-font-size;
                     font-weight: 800;
                     letter-spacing: 0.16 * self.font-size;
@@ -1369,7 +1335,6 @@ component AddBody inherits Rectangle {
             spacing: 0.6 * Theme.vh;
             if ModsModel.add-note != "": Text {
                 text: ModsModel.add-note;
-                font-family: Theme.font-family;
                 font-size: Theme.note-font-size;
                 font-weight: 600;
                 color: ModsModel.add-note-warn ? Theme.tag-warn-ink : Theme.bfe-note;
@@ -1377,7 +1342,6 @@ component AddBody inherits Rectangle {
             }
             Text {
                 text: ModsModel.formats-line;
-                font-family: Theme.font-family;
                 font-size: Theme.note-font-size * 0.92;
                 font-weight: 500;
                 color: Theme.bfe-text-faint;
@@ -1470,7 +1434,6 @@ export component ModsScreen inherits Rectangle {
                 game-label := Text {
                     x: 0px; y: 0px; width: parent.width; height: parent.height;
                     text: game;
-                    font-family: Theme.font-family;
                     font-size: Theme.note-font-size;
                     font-weight: 700;
                     letter-spacing: 0.12 * self.font-size;
@@ -1517,7 +1480,6 @@ export component ModsScreen inherits Rectangle {
                 spacing: 2px;
                 Text {
                     text: ModsModel.waiting-title;
-                    font-family: Theme.font-family;
                     font-size: Theme.note-font-size;
                     font-weight: 800;
                     letter-spacing: 0.16 * self.font-size;
@@ -1527,7 +1489,6 @@ export component ModsScreen inherits Rectangle {
                 Text {
                     width: banner-col.width;
                     text: ModsModel.waiting-text;
-                    font-family: Theme.font-family;
                     font-size: Theme.note-font-size;
                     font-weight: 500;
                     color: Theme.bfe-text;
@@ -1539,7 +1500,6 @@ export component ModsScreen inherits Rectangle {
             x: 0px; y: frame.body-height - 1.8 * Theme.note-font-size;
             width: frame.body-width; height: 1.8 * Theme.note-font-size;
             text: ModsModel.status;
-            font-family: Theme.font-family;
             font-size: Theme.note-font-size;
             font-weight: 600;
             color: ModsModel.status-warn ? Theme.tag-warn-ink : Theme.bfe-note;
@@ -1584,7 +1544,6 @@ export component ModsSheetOverlay inherits Rectangle {
                     spacing: 0.4 * Theme.vh;
                     if ModsModel.sheet-eyebrow != "": Text {
                         text: ModsModel.sheet-eyebrow;
-                        font-family: Theme.font-family;
                         font-size: Theme.note-font-size * 0.9;
                         font-weight: 800;
                         letter-spacing: 0.22 * self.font-size;
@@ -1592,7 +1551,6 @@ export component ModsSheetOverlay inherits Rectangle {
                     }
                     Text {
                         text: ModsModel.sheet-title;
-                        font-family: Theme.font-family;
                         font-size: Theme.popup-font-size * 1.15;
                         font-weight: 800;
                         letter-spacing: 0.04 * self.font-size;
@@ -1601,7 +1559,6 @@ export component ModsSheetOverlay inherits Rectangle {
                     }
                     if ModsModel.sheet-text != "": Text {
                         text: ModsModel.sheet-text;
-                        font-family: Theme.font-family;
                         font-size: Theme.note-font-size * 1.05;
                         font-weight: 500;
                         color: Theme.bfe-text-dim;
@@ -1625,7 +1582,6 @@ export component ModsSheetOverlay inherits Rectangle {
                             fact-label := Text {
                                 x: 0px; y: 0px; width: min(170px, 22 * Theme.vw);
                                 text: fact.label;
-                                font-family: Theme.font-family;
                                 font-size: Theme.note-font-size * 0.88;
                                 font-weight: 800;
                                 letter-spacing: 0.16 * self.font-size;
@@ -1635,7 +1591,6 @@ export component ModsSheetOverlay inherits Rectangle {
                             fact-value := Text {
                                 x: fact-label.width + 12px; y: 0px; width: parent.width - self.x;
                                 text: fact.value;
-                                font-family: Theme.font-family;
                                 font-size: Theme.note-font-size * 1.02;
                                 font-weight: 500;
                                 color: fact.warn ? Theme.tag-warn-ink : Theme.bfe-text;
@@ -1645,7 +1600,6 @@ export component ModsSheetOverlay inherits Rectangle {
                     }
                     for warning in ModsModel.sheet-warnings: Text {
                         text: "\u{26a0}  " + warning;
-                        font-family: Theme.font-family;
                         font-size: Theme.note-font-size;
                         font-weight: 600;
                         color: Theme.ping-bar-q2;
@@ -1666,7 +1620,6 @@ export component ModsSheetOverlay inherits Rectangle {
                         }
                         Text {
                             text: step.label;
-                            font-family: Theme.font-family;
                             font-size: Theme.note-font-size * 0.82;
                             font-weight: 800;
                             letter-spacing: 0.12 * self.font-size;
@@ -1700,7 +1653,6 @@ export component ModsSheetOverlay inherits Rectangle {
                 HorizontalLayout {
                     Text {
                         text: ModsModel.sheet-detail;
-                        font-family: Theme.font-family;
                         font-size: Theme.note-font-size;
                         font-weight: 500;
                         color: Theme.bfe-text-dim;
@@ -1709,7 +1661,6 @@ export component ModsSheetOverlay inherits Rectangle {
                     }
                     Text {
                         text: ModsModel.sheet-eta;
-                        font-family: Theme.font-family;
                         font-size: Theme.note-font-size;
                         font-weight: 700;
                         color: Theme.bfe-text;

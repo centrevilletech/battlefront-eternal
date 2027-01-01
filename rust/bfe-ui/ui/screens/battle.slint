@@ -572,7 +572,6 @@ export component BattleSpawnScreen inherits Rectangle {
             visible: line != "";
             opacity: pin.label-up;
             text: line;
-            font-family: Theme.font-family;
             font-size: parent.font;
             font-weight: 500;
             letter-spacing: 0.06 * parent.font;
@@ -589,7 +588,6 @@ export component BattleSpawnScreen inherits Rectangle {
             visible: line != "" && pin.emphasis > 0;
             opacity: pin.label-up * pin.emphasis;
             text: line;
-            font-family: Theme.font-family;
             font-size: parent.font;
             font-weight: 500;
             letter-spacing: 0.06 * parent.font;
@@ -622,7 +620,6 @@ component ChatEntry inherits Surface {
         height: parent.height;
         text: BattleModel.chat-prompt;
         color: BattleModel.chat-color;
-        font-family: Theme.font-family;
         font-weight: 400;
         font-size: root.size;
         letter-spacing: root.size * 0.02;
@@ -640,7 +637,6 @@ component ChatEntry inherits Surface {
             height: parent.height;
             text: BattleModel.chat-draft;
             color: BattleModel.chat-color;
-            font-family: Theme.font-family;
             font-weight: 400;
             font-size: root.size;
             letter-spacing: 0px;
@@ -669,7 +665,6 @@ component ResultsChat inherits Rectangle {
         visible: false;
         text: "Ag" + BattleModel.chat-lines[BattleModel.chat-lines.length - 1].prefix
             + BattleModel.chat-lines[BattleModel.chat-lines.length - 1].text;
-        font-family: Theme.font-family;
         font-size: root.size;
         font-weight: 400;
     }
@@ -707,7 +702,6 @@ component ResultsChat inherits Rectangle {
                         width: root.lines == 1 ? min(self.preferred-width, parent.width * 0.55) : parent.width;
                         text: line.prefix;
                         color: line.color;
-                        font-family: Theme.font-family;
                         font-size: root.size;
                         font-weight: 400;
                         visible: root.lines == 1 || self.preferred-width > self.width;
@@ -723,7 +717,6 @@ component ResultsChat inherits Rectangle {
                         height: self.preferred-height;
                         text: sender.visible ? line.text : line.prefix + line.text;
                         color: line.color;
-                        font-family: Theme.font-family;
                         font-size: root.size;
                         font-weight: 400;
                         wrap: word-wrap;
@@ -1510,7 +1503,6 @@ component BattleChat inherits Rectangle {
         for line in BattleModel.chat-lines: Text {
             text: line.prefix + line.text;
             color: line.color;
-            font-family: Theme.font-family;
             font-weight: 400;
             font-size: root.size;
             letter-spacing: root.size * 0.02;
@@ -1740,7 +1732,6 @@ export component BattleScreen inherits Rectangle {
         background: #10131bd9;
         Text {
             color: white;
-            font-family: Theme.font-family;
             font-size: 14px;
             text: BattleModel.free-camera-active
                 ? Theme.localized(BattleModel.spectator-mode) + "    |    " + Theme.localized("Esc for pause menu") + "\n"

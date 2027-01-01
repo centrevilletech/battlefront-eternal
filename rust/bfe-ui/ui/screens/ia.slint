@@ -258,7 +258,6 @@ export component LoadingPageOverlay inherits Rectangle {
             spacing: 10px;
             Text {
                 text: Theme.localized("SITTING OUT THIS BATTLE");
-                font-family: Theme.font-family;
                 font-size: Theme.note-font-size * 0.85;
                 font-weight: 800;
                 letter-spacing: 0.2 * self.font-size;
@@ -266,7 +265,6 @@ export component LoadingPageOverlay inherits Rectangle {
             }
             Text {
                 text: IaModel.sit-out-title;
-                font-family: Theme.font-family;
                 font-size: Theme.heading-font-size;
                 font-weight: 700;
                 color: Theme.bfe-text;
@@ -274,14 +272,12 @@ export component LoadingPageOverlay inherits Rectangle {
             }
             Text {
                 text: IaModel.sit-out-text;
-                font-family: Theme.font-family;
                 font-size: Theme.note-font-size;
                 color: Theme.bfe-text;
                 wrap: word-wrap;
             }
             Text {
                 text: IaModel.sit-out-keys;
-                font-family: Theme.font-family;
                 font-size: Theme.note-font-size * 0.9;
                 font-weight: 800;
                 letter-spacing: 0.1 * self.font-size;
@@ -306,7 +302,6 @@ export component LoadingPageOverlay inherits Rectangle {
             spacing: 1px;
             Text {
                 text: IaModel.loading-credit-label;
-                font-family: Theme.font-family;
                 font-size: Theme.note-font-size * 0.85;
                 font-weight: 800;
                 letter-spacing: 0.2 * self.font-size;
@@ -314,7 +309,6 @@ export component LoadingPageOverlay inherits Rectangle {
             }
             Text {
                 text: IaModel.loading-credit;
-                font-family: Theme.font-family;
                 font-size: Theme.heading-font-size;
                 font-weight: 700;
                 color: Theme.bfe-text;

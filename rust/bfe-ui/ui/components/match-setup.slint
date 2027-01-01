@@ -55,7 +55,6 @@ component TickRow inherits Interaction {
     natural := Text {
         visible: false;
         text: Theme.upper(root.label);
-        font-family: Theme.font-family;
         font-size: root.compact ? max(11px, 0.92 * Theme.list-font-size) : Theme.list-font-size;
         font-weight: 700;
     }
@@ -68,7 +67,6 @@ component TickRow inherits Interaction {
         property <length> spare: self.width - 2px - natural.preferred-width;
         height: root.playable ? root.height : 0.52 * root.height;
         text: natural.text;
-        font-family: natural.font-family;
         font-size: self.spare >= 0px ? natural.font-size
             : max(min(natural.font-size, 10px), 0.7 * natural.font-size, natural.font-size * (self.width - 2px) / max(1px, natural.preferred-width));
         font-weight: natural.font-weight;
@@ -85,7 +83,6 @@ component TickRow inherits Interaction {
         y: 0.58 * root.height;
         height: 0.36 * root.height;
         text: Theme.localized("NOT YET");
-        font-family: Theme.font-family;
         font-size: 0.72 * Theme.list-font-size;
         font-weight: 700;
         letter-spacing: 0.1 * self.font-size;
@@ -218,7 +215,6 @@ component SettingLine inherits Rectangle {
         y: 0px;
         height: root.height;
         text: Theme.localized("NOT YET");
-        font-family: Theme.font-family;
         font-size: 0.8 * Theme.option-font-size;
         font-weight: 700;
         letter-spacing: 0.1 * self.font-size;
@@ -547,7 +543,6 @@ export component MatchSetup inherits Rectangle {
         shuffle-ruler := Text {
             visible: false;
             text: Theme.fit-text && root.show-shuffle ? Theme.format-label(Theme.localized("SHUFFLE"), !Theme.bf2) : "";
-            font-family: Theme.font-family;
             font-size: Theme.button-small-font-size;
             font-weight: Theme.button-weight;
             letter-spacing: Theme.button-small-font-size * Theme.button-small-tracking;
@@ -692,7 +687,6 @@ export component MatchSetup inherits Rectangle {
                 y: 0px;
                 height: parent.height;
                 text: root.picture-mark;
-                font-family: Theme.font-family;
                 font-size: min(15px, max(10px, 1.5 * Theme.vh));
                 font-weight: 800;
                 letter-spacing: 0.12 * self.font-size;

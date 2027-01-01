@@ -16,7 +16,6 @@ export component OptionArrow inherits Interaction {
     Text {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         text: root.previous ? "\u{2039}" : "\u{203a}";
-        font-family: Theme.font-family;
         font-size: Theme.option-font-size;
         font-weight: 700;
         color: root.active ? Theme.bfe-text : root.row-active ? Theme.bfe-accent : Theme.bfe-text;
@@ -125,7 +124,6 @@ export component OptionRow inherits Interaction {
             root.width - 2 * Theme.option-padding - Theme.row-gap - values.preferred-width);
         height: root.height;
         text: Theme.upper(root.label);
-        font-family: Theme.font-family;
         font-size: Theme.option-font-size;
         font-weight: 700;
         letter-spacing: 0.12 * self.font-size;
@@ -177,7 +175,6 @@ export component OptionRow inherits Interaction {
         if root.kind != OptionKind.action && !Theme.fit-text: Text {
             min-width: (root.kind == OptionKind.slider || root.kind == OptionKind.fixed ? 4.5 : 9) * Theme.option-font-size;
             text: Theme.upper(root.value-text);
-            font-family: Theme.font-family;
             font-size: Theme.option-font-size;
             font-weight: 700;
             letter-spacing: 0.08 * self.font-size;
@@ -206,7 +203,6 @@ export component OptionRow inherits Interaction {
             action-label := Text {
                 x: 0px; y: 0px; width: parent.width; height: parent.height;
                 text: Theme.upper(root.value-text);
-                font-family: Theme.font-family;
                 font-size: Theme.option-font-size;
                 font-weight: 700;
                 letter-spacing: 0.14 * self.font-size;
@@ -268,7 +264,6 @@ export component PageToggle inherits Interaction {
             }
             toggle-text := Text {
                 text: Theme.upper(root.label);
-                font-family: Theme.font-family;
                 font-size: root.size;
                 font-weight: 700;
                 letter-spacing: 0.12 * self.font-size;

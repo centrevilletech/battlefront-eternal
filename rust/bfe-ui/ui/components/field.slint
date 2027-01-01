@@ -61,7 +61,6 @@ export component InputField inherits Rectangle {
             width: parent.width - 2 * self.x;
             text: root.placeholder;
             overflow: elide;
-            font-family: Theme.font-family;
             font-size: root.font-size;
             font-weight: 600;
             color: Theme.bfe-text-faint;
@@ -75,7 +74,6 @@ export component InputField inherits Rectangle {
             text <=> root.text;
             read-only: root.disabled;
             input-type: root.secret ? InputType.password : InputType.text;
-            font-family: Theme.font-family;
             font-size: root.font-size;
             font-weight: 600;
             color: Theme.bfe-text;
@@ -132,7 +130,6 @@ export component MessageField inherits Rectangle {
             y: root.pad-y;
             width: parent.width - 2 * self.x;
             text: root.placeholder;
-            font-family: Theme.font-family;
             font-size: root.font-size;
             font-weight: 600;
             color: Theme.bfe-text-faint;
@@ -155,7 +152,6 @@ export component MessageField inherits Rectangle {
                 height: lines.content-height;
                 text <=> root.text;
                 read-only: root.disabled;
-                font-family: Theme.font-family;
                 font-size: root.font-size;
                 font-weight: 600;
                 color: Theme.bfe-text;
@@ -241,7 +237,6 @@ export component SelectField inherits Interaction {
             for choice in root.fit-widest || !Theme.fit-text ? root.choices : []: Text {
                 opacity: 0;
                 text: root.uppercase ? Theme.upper(choice) : choice;
-                font-family: Theme.font-family;
                 font-size: root.font-size;
                 font-weight: 700;
                 letter-spacing: 0.1 * self.font-size;
@@ -268,7 +263,6 @@ export component SelectField inherits Interaction {
             text: root.current-index >= 0 && root.current-index < root.choices.length
                 ? (root.uppercase ? Theme.upper(root.choices[root.current-index]) : root.choices[root.current-index])
                 : "";
-            font-family: Theme.font-family;
             font-size: root.font-size;
             font-weight: root.uppercase || root.accent-style ? 700 : 600;
             letter-spacing: (root.compact ? 0.01 : root.accent-style ? 0.16 : root.uppercase ? 0.1 : 0.04) * self.font-size;

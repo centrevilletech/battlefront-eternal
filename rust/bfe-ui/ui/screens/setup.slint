@@ -141,7 +141,6 @@ component SetupTitle inherits Rectangle {
     title-measure := Text {
         visible: false;
         text: Theme.upper(root.title);
-        font-family: Theme.font-family;
         font-size: root.span-size;
         font-weight: 850;
         letter-spacing: 0.06 * root.span-size;
@@ -176,7 +175,6 @@ component SetupTitle inherits Rectangle {
             width: parent.width - (Theme.bf1 ? 2.6 * root.span-size : 0px);
             height: Theme.eternal ? root.span-size * 1.05 : parent.height;
             text: Theme.upper(root.title);
-            font-family: Theme.font-family;
             font-size: root.span-size;
             font-weight: 850;
             letter-spacing: 0.06 * root.span-size;
@@ -263,7 +261,6 @@ component SetupSoundOption inherits Interaction {
             spacing: 2px;
             Text {
                 text: Theme.localized("ENHANCED SOUND");
-                font-family: Theme.font-family;
                 line-height-factor: 1.5 / Theme.font-natural-line;
                 font-size: 13px;
                 font-weight: 700;
@@ -274,7 +271,6 @@ component SetupSoundOption inherits Interaction {
             Text {
                 width: parent.width;
                 text: root.description;
-                font-family: Theme.font-family;
                 line-height-factor: 1.5 / Theme.font-natural-line;
                 font-size: 13px;
                 font-weight: 400;
@@ -326,7 +322,6 @@ component SetupPhaseCell inherits Rectangle {
         y: 10px;
         width: parent.width;
         text: root.label;
-        font-family: Theme.font-family;
         font-size: root.label-size;
         font-weight: 700;
         letter-spacing: 0.12 * self.font-size;
@@ -437,7 +432,6 @@ export component SetupDisk inherits Rectangle {
     Text {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         text: Theme.localized("LOADING");
-        font-family: Theme.font-family;
         font-size: 14px * (parent.width / 250px);
         font-weight: 800;
         letter-spacing: 1.4px * (parent.width / 250px);
@@ -513,7 +507,6 @@ export component SetupScreen inherits Rectangle {
         x: Theme.bfe-gutter;
         y: min(36px, max(16px, 3.6 * Theme.vh));
         text: SetupModel.planet-text;
-        font-family: Theme.font-family;
         font-size: min(19px, max(13px, 1.9 * Theme.vh));
         font-weight: 800;
         letter-spacing: 0.42 * self.font-size;
@@ -614,7 +607,6 @@ export component SetupScreen inherits Rectangle {
                     if SetupModel.detail != "": Text {
                         width: root.inner-width;
                         text: SetupModel.detail;
-                        font-family: Theme.font-family;
                         font-size: root.detail-size;
                         font-weight: 500;
                         line-height-factor: 1.55 / Theme.font-natural-line;
@@ -658,7 +650,6 @@ export component SetupScreen inherits Rectangle {
                                 Text {
                                     width: parent.width;
                                     text: fact.name;
-                                    font-family: Theme.font-family;
                                     line-height-factor: 1.5 / Theme.font-natural-line;
                                     font-size: 11px;
                                     font-weight: 700;
@@ -700,7 +691,6 @@ export component SetupScreen inherits Rectangle {
                             Text {
                                 width: 20px;
                                 text: "  •";
-                                font-family: Theme.font-family;
                                 line-height-factor: 1.5 / Theme.font-natural-line;
                                 font-size: 13px;
                                 font-weight: 700;
@@ -711,7 +701,6 @@ export component SetupScreen inherits Rectangle {
                                 width: root.inner-width - 20px;
                                 horizontal-stretch: 1;
                                 text: problem;
-                                font-family: Theme.font-family;
                                 line-height-factor: 1.5 / Theme.font-natural-line;
                                 font-size: 13px;
                                 font-weight: 400;
@@ -727,7 +716,6 @@ export component SetupScreen inherits Rectangle {
                     if SetupModel.help-text != "": Text {
                         width: root.inner-width;
                         text: SetupModel.help-text;
-                        font-family: Theme.font-family;
                         line-height-factor: 1.5 / Theme.font-natural-line;
                         font-size: min(15px, max(13px, 1.7 * Theme.vh));
                         font-weight: 400;
@@ -741,7 +729,6 @@ export component SetupScreen inherits Rectangle {
                         Text {
                             width: root.inner-width;
                             text: SetupModel.repair-text;
-                            font-family: Theme.font-family;
                             line-height-factor: 1.5 / Theme.font-natural-line;
                             font-size: 13px;
                             font-weight: 400;
@@ -774,7 +761,6 @@ export component SetupScreen inherits Rectangle {
                             padding-bottom: 4px;
                             Text {
                                 text: SetupModel.other-copies.length == 1 ? Theme.localized("ANOTHER COPY FOUND") : Theme.localized("OTHER COPIES FOUND");
-                                font-family: Theme.font-family;
                                 line-height-factor: 1.5 / Theme.font-natural-line;
                                 font-size: 11px;
                                 font-weight: 700;
@@ -819,7 +805,6 @@ export component SetupScreen inherits Rectangle {
                                     }
                                     Text {
                                         text: copy.how;
-                                        font-family: Theme.font-family;
                                         line-height-factor: 1.5 / Theme.font-natural-line;
                                         font-size: 12px;
                                         font-weight: 400;
@@ -881,7 +866,6 @@ export component SetupScreen inherits Rectangle {
                         Text {
                             horizontal-stretch: 1;
                             text: SetupModel.progress-step;
-                            font-family: Theme.font-family;
                             font-size: min(15px, max(12px, 1.6 * Theme.vh));
                             font-weight: 700;
                             letter-spacing: 0.16 * self.font-size;
@@ -891,7 +875,6 @@ export component SetupScreen inherits Rectangle {
                         }
                         Text {
                             text: SetupModel.progress-numbers;
-                            font-family: Theme.font-family;
                             font-size: min(15px, max(12px, 1.6 * Theme.vh));
                             font-weight: 700;
                             letter-spacing: 0.04 * self.font-size;
@@ -923,7 +906,6 @@ export component SetupScreen inherits Rectangle {
                     spacing: 4px;
                     Text {
                         text: SetupModel.left-out-title;
-                        font-family: Theme.font-family;
                         font-size: 11px;
                         font-weight: 700;
                         letter-spacing: 0.22 * 11px;
@@ -933,7 +915,6 @@ export component SetupScreen inherits Rectangle {
                     for item in SetupModel.left-out-items: Text {
                         width: root.inner-width;
                         text: item;
-                        font-family: Theme.font-family;
                         font-size: 13px;
                         font-weight: 400;
                         color: Theme.bfe-note;
@@ -943,7 +924,6 @@ export component SetupScreen inherits Rectangle {
                     if SetupModel.left-out-help != "": Text {
                         width: root.inner-width;
                         text: SetupModel.left-out-help;
-                        font-family: Theme.font-family;
                         font-size: 13px;
                         font-weight: 400;
                         color: Theme.bfe-text-dim;
@@ -959,7 +939,6 @@ export component SetupScreen inherits Rectangle {
                     if SetupModel.release-notes-title != "": Text {
                         width: root.inner-width;
                         text: SetupModel.release-notes-title;
-                        font-family: Theme.font-family;
                         font-size: 12px;
                         font-weight: 700;
                         letter-spacing: 0.2 * 12px;
@@ -1036,7 +1015,6 @@ export component SetupScreen inherits Rectangle {
                             link-label := Text {
                                 x: 8px; y: 2px;
                                 text: SetupModel.details-label != "" ? SetupModel.details-label : SetupModel.show-details ? Theme.localized("HIDE DETAILS") : Theme.localized("SHOW DETAILS");
-                                font-family: Theme.font-family;
                                 font-size: min(13px, max(11px, 1.4 * Theme.vh));
                                 font-weight: 700;
                                 letter-spacing: 0.2 * self.font-size;
