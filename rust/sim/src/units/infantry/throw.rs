@@ -561,7 +561,7 @@ mod tests {
     }
 
     fn invented_machine() -> combo::ComboMachine {
-        let doc = serde_json::json!({
+        let doc = crate::test_json(r#"{
             "states": [
                 {
                     "name": "IDLE",
@@ -606,7 +606,7 @@ mod tests {
                     ]
                 }
             ]
-        });
+        }"#);
         let spec = combo::WeaponMeleeSpec::default();
         combo::ComboMachine::from_json_value(&doc, &spec, combo::COMBO_ANIM_FPS, |_| Some(0.4))
             .unwrap()
@@ -632,7 +632,7 @@ mod tests {
                 body.aim_pitch = 0.0;
             }
         }
-        let unit_json = serde_json::json!({
+        let unit_json = crate::test_json(r#"{
             "weapons": [{
                 "base": "meleethrow",
                 "class": "invented_throw_blade",
@@ -649,7 +649,7 @@ mod tests {
                     "DamageWidth": "0.5 FromEdge"
                 }
             }]
-        });
+        }"#);
         let unit_val =
             bfe_content::json::parse_bytes(&serde_json::to_vec(&unit_json).unwrap()).unwrap();
         let mut spec = combo::WeaponMeleeSpec::default();
@@ -1270,7 +1270,7 @@ mod tests {
 
     #[test]
     fn swbf2_saber_combo_swing_ends_spawn_protection_while_guard_and_move_keep_it() {
-        let doc = serde_json::json!({
+        let doc = crate::test_json(r#"{
             "nameHash": "55667788",
             "states": [
                 {
@@ -1318,7 +1318,7 @@ mod tests {
                     ]
                 }
             ]
-        });
+        }"#);
         let mut f = invented_fixture(80.0, false);
         let machine = combo::ComboMachine::from_json_value(
             &doc,

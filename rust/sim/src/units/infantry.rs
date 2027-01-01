@@ -2452,11 +2452,11 @@ mod presentation_tests {
     /// half-second looping clip), named hit and guard effects, and one living unit.
     fn hero_world() -> (crate::gen::Store, crate::store::Strings, Infantry, crate::gen::Store) {
         let machine = ComboMachine::from_json_value(
-            &serde_json::json!({"nameHash":"13579bdf","states":[
+            &crate::test_json(r#"{"nameHash":"13579bdf","states":[
                 {"name":"IDLE","children":[{"key":"Duration","values":[0]}]},
                 {"name":"ARC","children":[{"key":"Duration","values":[2]},
                     {"key":"Animation","values":["arc"],"children":[{"key":"Loop","values":[]}]}]}
-            ]}),
+            ]}"#),
             &WeaponMeleeSpec::default(),
             combo::COMBO_ANIM_FPS,
             |name| (name == "arc").then_some(0.5),
@@ -3132,7 +3132,7 @@ mod input_tests {
     #[test]
     fn melee_throw_reloading_matches_post_return_reload_only() {
         let machine = ComboMachine::from_json_value(
-            &serde_json::json!({"nameHash":"11111111","states":[{"name":"IDLE","children":[{"key":"Duration","values":[0]}]}]}),
+            &crate::test_json(r#"{"nameHash":"11111111","states":[{"name":"IDLE","children":[{"key":"Duration","values":[0]}]}]}"#),
             &WeaponMeleeSpec::default(),
             combo::COMBO_ANIM_FPS,
             |_| None,
@@ -3419,10 +3419,9 @@ mod input_tests {
             commands::{apply, Command},
             owner::{Player, Players},
         };
-        use serde_json::json;
 
         let machine = ComboMachine::from_json_value(
-            &json!({
+            &crate::test_json(r#"{
                 "nameHash": "0000cafe",
                 "states": [
                     { "name": "IDLE", "children": [{ "key": "Duration", "values": [0] }] },
@@ -3443,7 +3442,7 @@ mod input_tests {
                         { "key": "InputLock", "values": ["Turn"] }
                     ]}
                 ]
-            }),
+            }"#),
             &WeaponMeleeSpec::default(),
             combo::COMBO_ANIM_FPS,
             |_| None,
@@ -3604,7 +3603,6 @@ mod input_tests {
             collision::{triangle_bounds, MapCollision, TriangleGrid},
         };
         use bfe_family::GameFamily;
-        use serde_json::json;
 
         const DT: f64 = 1.0 / 60.0;
 
@@ -3644,7 +3642,7 @@ mod input_tests {
         movement.select_family(GameFamily::Swbf2).unwrap();
 
         let machine = ComboMachine::from_json_value(
-            &json!({
+            &crate::test_json(r#"{
                 "nameHash": "0000d00d",
                 "states": [
                     { "name": "IDLE", "children": [
@@ -3672,7 +3670,7 @@ mod input_tests {
                         { "key": "Transition", "values": ["IDLE"] }
                     ]}
                 ]
-            }),
+            }"#),
             &WeaponMeleeSpec::default(),
             combo::COMBO_ANIM_FPS,
             |_| None,

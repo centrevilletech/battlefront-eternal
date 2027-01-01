@@ -221,12 +221,12 @@ fn notices_read_back_as_written() {
         let notice = Notice { sequence: 8, tick: 400, until: 700, cue };
         assert_eq!(Notice::read(&notice.body()), Ok(notice));
     }
-    for body in [json!({}), json!([]), json!({"sequence":0,"tick":1,"until":2,"text":"a"}), json!({"sequence":1,"tick":1,"until":302,"text":"a"}),
-        json!({"sequence":1,"tick":2,"until":1,"text":"a"}), json!({"sequence":1,"tick":1,"until":2,"text":""}),
-        json!({"sequence":1,"tick":1,"until":2,"text":"a","hint":"b"}), json!({"sequence":1,"tick":1,"until":2}),
-        json!({"sequence":1,"tick":1,"until":2,"shout":"a"}), json!({"sequence":1.5,"tick":1,"until":2,"text":"a"}),
-        json!({"sequence":1,"tick":1,"until":2,"kill":[null,[1,true],3]}), json!({"sequence":1,"tick":1,"until":2,"kill":[[1,true,2],null,3]}),
-        json!({"sequence":1,"tick":1,"until":2,"kill":[null,[70000,true,2],3]}), json!({"sequence":1,"tick":1,"until":2,"kill":[null,[1,1,2],3]}),
+    for body in [crate::test_json(r#"{}"#), crate::test_json(r#"[]"#), crate::test_json(r#"{"sequence":0,"tick":1,"until":2,"text":"a"}"#), crate::test_json(r#"{"sequence":1,"tick":1,"until":302,"text":"a"}"#),
+        crate::test_json(r#"{"sequence":1,"tick":2,"until":1,"text":"a"}"#), crate::test_json(r#"{"sequence":1,"tick":1,"until":2,"text":""}"#),
+        crate::test_json(r#"{"sequence":1,"tick":1,"until":2,"text":"a","hint":"b"}"#), crate::test_json(r#"{"sequence":1,"tick":1,"until":2}"#),
+        crate::test_json(r#"{"sequence":1,"tick":1,"until":2,"shout":"a"}"#), crate::test_json(r#"{"sequence":1.5,"tick":1,"until":2,"text":"a"}"#),
+        crate::test_json(r#"{"sequence":1,"tick":1,"until":2,"kill":[null,[1,true],3]}"#), crate::test_json(r#"{"sequence":1,"tick":1,"until":2,"kill":[[1,true,2],null,3]}"#),
+        crate::test_json(r#"{"sequence":1,"tick":1,"until":2,"kill":[null,[70000,true,2],3]}"#), crate::test_json(r#"{"sequence":1,"tick":1,"until":2,"kill":[null,[1,1,2],3]}"#),
         json!({"sequence":1,"tick":1,"until":2,"text":"k".repeat(MAX_TEXT + 1)}), json!({"sequence":1u64 << 53,"tick":1,"until":2,"text":"a"})] {
         assert!(Notice::read(&body).is_err(), "{body}");
     }
@@ -238,13 +238,13 @@ fn the_roster_names_classes_of_the_matched_registry() {
     assert_eq!(Roster::read(&roster.body(), |id| id == 4 || id == 9), Ok(roster.clone()));
     assert!(Roster::read(&roster.body(), |id| id == 4).is_err());
     let team = |classes: Value| json!({"name": "", "icons": [], "classes": classes});
-    for body in [json!({"teams": []}), json!({"teams": [team(json!([])), team(json!([])), team(json!([]))]}),
-        json!({"teams": [team(json!([0])), team(json!([]))]}), json!({"teams": [team(json!(vec![4; 13])), team(json!([]))]}),
-        json!({"teams": [team(json!(["4"])), team(json!([]))]}), json!({"teams": [{"name": "", "icons": []}, team(json!([]))]}),
-        json!({"teams": [{"name": "", "icons": [""], "classes": []}, team(json!([]))]}),
-        json!({"teams": [{"name": "n".repeat(MAX_TEXT + 1), "icons": [], "classes": []}, team(json!([]))]}),
-        json!({"teams": [{"name": "", "icons": vec!["i"; 5], "classes": []}, team(json!([]))]}),
-        json!({"teams": [team(json!([])), team(json!([]))], "more": 1})] {
+    for body in [crate::test_json(r#"{"teams": []}"#), json!({"teams": [team(crate::test_json(r#"[]"#)), team(crate::test_json(r#"[]"#)), team(crate::test_json(r#"[]"#))]}),
+        json!({"teams": [team(crate::test_json(r#"[0]"#)), team(crate::test_json(r#"[]"#))]}), json!({"teams": [team(json!(vec![4; 13])), team(crate::test_json(r#"[]"#))]}),
+        json!({"teams": [team(crate::test_json(r#"["4"]"#)), team(crate::test_json(r#"[]"#))]}), json!({"teams": [{"name": "", "icons": []}, team(crate::test_json(r#"[]"#))]}),
+        json!({"teams": [{"name": "", "icons": [""], "classes": []}, team(crate::test_json(r#"[]"#))]}),
+        json!({"teams": [{"name": "n".repeat(MAX_TEXT + 1), "icons": [], "classes": []}, team(crate::test_json(r#"[]"#))]}),
+        json!({"teams": [{"name": "", "icons": vec!["i"; 5], "classes": []}, team(crate::test_json(r#"[]"#))]}),
+        json!({"teams": [team(crate::test_json(r#"[]"#)), team(crate::test_json(r#"[]"#))], "more": 1})] {
         assert!(Roster::read(&body, |_| true).is_err(), "{body}");
     }
 }

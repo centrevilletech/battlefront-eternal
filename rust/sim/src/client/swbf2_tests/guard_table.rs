@@ -24,7 +24,6 @@ use crate::combat::combo::{step_soldier_combo_and_move_carrying, ComboButton, Co
 use crate::gen::{ClientCommand, ClientFrame, ClientHeld, ClientLook};
 use crate::units::infantry::{Controls, LifeButtons};
 use crate::wire::melee::MeleePose;
-use serde_json::json;
 
 const RUN: usize = 170;
 /// The guard's minimum: 20 combo frames.
@@ -35,43 +34,8 @@ const MIN: usize = 40;
 /// Jump or Sprint press (one-frame passes to IDLE), and to IDLE at empty energy, in the Sprint posture, on a second
 /// block press from 20 combo frames on, or on a Reload press.
 fn machine() -> ComboMachine {
-    let pass = |name: &str| {
-        json!({"name": name, "children": [{"key": "MustShowOneFrame"}, {"key": "Transition", "values": ["IDLE"],
-            "children": [{"key": "If", "children": [{"key": "Break", "values": [1.0, "Frames"]}]}]}]})
-    };
-    let on = |target: &str, button: &str, mode: &str| {
-        json!({"key": "Transition", "values": [target],
-            "children": [{"key": "If", "children": [{"key": "Break"}, {"key": "Button", "values": [button, mode]}]}]})
-    };
     ComboMachine::from_json_value(
-        &json!({"nameHash": "5d1e7a20", "states": [
-            {"name": "IDLE", "children": [
-                {"key": "Duration", "values": [0.0]},
-                {"key": "Transition", "values": ["DEFLECT"], "children": [{"key": "If", "children": [
-                    {"key": "Break"}, {"key": "Posture", "values": ["Stand", "Crouch"]}, {"key": "Energy", "values": [">=", 2.5]},
-                    {"key": "Button", "values": ["FireSecondary", "Press"]}]}]},
-                {"key": "Transition", "values": ["ATTACK1"], "children": [{"key": "If", "children": [
-                    {"key": "Break"}, {"key": "Posture", "values": ["Stand", "Crouch"]}, {"key": "Button", "values": ["Fire", "Press"]}]}]}
-            ]},
-            {"name": "DEFLECT", "children": [
-                {"key": "Animation", "values": ["stand_block_idle"], "children": [{"key": "Loop"}]},
-                {"key": "Duration", "values": [0.0]},
-                {"key": "EnergyRestoreRate", "values": [-10.0]},
-                {"key": "Deflect", "children": [{"key": "DeflectAngle", "values": [-110.0, 110.0]}]},
-                on("ATTACK1", "Fire", "Press"),
-                on("DEFLECT_CROUCH", "Crouch", "Press"),
-                on("DEFLECT_JUMP", "Jump", "Press"),
-                on("DEFLECT_SPRINT", "Sprint", "Down"),
-                {"key": "Transition", "values": ["IDLE"], "children": [
-                    {"key": "If", "children": [{"key": "Break"}, {"key": "Energy", "values": ["<=", 0.0]}]},
-                    {"key": "Or", "children": [{"key": "Break"}, {"key": "Posture", "values": ["Sprint"]}]},
-                    {"key": "Or", "children": [{"key": "Break", "values": [20.0, "Frames"]}, {"key": "Button", "values": ["FireSecondary", "Press"]}]},
-                    {"key": "Or", "children": [{"key": "Break"}, {"key": "Button", "values": ["Reload", "Press"]}]}
-                ]}
-            ]},
-            {"name": "ATTACK1", "children": [{"key": "Animation", "values": ["stand_attack1a"]}, {"key": "Transition", "values": ["IDLE"]}]},
-            pass("DEFLECT_CROUCH"), pass("DEFLECT_JUMP"), pass("DEFLECT_SPRINT")
-        ]}),
+        &crate::test_json(r#"{"nameHash":"5d1e7a20","states":[{"name":"IDLE","children":[{"key":"Duration","values":[0.0]},{"key":"Transition","values":["DEFLECT"],"children":[{"key":"If","children":[{"key":"Break"},{"key":"Posture","values":["Stand","Crouch"]},{"key":"Energy","values":[">=",2.5]},{"key":"Button","values":["FireSecondary","Press"]}]}]},{"key":"Transition","values":["ATTACK1"],"children":[{"key":"If","children":[{"key":"Break"},{"key":"Posture","values":["Stand","Crouch"]},{"key":"Button","values":["Fire","Press"]}]}]}]},{"name":"DEFLECT","children":[{"key":"Animation","values":["stand_block_idle"],"children":[{"key":"Loop"}]},{"key":"Duration","values":[0.0]},{"key":"EnergyRestoreRate","values":[-10.0]},{"key":"Deflect","children":[{"key":"DeflectAngle","values":[-110.0,110.0]}]},{"key":"Transition","values":["ATTACK1"],"children":[{"key":"If","children":[{"key":"Break"},{"key":"Button","values":["Fire","Press"]}]}]},{"key":"Transition","values":["DEFLECT_CROUCH"],"children":[{"key":"If","children":[{"key":"Break"},{"key":"Button","values":["Crouch","Press"]}]}]},{"key":"Transition","values":["DEFLECT_JUMP"],"children":[{"key":"If","children":[{"key":"Break"},{"key":"Button","values":["Jump","Press"]}]}]},{"key":"Transition","values":["DEFLECT_SPRINT"],"children":[{"key":"If","children":[{"key":"Break"},{"key":"Button","values":["Sprint","Down"]}]}]},{"key":"Transition","values":["IDLE"],"children":[{"key":"If","children":[{"key":"Break"},{"key":"Energy","values":["<=",0.0]}]},{"key":"Or","children":[{"key":"Break"},{"key":"Posture","values":["Sprint"]}]},{"key":"Or","children":[{"key":"Break","values":[20.0,"Frames"]},{"key":"Button","values":["FireSecondary","Press"]}]},{"key":"Or","children":[{"key":"Break"},{"key":"Button","values":["Reload","Press"]}]}]}]},{"name":"ATTACK1","children":[{"key":"Animation","values":["stand_attack1a"]},{"key":"Transition","values":["IDLE"]}]},{"name":"DEFLECT_CROUCH","children":[{"key":"MustShowOneFrame"},{"key":"Transition","values":["IDLE"],"children":[{"key":"If","children":[{"key":"Break","values":[1.0,"Frames"]}]}]}]},{"name":"DEFLECT_JUMP","children":[{"key":"MustShowOneFrame"},{"key":"Transition","values":["IDLE"],"children":[{"key":"If","children":[{"key":"Break","values":[1.0,"Frames"]}]}]}]},{"name":"DEFLECT_SPRINT","children":[{"key":"MustShowOneFrame"},{"key":"Transition","values":["IDLE"],"children":[{"key":"If","children":[{"key":"Break","values":[1.0,"Frames"]}]}]}]}]}"#),
         &WeaponMeleeSpec::default(),
         COMBO_ANIM_FPS,
         |name| match name {
@@ -710,45 +674,8 @@ fn cells(delays: &[usize], channels: &[Channel], phases: &[usize], late: &[usize
 /// between its 8th and 24th combo frames, which reaches 6 frames past its own 18-frame end: a press in those frames
 /// carries over from the IDLE it ended in, as every stock 2005 combo's chain windows do.
 fn attack_machine() -> ComboMachine {
-    let state = |name: &str, children: serde_json::Value| json!({"name": name, "children": children});
-    let to = |target: &str, conditions: serde_json::Value| json!({"key": "Transition", "values": [target], "children": [{"key": "If", "children": conditions}]});
-    let fire = json!({"key": "Button", "values": ["Fire", "Press"]});
     ComboMachine::from_json_value(
-        &json!({"nameHash": "5d1e7a21", "states": [
-            state("IDLE", json!([
-                {"key": "Duration", "values": [0.0]},
-                to("ATTACK1", json!([{"key": "Break"}, {"key": "Posture", "values": ["Stand", "Crouch"]}, fire])),
-                to("JUMPATTACK_FALL", json!([{"key": "Break"}, {"key": "Posture", "values": ["Jump"]}, fire]))
-            ])),
-            state("ATTACK1", json!([
-                {"key": "Animation", "values": ["stand_attack1a"]},
-                to("ATTACK2", json!([{"key": "Break", "values": [8.0, "Frames"]}, fire])),
-                {"key": "Transition", "values": ["IDLE"]}
-            ])),
-            state("ATTACK2", json!([
-                {"key": "Animation", "values": ["stand_attack1b"]},
-                {"key": "Duration", "values": [18.0, "Frames"]},
-                to("ATTACK3", json!([{"key": "TimeStart", "values": [8.0, "Frames"]}, {"key": "TimeEnd", "values": [24.0, "Frames"]}, fire])),
-                {"key": "Transition", "values": ["IDLE"]}
-            ])),
-            state("ATTACK3", json!([{"key": "Animation", "values": ["stand_attack1c"]}, {"key": "Transition", "values": ["IDLE"]}])),
-            state("JUMPATTACK_FALL", json!([
-                {"key": "Duration", "values": [0.0]},
-                {"key": "Posture", "values": ["Jump"]},
-                {"key": "Gravity", "values": [2.3]},
-                {"key": "GravityVelocityTarget", "values": [-17.5]},
-                {"key": "AnimatedMove", "children": []},
-                {"key": "InputLock", "values": ["Jump", "Sprint", "Crouch"]},
-                to("JUMPATTACK_LAND", json!([{"key": "Break"}, {"key": "Posture", "values": ["Stand"]}]))
-            ])),
-            state("JUMPATTACK_LAND", json!([
-                {"key": "Posture", "values": ["Stand"]},
-                {"key": "Duration", "values": [0.35]},
-                {"key": "AnimatedMove", "children": []},
-                {"key": "InputLock", "values": ["Jump", "Sprint"]},
-                {"key": "Transition", "values": ["IDLE"]}
-            ]))
-        ]}),
+        &crate::test_json(r#"{"nameHash":"5d1e7a21","states":[{"name":"IDLE","children":[{"key":"Duration","values":[0.0]},{"key":"Transition","values":["ATTACK1"],"children":[{"key":"If","children":[{"key":"Break"},{"key":"Posture","values":["Stand","Crouch"]},{"key":"Button","values":["Fire","Press"]}]}]},{"key":"Transition","values":["JUMPATTACK_FALL"],"children":[{"key":"If","children":[{"key":"Break"},{"key":"Posture","values":["Jump"]},{"key":"Button","values":["Fire","Press"]}]}]}]},{"name":"ATTACK1","children":[{"key":"Animation","values":["stand_attack1a"]},{"key":"Transition","values":["ATTACK2"],"children":[{"key":"If","children":[{"key":"Break","values":[8.0,"Frames"]},{"key":"Button","values":["Fire","Press"]}]}]},{"key":"Transition","values":["IDLE"]}]},{"name":"ATTACK2","children":[{"key":"Animation","values":["stand_attack1b"]},{"key":"Duration","values":[18.0,"Frames"]},{"key":"Transition","values":["ATTACK3"],"children":[{"key":"If","children":[{"key":"TimeStart","values":[8.0,"Frames"]},{"key":"TimeEnd","values":[24.0,"Frames"]},{"key":"Button","values":["Fire","Press"]}]}]},{"key":"Transition","values":["IDLE"]}]},{"name":"ATTACK3","children":[{"key":"Animation","values":["stand_attack1c"]},{"key":"Transition","values":["IDLE"]}]},{"name":"JUMPATTACK_FALL","children":[{"key":"Duration","values":[0.0]},{"key":"Posture","values":["Jump"]},{"key":"Gravity","values":[2.3]},{"key":"GravityVelocityTarget","values":[-17.5]},{"key":"AnimatedMove","children":[]},{"key":"InputLock","values":["Jump","Sprint","Crouch"]},{"key":"Transition","values":["JUMPATTACK_LAND"],"children":[{"key":"If","children":[{"key":"Break"},{"key":"Posture","values":["Stand"]}]}]}]},{"name":"JUMPATTACK_LAND","children":[{"key":"Posture","values":["Stand"]},{"key":"Duration","values":[0.35]},{"key":"AnimatedMove","children":[]},{"key":"InputLock","values":["Jump","Sprint"]},{"key":"Transition","values":["IDLE"]}]}]}"#),
         &WeaponMeleeSpec::default(),
         COMBO_ANIM_FPS,
         |name| match name {
@@ -951,27 +878,8 @@ fn a_late_press_waiting_in_a_chain_window_is_drawn_as_the_server_takes_it() {
 /// combo frames and goes on to ATTACK2 on a Fire press between its 8th and 20th, so a press in the 5 frames after it
 /// ended carries over from the IDLE it ended in.
 fn carry_over_machine() -> ComboMachine {
-    let state = |name: &str, children: serde_json::Value| json!({"name": name, "children": children});
-    let fire = json!({"key": "Button", "values": ["Fire", "Press"]});
     ComboMachine::from_json_value(
-        &json!({"nameHash": "5d1e7a22", "states": [
-            state("IDLE", json!([
-                {"key": "Duration", "values": [0.0]},
-                {"key": "Transition", "values": ["ATTACK1"], "children": [{"key": "If", "children": [{"key": "Break"}, fire]}]}
-            ])),
-            state("ATTACK1", json!([
-                {"key": "Animation", "values": ["swing1"]},
-                {"key": "Duration", "values": [15.0, "Frames"]},
-                {"key": "Transition", "values": ["ATTACK2"], "children": [{"key": "If", "children": [
-                    {"key": "TimeStart", "values": [8.0, "Frames"]}, {"key": "TimeEnd", "values": [20.0, "Frames"]}, fire]}]},
-                {"key": "Transition", "values": ["IDLE"]}
-            ])),
-            state("ATTACK2", json!([
-                {"key": "Animation", "values": ["swing2"]},
-                {"key": "Duration", "values": [15.0, "Frames"]},
-                {"key": "Transition", "values": ["IDLE"]}
-            ]))
-        ]}),
+        &crate::test_json(r#"{"nameHash":"5d1e7a22","states":[{"name":"IDLE","children":[{"key":"Duration","values":[0.0]},{"key":"Transition","values":["ATTACK1"],"children":[{"key":"If","children":[{"key":"Break"},{"key":"Button","values":["Fire","Press"]}]}]}]},{"name":"ATTACK1","children":[{"key":"Animation","values":["swing1"]},{"key":"Duration","values":[15.0,"Frames"]},{"key":"Transition","values":["ATTACK2"],"children":[{"key":"If","children":[{"key":"TimeStart","values":[8.0,"Frames"]},{"key":"TimeEnd","values":[20.0,"Frames"]},{"key":"Button","values":["Fire","Press"]}]}]},{"key":"Transition","values":["IDLE"]}]},{"name":"ATTACK2","children":[{"key":"Animation","values":["swing2"]},{"key":"Duration","values":[15.0,"Frames"]},{"key":"Transition","values":["IDLE"]}]}]}"#),
         &WeaponMeleeSpec::default(),
         COMBO_ANIM_FPS,
         |_| Some(0.5),
@@ -983,27 +891,8 @@ fn carry_over_machine() -> ComboMachine {
 /// Fire press between its 4th and 18th, so a press on that last tick chains only if the clock says the swing has not
 /// ended yet, to the last bit.
 fn last_tick_machine() -> ComboMachine {
-    let state = |name: &str, children: serde_json::Value| json!({"name": name, "children": children});
-    let fire = json!({"key": "Button", "values": ["Fire", "Press"]});
     ComboMachine::from_json_value(
-        &json!({"nameHash": "5d1e7a24", "states": [
-            state("IDLE", json!([
-                {"key": "Duration", "values": [0.0]},
-                {"key": "Transition", "values": ["ATTACK1"], "children": [{"key": "If", "children": [{"key": "Break"}, fire]}]}
-            ])),
-            state("ATTACK1", json!([
-                {"key": "Animation", "values": ["swing1"]},
-                {"key": "Duration", "values": [18.0, "Frames"]},
-                {"key": "Transition", "values": ["ATTACK2"], "children": [{"key": "If", "children": [
-                    {"key": "TimeStart", "values": [4.0, "Frames"]}, {"key": "TimeEnd", "values": [18.0, "Frames"]}, fire]}]},
-                {"key": "Transition", "values": ["IDLE"]}
-            ])),
-            state("ATTACK2", json!([
-                {"key": "Animation", "values": ["swing2"]},
-                {"key": "Duration", "values": [18.0, "Frames"]},
-                {"key": "Transition", "values": ["IDLE"]}
-            ]))
-        ]}),
+        &crate::test_json(r#"{"nameHash":"5d1e7a24","states":[{"name":"IDLE","children":[{"key":"Duration","values":[0.0]},{"key":"Transition","values":["ATTACK1"],"children":[{"key":"If","children":[{"key":"Break"},{"key":"Button","values":["Fire","Press"]}]}]}]},{"name":"ATTACK1","children":[{"key":"Animation","values":["swing1"]},{"key":"Duration","values":[18.0,"Frames"]},{"key":"Transition","values":["ATTACK2"],"children":[{"key":"If","children":[{"key":"TimeStart","values":[4.0,"Frames"]},{"key":"TimeEnd","values":[18.0,"Frames"]},{"key":"Button","values":["Fire","Press"]}]}]},{"key":"Transition","values":["IDLE"]}]},{"name":"ATTACK2","children":[{"key":"Animation","values":["swing2"]},{"key":"Duration","values":[18.0,"Frames"]},{"key":"Transition","values":["IDLE"]}]}]}"#),
         &WeaponMeleeSpec::default(),
         COMBO_ANIM_FPS,
         |_| Some(0.6),

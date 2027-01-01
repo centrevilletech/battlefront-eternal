@@ -592,10 +592,10 @@ mod tests {
 
     fn machine() -> ComboMachine {
         ComboMachine::from_json_value(
-            &serde_json::json!({"nameHash": "5d1e7a23", "states": [
+            &crate::test_json(r#"{"nameHash": "5d1e7a23", "states": [
                 {"name": "IDLE", "children": [{"key": "Duration", "values": [0.0]}]},
                 {"name": "ATTACK1", "children": [{"key": "Animation", "values": ["swing"]}, {"key": "Transition", "values": ["IDLE"]}]}
-            ]}),
+            ]}"#),
             &WeaponMeleeSpec::default(),
             COMBO_ANIM_FPS,
             |_| Some(0.5),

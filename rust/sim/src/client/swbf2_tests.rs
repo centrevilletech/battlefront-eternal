@@ -1052,14 +1052,13 @@ mod melee_prediction {
     use crate::gen::{ClientCommand, ClientFrame, ClientHeld, ClientLook, ClientResult};
     use crate::units::infantry::{Controls, LifeButtons};
     use crate::wire::melee::MeleePose;
-    use serde_json::json;
 
     const RUN: usize = 96;
     const LOOK_X: f64 = 4.0;
 
     fn machine() -> ComboMachine {
         ComboMachine::from_json_value(
-            &json!({
+            &crate::test_json(r#"{
                 "nameHash": "b7c9d103",
                 "states": [
                     {
@@ -1108,7 +1107,7 @@ mod melee_prediction {
                         ]
                     }
                 ]
-            }),
+            }"#),
             &WeaponMeleeSpec::default(),
             COMBO_ANIM_FPS,
             |_| None,
@@ -1446,7 +1445,7 @@ mod melee_prediction {
     /// second press from 20 combo frames on, or at empty energy.
     fn guard_machine() -> ComboMachine {
         ComboMachine::from_json_value(
-            &json!({
+            &crate::test_json(r#"{
                 "nameHash": "9e1d4c02",
                 "states": [
                     {
@@ -1485,7 +1484,7 @@ mod melee_prediction {
                         ]
                     }
                 ]
-            }),
+            }"#),
             &WeaponMeleeSpec::default(),
             COMBO_ANIM_FPS,
             |name| (name == "stand_block_idle").then_some(2.0),

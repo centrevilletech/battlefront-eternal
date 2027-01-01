@@ -742,13 +742,13 @@ mod tests {
     }
 
     fn session(gun: serde_json::Value) -> Session {
-        let mut weapon = serde_json::json!({
+        let mut weapon = crate::test_json(r#"{
             "channel": 0.0,
             "ShotDelay": 0.2,
             "TriggerSingle": 1.0,
             "RoundsPerClip": 0.0,
             "ordnance": { "base": "bolt", "Velocity": 150.0, "LifeSpan": 0.8 }
-        });
+        }"#);
         weapon.as_object_mut().unwrap().extend(gun.as_object().unwrap().clone());
         let def = serde_json::json!({
             "droid": {
@@ -865,7 +865,7 @@ mod tests {
 
     #[test]
     fn recon_replay_records_before_state_check_position_and_fired_shots() {
-        let mut session = session(serde_json::json!({}));
+        let mut session = session(crate::test_json(r#"{}"#));
         let from = Checkpoint::new(&session, 10.);
         // Tick 11 presses forward and fire, tick 12 keeps forward held.
         let commands = [command(11., 11., FORWARD, true), command(12., 12., FORWARD, false)];
@@ -979,7 +979,7 @@ mod tests {
         ];
         for (sent, up) in up {
             for (got, down) in down {
-                let (seen, fired) = flight(serde_json::json!({}), presses, up, down);
+                let (seen, fired) = flight(crate::test_json(r#"{}"#), presses, up, down);
                 assert_eq!(fired.len(), 5, "the world, commands {sent}, corrections {got}");
                 assert_eq!(seen.len(), 5, "commands {sent}, corrections {got}: shown {seen:?}, fired {fired:?}");
             }
@@ -991,7 +991,7 @@ mod tests {
         for (gap, count) in [(4, 1), (12, 2), (13, 2)] {
             let tapped = |tick| tick == 40 || tick == 40 + gap;
             for delay in [2, 14] {
-                let (shown, fired) = flight(serde_json::json!({}), tapped, |_| delay, |tick| {
+                let (shown, fired) = flight(crate::test_json(r#"{}"#), tapped, |_| delay, |tick| {
                     (!(42..54).contains(&tick)).then_some(3)
                 });
                 assert_eq!(fired.len(), count, "gap {gap}, delay {delay}, fired {fired:?}");
@@ -1005,11 +1005,11 @@ mod tests {
         let presses = |tick: u32| tick > 20 && tick < 220 && tick % 50 < 4;
         let held = |tick: u32| (40..110).contains(&tick) || (150..200).contains(&tick);
         for (name, gun, trigger) in [
-            ("delayed", serde_json::json!({ "InitialSalvoDelay": 0.1 }), &presses as &dyn Fn(u32) -> bool),
-            ("salvo", serde_json::json!({ "SalvoCount": 3.0, "SalvoDelay": 0.1 }), &presses),
-            ("pellets", serde_json::json!({ "ShotsPerSalvo": 3.0 }), &presses),
-            ("charged", serde_json::json!({ "MaxPressedTime": 0.5 }), &presses),
-            ("automatic", serde_json::json!({ "TriggerSingle": 0.0 }), &held),
+            ("delayed", crate::test_json(r#"{ "InitialSalvoDelay": 0.1 }"#), &presses as &dyn Fn(u32) -> bool),
+            ("salvo", crate::test_json(r#"{ "SalvoCount": 3.0, "SalvoDelay": 0.1 }"#), &presses),
+            ("pellets", crate::test_json(r#"{ "ShotsPerSalvo": 3.0 }"#), &presses),
+            ("charged", crate::test_json(r#"{ "MaxPressedTime": 0.5 }"#), &presses),
+            ("automatic", crate::test_json(r#"{ "TriggerSingle": 0.0 }"#), &held),
         ] {
             for up in [2, 11] {
                 let (seen, fired) = flight(gun.clone(), trigger, |_| up, |tick| (tick % 9 != 0).then_some(4));
@@ -1025,7 +1025,7 @@ mod tests {
 
     #[test]
     fn a_press_belongs_to_one_droid_and_leaving_it_fires_nothing() {
-        let mut client = session(serde_json::json!({}));
+        let mut client = session(crate::test_json(r#"{}"#));
         let mut ground = ground();
         let from = Checkpoint::new(&client, 10.);
         let press = [command(11., 1., PRIMARY, true)];
@@ -1055,7 +1055,7 @@ mod tests {
         let map = r#"{"water":{"cell":100,"offset":[100,100],"grid":2,"cells":[1,3]}}"#;
         let water = MapRules::from_json(&bfe_content::json::parse(map).unwrap(), -500.).water;
         let height = |x: f64, level: f64| {
-            let mut client = session(serde_json::json!({}));
+            let mut client = session(crate::test_json(r#"{}"#));
             client.set_water(water.clone());
             let mut from = Checkpoint::new(&client, 10.);
             from.state.position = [x, 7., 50.];

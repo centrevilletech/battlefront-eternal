@@ -1635,8 +1635,8 @@ fn flat_files(mission: FlatMission, seed: u32, wall: bool)
         classes.insert("rep".into(),vec!["rep_soldier".into(),"rep_runner".into()]);
         classes.insert("cis".into(),vec!["cis_soldier".into()]);
     }
-    map["missions"][mission.entry]["layers"] = json!([]);
-    map["missions"][mission.entry]["sides"] = Json::Object(classes.keys().map(|side| (side.clone(), json!([]))).collect());
+    map["missions"][mission.entry]["layers"] = crate::test_json(r#"[]"#);
+    map["missions"][mission.entry]["sides"] = Json::Object(classes.keys().map(|side| (side.clone(), crate::test_json(r#"[]"#))).collect());
     files.insert(&format!("maps/{}/map.json",mission.map),serde_json::to_vec(&map).unwrap());
 
     let anims_json = r#"{"fps":30,"clips":{"idle":{"frames":1,"tracks":[],"travel":[0,0,0]}}}"#;
@@ -1694,7 +1694,7 @@ fn flat_files(mission: FlatMission, seed: u32, wall: bool)
         controls.push(json!([name, value]));
     }
     for (side, ids) in classes {
-        let mut units = json!({"units":{}});
+        let mut units = crate::test_json(r#"{"units":{}}"#);
         for cls in ids {
             units["units"][&cls] = json!({"class":cls,"model":"person","actor":"actors/person.json","base":"soldier","MaxHealth":100,
                 "properties":controls, "weapons":[serde_json::from_str::<Json>(soldier_weapon).unwrap()]});
@@ -3794,8 +3794,8 @@ fn prepared_space_vehicle_radius_follows_the_shared_script_switch() {
         let (world, _, _) = prepared_world_from(&files, space_mission(), 777, 3);
         world.space_pilot_notify_radius()
     };
-    assert_eq!(run(serde_json::json!({})), Some(30.0));
-    assert_eq!(run(serde_json::json!({"slot":"off"})), Some(100.0));
+    assert_eq!(run(crate::test_json(r#"{}"#)), Some(30.0));
+    assert_eq!(run(crate::test_json(r#"{"slot":"off"}"#)), Some(100.0));
 }
 
 #[test]
@@ -4611,13 +4611,13 @@ fn wrap_prepared_mission(root: PathBuf, mission: FlatMission, wrapper_bytes: &[u
     wrapped["length"] = json!(wrapper_bytes.len());
     wrapped["sha256"] = json!(digest);
     let mut previous = entry;
-    previous["name"] = json!("previous_setup");
-    previous["id"] = json!("previous_setup");
+    previous["name"] = crate::test_json(r#""previous_setup""#);
+    previous["id"] = crate::test_json(r#""previous_setup""#);
     scripts[0] = wrapped;
     scripts.insert(1, previous);
 
     let chunks = manifest["chunks"].as_array_mut().expect("manifest chunks array");
-    chunks.insert(1, json!("previous_setup"));
+    chunks.insert(1, crate::test_json(r#""previous_setup""#));
 
     let entry_name = manifest["entry"].as_str().expect("manifest entry").to_owned();
     map["missions"][&entry_name]["scripts"] = manifest["scripts"].clone();

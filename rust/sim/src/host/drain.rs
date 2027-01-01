@@ -1604,7 +1604,7 @@ mod tests {
             let first = &decoded[0].1;
             assert_eq!(first["fireId"], 9);
             assert_eq!(first["ownerId"], 7);
-            assert_eq!(first["position"], serde_json::json!([1, 2, 3]));
+            assert_eq!(first["position"], crate::test_json(r#"[1, 2, 3]"#));
             assert_eq!(first.get("mountId").is_none(), compact);
             assert_eq!(decoded[decoded.len() - 4].0[0], 9.);
             assert_eq!(decoded.last().unwrap().1["repair"], true);
