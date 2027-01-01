@@ -125,6 +125,10 @@ def main() -> int:
             print(f"skipping {path.stem} on Windows: {POSIX_ONLY[path.stem]}")
             continue
         stems.append(path.stem)
+    # The ffmpeg every module's tests use, when the job names one (a hosted Mac has none of its own):
+    # set here, since no module sees what another sets.
+    if os.environ.get("BFE_FFMPEG_DIR"):
+        os.environ["PATH"] = os.environ["BFE_FFMPEG_DIR"] + os.pathsep + os.environ.get("PATH", "")
     started = time.monotonic()
     # Each module in a process of its own, never one an earlier module ran in, so that no module sees
     # another's imports or changes (such as the game family a test selects). The slowest start first
