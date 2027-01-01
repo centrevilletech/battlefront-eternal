@@ -825,8 +825,11 @@ def main():
     # own) unless it is set, and counts as no more threads than it has tests to run.
     # A timed program that mostly waits can be given more threads for each core (threads_per_core).
     test_threads = max(2, jobs // 2)
+    if not isinstance(per_core, dict):
+        print("error: threads_per_core must map timed program names to positive integers")
+        return 1
     untimed = sorted(set(per_core) - set(timed))
-    if untimed or not all(isinstance(value, int) and value >= 1 for value in per_core.values()):
+    if untimed or not all(type(value) is int and value >= 1 for value in per_core.values()):
         print(f"error: threads_per_core in the times names programs that are not timed, or no whole"
               f" number of threads: {untimed or per_core}")
         return 1

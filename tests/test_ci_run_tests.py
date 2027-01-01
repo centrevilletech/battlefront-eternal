@@ -308,6 +308,13 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertEqual(sorted((folder / "threads").read_text().splitlines()), ["a 6", "b 2"])
 
+    def test_threads_per_core_rejects_bad_shapes_and_counts(self):
+        for bad in [[], None, {"p test a": True}, {"p test a": 0}, {"p test a": 1.5}]:
+            with self.subTest(bad=bad):
+                code, output, _, _ = self.run_case("good", times={"timed": {"p test a": "waits"}, "threads_per_core": bad})
+                self.assertEqual(code, 1, output)
+                self.assertIn("error: threads_per_core", output)
+
     def test_threads_per_core_for_a_program_that_is_not_timed_are_refused(self):
         code, output, _, _ = self.run_case("good", times={"threads_per_core": {"p test a": 3}})
         self.assertEqual(code, 1, output)
