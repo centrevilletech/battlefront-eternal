@@ -1,6 +1,9 @@
 //! Native device hosts. Simulation and presentation own their state behind
 //! World; this crate supplies clocks and generated command records.
 extern crate self as bfe_client;
+// `say!` and `counted!`, the messages of the text language on screen.
+#[macro_use]
+extern crate bfe_render;
 
 // Count allocations in the library's measure_thread tests as in the integration tests.
 #[cfg(test)]

@@ -149,16 +149,11 @@ impl Playback {
         } else if tick >= self.duration {
             "Finished".into()
         } else if self.paused {
-            "Paused".into()
+            super::text_language::caption("Paused").into()
         } else {
             format!("{}x", self.quarters as f32 / 4.)
         };
-        format!(
-            "Replay   {} / {}    {}",
-            clock(tick.min(self.duration)),
-            clock(self.duration),
-            rate
-        )
+        say!("Replay   {time} / {total}    {status}", time = clock(tick.min(self.duration)), total = clock(self.duration), status = rate)
     }
     pub(super) fn owns_key(key: &str) -> bool {
         matches!(
@@ -292,11 +287,7 @@ pub fn open(
         return open_stream(root, target, tape, textures, audio_language, scene_ready);
     }
     if tape.header.simulation != network_contract::SIMULATION {
-        return Err(format!(
-            "This battle was recorded with {}. This build runs {}.",
-            tape.header.simulation,
-            network_contract::SIMULATION
-        ));
+        return Err(say!("This battle was recorded with {recorded}. This build runs {running}.", recorded = tape.header.simulation, running = network_contract::SIMULATION));
     }
     if tape.header.protocol != network_contract::PROTOCOL as u32 {
         return Err("Unsupported replay publication format.".into());
@@ -521,11 +512,13 @@ impl ScorePlayback {
         let tick = self.tick as u32;
         let duration = self.rows.tape.duration;
         let status = if self.paused {
-            "Paused".into()
+            super::text_language::caption("Paused").into()
         } else {
             format!("{}x", f64::from(self.speed) / 4.)
         };
-        format!("Replay  {}:{:02} / {}:{:02}   {status}     P: pause    [ / ]: speed    Page Up / Down: seek    Esc: leave",tick/3600,tick/60%60,duration/3600,duration/60%60)
+        let at = format!("{}:{:02}", tick / 3600, tick / 60 % 60);
+        let total = format!("{}:{:02}", duration / 3600, duration / 60 % 60);
+        say!("Replay  {time} / {total}   {status}     P: pause    [ / ]: speed    Page Up / Down: seek    Esc: leave", time = at, total, status)
     }
 }
 

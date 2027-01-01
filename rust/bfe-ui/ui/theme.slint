@@ -39,6 +39,10 @@ export global Theme {
     public pure function localized(text: string) -> string {
         return Theme.text-language != "en" && Theme.localized-label(text) != "" ? Theme.localized-label(text) : text;
     }
+    // Capitals of the text language: Turkish keeps the dot of its i, which the built-in rule drops.
+    public pure function upper(text: string) -> string {
+        return Theme.text-language == "tr" ? Theme.format-label(text, true) : text.to-uppercase();
+    }
 
     out property <brush> bfe-backdrop: self.bf1 ? @radial-gradient(circle, #0c2858 0%, #061531 48%, #01040c 100%) : self.bf2 ? @radial-gradient(circle, #1d3f73 0%, #10284f 50%, #050c1a 100%) : #030406;
     out property <MovieFilter> bfe-movie-filter: self.bf1 ? { saturation: 0.9, contrast: 1.05, brightness: 0.95 } : self.bf2 ? { saturation: 0.85, contrast: 1.08, brightness: 0.9 } : { saturation: 1.05, contrast: 1.06, brightness: 0.92 };

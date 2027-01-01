@@ -94,6 +94,15 @@ pub fn sentences<S: AsRef<str>>(parts: impl IntoIterator<Item = S>) -> String {
     out
 }
 
+/// Names in a row: "A", "A and B", "A, B and C".
+pub fn listed<S: AsRef<str>>(names: impl IntoIterator<Item = S>) -> String {
+    let names: Vec<S> = names.into_iter().collect();
+    let Some((last, rest)) = names.split_last() else { return String::new() };
+    if rest.is_empty() { return last.as_ref().to_owned(); }
+    let first = rest.iter().map(S::as_ref).collect::<Vec<_>>().join(", ");
+    message("{first} and {second}", &[("first", &first), ("second", &last.as_ref())])
+}
+
 /// `text` in capitals, as the chosen language writes them.
 pub fn uppercase(text: &str) -> String {
     bfe_family::casing::uppercase(text, language::active().code())
@@ -125,21 +134,36 @@ fn told_in(lang: Language, text: &str) -> String {
     if text.contains('\n') {
         return text.split('\n').map(|line| told_in(lang, line)).collect::<Vec<_>>().join("\n");
     }
-    // Several sentences in one line: the longest known start, then the rest.
-    let ends = text.rmatch_indices(['.', '?', '!', ':']).map(|(at, _)| at + 1);
-    for end in ends.filter(|&end| text[end..].starts_with(' ')) {
-        if let Some(head) = recognised(lang, &text[..end], 0) {
-            return sentences([head, told_in(lang, &text[end + 1..])]);
-        }
+    if let Some(item) = text.strip_prefix("\u{2022} ") {
+        return format!("\u{2022} {}", told_in(lang, item));
     }
-    text.to_owned()
+    // Facts in a row, each its own text.
+    if text.contains(" \u{b7} ") {
+        return text.split(" \u{b7} ").map(|part| told_in(lang, part)).collect::<Vec<_>>().join(" \u{b7} ");
+    }
+    // Several sentences in one line: the longest known start, then the rest. A sentence no
+    // key covers (or one translated before) stays as it is.
+    let ends: Vec<usize> = text.match_indices(['.', '?', '!', ':', '。', '？', '！'])
+        .map(|(at, mark)| at + mark.len()).filter(|&end| text[end..].starts_with(' ')).collect();
+    let known = ends.iter().rev().find_map(|&end| Some((end, recognised(lang, &text[..end], 0)?)));
+    let head = known.or_else(|| ends.first().map(|&end| (end, text[..end].to_owned())));
+    match head {
+        Some((end, head)) => sentences([head, told_in(lang, &text[end..])]),
+        None => text.to_owned(),
+    }
 }
 
 /// Values that are themselves sentences of the program, so they are translated too.
-const SPOKEN: [&str; 9] = ["reason", "step", "what", "where", "status", "details", "copy", "how", "label"];
+const SPOKEN: [&str; 17] = ["games", "relay", "button", "reason", "message", "step", "what", "where", "status", "details", "detail", "copy", "how", "label", "time", "text", "advice"];
+
+/// Values that are whole numbers.
+const NUMBERS: [&str; 6] = ["n", "total", "players", "minutes", "hours", "percent"];
 
 /// English singulars of counted messages that another part of the program writes.
-const ONE: [(&str, &str); 0] = [];
+const ONE: [(&str, &str); 2] = [
+    ("{n} BATTLE", "{n} BATTLES"),
+    ("{n} BATTLE, {games}", "{n} BATTLES, {games}"),
+];
 
 fn recognised(lang: Language, text: &str, depth: usize) -> Option<String> {
     if let Some(known) = lang.lookup(text) { return Some(known.to_owned()); }
@@ -151,14 +175,21 @@ fn recognised(lang: Language, text: &str, depth: usize) -> Option<String> {
     }
     let (_, key, values) = best?;
     let spoken: Vec<(&str, String)> = values.into_iter().map(|(name, value)| {
-        let shown = (depth < 3 && SPOKEN.contains(&name)).then(|| recognised(lang, value, depth + 1)).flatten();
-        (name, shown.unwrap_or_else(|| value.to_owned()))
+        let shown = if depth < 3 && SPOKEN.contains(&name) { spoken(lang, value, depth + 1) } else { value.to_owned() };
+        (name, shown)
     }).collect();
     let values: Vec<Value> = spoken.iter().map(|(name, value)| (*name, value as &dyn Display)).collect();
     let n = spoken.iter().find(|(name, _)| *name == "n").and_then(|(_, n)| n.parse().ok());
     Some(match n {
         Some(n) => counted_in(lang, key, key, n, &values),
         None => fill(lang.lookup(key)?, &values),
+    })
+}
+
+/// A value that is the program's own words: a whole text, or a few with commas between.
+fn spoken(lang: Language, text: &str, depth: usize) -> String {
+    recognised(lang, text, depth).unwrap_or_else(|| {
+        text.split(", ").map(|part| recognised(lang, part, depth).unwrap_or_else(|| part.to_owned())).collect::<Vec<_>>().join(", ")
     })
 }
 
@@ -175,7 +206,7 @@ fn patterns(lang: Language) -> &'static [(String, usize)] {
         };
         lang.keys().filter(|key| key.contains('{') && !key.contains('|'))
             .map(|key| (key.to_owned(), fixed(key)))
-            .filter(|(_, letters)| *letters > 3)
+            .filter(|(key, letters)| *letters > 2 || NUMBERS.iter().any(|name| key.contains(&format!("{{{name}}}"))))
             .collect()
     })
 }
@@ -197,7 +228,7 @@ fn values_of<'a>(pattern: &'a str, text: &'a str) -> Option<Vec<(&'a str, &'a st
             None => text.len().checked_sub(literal.len()).filter(|_| text.ends_with(literal))?,
         };
         let value = &text[..end];
-        if value.is_empty() || (name == "n" && !value.bytes().all(|b| b.is_ascii_digit())) { return None; }
+        if value.is_empty() || (NUMBERS.contains(&name) && !value.bytes().all(|b| b.is_ascii_digit())) { return None; }
         values.push((name, value));
         text = &text[end + literal.len()..];
         match next {
@@ -207,20 +238,28 @@ fn values_of<'a>(pattern: &'a str, text: &'a str) -> Option<Vec<(&'a str, &'a st
     }
 }
 
-/// A complete message in the chosen language: `say!("UPDATING TO {version}", version = v)`.
+/// A complete message in the chosen language: `say!("UPDATING TO {version}", version)`, or
+/// `version = expression`.
 #[macro_export]
 macro_rules! say {
-    ($key:literal $(, $name:ident = $value:expr)* $(,)?) => {
-        $crate::hud_model2::message::message($key, &[$((stringify!($name), &$value as &dyn ::std::fmt::Display)),*])
+    ($key:literal $(, $name:ident $(= $value:expr)?)* $(,)?) => {
+        $crate::hud_model2::message::message($key, &[$((stringify!($name), $crate::message_value!($name $(= $value)?))),*])
     };
 }
 
 /// A counted message: `counted!("{n} maps", "{n} map", count)`, more values as in `say!`.
 #[macro_export]
 macro_rules! counted {
-    ($plural:literal, $singular:literal, $n:expr $(, $name:ident = $value:expr)* $(,)?) => {
-        $crate::hud_model2::message::counted($plural, $singular, $n, &[$((stringify!($name), &$value as &dyn ::std::fmt::Display)),*])
+    ($plural:literal, $singular:literal, $n:expr $(, $name:ident $(= $value:expr)?)* $(,)?) => {
+        $crate::hud_model2::message::counted($plural, $singular, $n as usize, &[$((stringify!($name), $crate::message_value!($name $(= $value)?))),*])
     };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! message_value {
+    ($name:ident) => { &$name as &dyn ::std::fmt::Display };
+    ($name:ident = $value:expr) => { &$value as &dyn ::std::fmt::Display };
 }
 
 #[cfg(test)]

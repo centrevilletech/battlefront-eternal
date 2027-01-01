@@ -304,10 +304,7 @@ export component DiscordOfferModal inherits Rectangle {
 
 // Steam non-Steam shortcut offer modal (steamDialog).
 export component SteamOfferModal inherits Rectangle {
-    in property <[string]> paragraphs: [
-        "Battlefront Eternal is added to your Steam library as a non-Steam game. With Steam open, the game then starts through Steam, so your friends see “Playing Battlefront Eternal” and Steam counts your play time.",
-        "You can remove it again in Options, Steam & Discord."
-    ];
+    in property <[string]> paragraphs;
     in property <string> status-text;
     in property <bool> status-error: false;
     in property <string> accept-label: Theme.localized("Add to Steam");
@@ -361,7 +358,7 @@ export component ShellPopupModal inherits Rectangle {
     in property <string> notes-footer: "";
     in property <int> scroll-tick: 0;
     in property <length> scroll-delta: 0px;
-    in property <string> accept-label: "OK";
+    in property <string> accept-label: Theme.localized("OK");
     in property <string> middle-label;
     in property <string> cancel-label;
     in property <int> selected-button: 0;

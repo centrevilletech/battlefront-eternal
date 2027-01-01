@@ -109,7 +109,7 @@ fn person(player: &HostedPlayer, own: &str) -> Option<ManagePerson> {
         tag: format!("#{connection} {}", player.key_prefix().chars().take(8).collect::<String>()),
         team: team_name(player.team()),
         score: player.score().map_or(String::new(), |(_, _, points)| points.to_string()),
-        ping: player.rtt.map_or(String::new(), |ms| format!("{ms:.0} MS")),
+        ping: player.rtt.map_or(String::new(), |ms| say!("{n} MS", n = format_args!("{:.0}", ms))),
         own: player.id == own,
     })
 }

@@ -130,7 +130,7 @@ export component PopupBox inherits Surface {
     property <bool> closing: root.made-popup == Motion.popups && Motion.popup-closing;
     opacity: root.closing ? 1 - Motion.popup-out : min(1, root.pop);
     transform-scale: root.closing ? 1 - 0.06 * Motion.popup-out : 0.94 + 0.06 * root.pop;
-    in property <string> accept-label: "OK";
+    in property <string> accept-label: Theme.localized("OK");
     in property <string> middle-label;
     in property <string> cancel-label;
     in property <int> selected-button: -1;
@@ -396,7 +396,7 @@ export component PageDialog inherits Surface {
         spacing: root.note != "" ? 18px : 29px;
         Text {
             height: 43px;
-            text: root.title.to-uppercase();
+            text: Theme.upper(root.title);
             font-family: Theme.font-family; font-size: 27px; font-weight: 800;
             letter-spacing: 0.06 * self.font-size;
             color: Theme.bfe-text;
@@ -475,7 +475,7 @@ export component OfferDialog inherits Surface {
         spacing: 0px;
         if root.eyebrow != "": Text {
             height: 20px;
-            text: root.eyebrow.to-uppercase();
+            text: Theme.upper(root.eyebrow);
             font-family: Theme.font-family;
             font-size: 13px;
             font-weight: 400;
@@ -486,7 +486,7 @@ export component OfferDialog inherits Surface {
         }
         if root.eyebrow != "": Rectangle { height: 7px; background: transparent; }
         Text {
-            text: root.title.to-uppercase();
+            text: Theme.upper(root.title);
             font-family: Theme.font-family;
             font-size: 28px;
             font-weight: 800;

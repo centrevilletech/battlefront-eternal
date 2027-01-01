@@ -1,5 +1,5 @@
 //! Slint model synchronization and action dispatch for the Options screen stack.
-use super::text_language::caption;
+use super::text_language::{caption, told};
 use super::{
     settings::AppSettingsStore,
     shell::{ShellHost, ShellTransition},
@@ -262,7 +262,10 @@ pub(super) fn shows_as_modal(screen: &MenuScreen) -> bool {
 fn value_caption(value: &str, translate: impl FnOnce(&str) -> &str) -> slint::SharedString {
     match value.strip_prefix("AUTOMATIC ") {
         Some(size) => slint::format!("{} {size}", translate("AUTOMATIC")),
-        None => translate(value).into(),
+        None => match translate(value) {
+            shown if shown == value => told(value).into(),
+            shown => shown.into(),
+        },
     }
 }
 
@@ -408,7 +411,7 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
                     }
                     option_rows.push(OptionsRowItem {
                         id: item.id.as_str().into(),
-                        label: caption(item.label.as_str()).into(),
+                        label: told(&item.label).into(),
                         value_text: value_caption(&item.value_text, caption),
                         kind: map_option_kind(item),
                         fraction: item.ratio as f32,
@@ -492,24 +495,18 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
         sync_rows(&models.option_rows, &option_rows);
         model.set_selected_option(selected_option);
         model.set_first_option(first_option);
-        model.set_option_note(caption(&option_note).into());
+        model.set_option_note(told(&option_note).into());
         sync_rows(&models.tabs, &tabs_vec);
         model.set_active_tab(active_tab.into());
         model.set_selected_tab(selected_tab);
-        if let Some(device) = controls_heading.strip_prefix("BUTTONS: ").filter(|_| german) {
-            model.set_controls_heading(format!("TASTEN: {}", caption(device)).into());
-        } else if let Some(device) = controls_heading.strip_prefix("BUTTONS: ").filter(|_| bfe_render::hud_model2::language::active().code() == "fr") {
-            model.set_controls_heading(format!("BOUTONS : {}", caption(device)).into());
-        } else {
-            model.set_controls_heading(caption(&controls_heading).into());
-        }
+        model.set_controls_heading(told(&controls_heading).into());
         sync_binding_entries(&models.binding_entries, &binding_entries);
         model.set_selected_binding(selected_binding);
         if base.id == super::page_updates::PAGE {
             if let Some((ref notes_title, ref notes)) = shell.updates_notes {
                 let new_rows: Vec<slint::SharedString> = notes.new.iter().map(|s| caption(s.as_str()).into()).collect();
                 let fix_rows: Vec<slint::SharedString> = notes.fixes.iter().map(|s| caption(s.as_str()).into()).collect();
-                model.set_notes_title(notes_title.as_str().into());
+                model.set_notes_title(told(notes_title).into());
                 sync_rows(&models.notes_new, &new_rows);
                 sync_rows(&models.notes_fixes, &fix_rows);
             } else {
@@ -549,8 +546,8 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
         let mut selected_btn = 0i32;
         for w in &top.widgets {
             match w {
-                Widget::Text(t) if top.key_capture.is_some() => msg_lines.extend(t.text.lines().map(caption)),
-                Widget::Text(t) if !t.text.is_empty() => msg_lines.push(t.text.as_str()),
+                Widget::Text(t) if top.key_capture.is_some() => msg_lines.extend(t.text.lines().map(told)),
+                Widget::Text(t) if !t.text.is_empty() => msg_lines.push(told(&t.text)),
                 Widget::Button(b) => accept_label = b.text.clone(),
                 Widget::HorizontalButtons(hb) => {
                     if let Some(first) = hb.buttons.first() {
@@ -565,8 +562,8 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
             }
         }
         model.set_modal_message(msg_lines.join("\n").into());
-        model.set_modal_accept_label(accept_label.into());
-        model.set_modal_cancel_label(cancel_label.into());
+        model.set_modal_accept_label(caption(&accept_label).into());
+        model.set_modal_cancel_label(caption(&cancel_label).into());
         model.set_modal_selected_button(selected_btn);
     } else {
         model.set_modal_open(false);

@@ -343,6 +343,8 @@ pub fn run(with_audio: bool) {
             let player = opts.script.is_none() && opts.bake_icon.is_none() && std::env::var_os("BFE_BENCH").is_none();
             let handed_off = std::env::var_os("BFE_LAUNCH_TOKEN").is_some();
             let attended = player && !handed_off;
+            // Before the first dialog a start can show.
+            bfe_render::hud_model2::catalog::init_language_preference(&bfe_desktop::paths::user_data_dir());
             // One game at a time per player's data folder: a second start would prepare into the
             // same library as the one already running.
             if attended && !instance::claim(&bfe_desktop::paths::user_data_dir()) {
@@ -353,7 +355,7 @@ pub fn run(with_audio: bool) {
                     std::process::exit(0);
                 }
                 eprintln!("{}", instance::ALREADY_RUNNING);
-                folder_dialog::fatal_message(instance::ALREADY_RUNNING);
+                folder_dialog::fatal_message(&text_language::told(instance::ALREADY_RUNNING));
                 std::process::exit(0);
             }
             if player && handed_off {
@@ -361,7 +363,7 @@ pub fn run(with_audio: bool) {
             }
             if let Err(err) = run_standalone_game(opts, with_audio) {
                 eprintln!("{err}");
-                if attended { folder_dialog::fatal_message(&err); }
+                if attended { folder_dialog::fatal_message(&text_language::told(&err)); }
                 std::process::exit(1);
             }
         }
@@ -1200,10 +1202,10 @@ impl StandaloneWindowApp {
             let _ = self.settings.save_desktop();
             self.state = AppState::StartupLoader(StartupContentState::begin(None, &self.settings));
         } else {
-            let reason = bfe_desktop::discover::diagnose_unrecognized_folder(
+            let reason = text_language::told(&bfe_desktop::discover::diagnose_unrecognized_folder(
                 &folder,
                 bfe_family::GameFamily::Swbf2.is_available(),
-            );
+            ));
             if !self.choose_with_pad(gamepad::Purpose::Folder, Some(folder.clone()), reason.clone()) {
                 self.folder_dialog = Some(folder_dialog::warning(reason, folder));
             }
