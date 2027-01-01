@@ -82,5 +82,5 @@ fn corpus() -> String {
 
 #[test]
 fn admission_corpus() {
-    assert_eq!(corpus(), include_str!("fixtures/soldier_admission.sha256"));
+    assert_eq!(corpus(), include_str!("../fixtures/soldier_admission.sha256"));
 }

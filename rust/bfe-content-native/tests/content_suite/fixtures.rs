@@ -1,7 +1,7 @@
 //! Synthetic admission fixtures exercise the prepared formats without game data.
 use bfe_content_native::{geometry::Geometry, textures::Library};
 use serde_json::json;
-#[path = "fixtures/texture_spelling.rs"]
+#[path = "../fixtures/texture_spelling.rs"]
 mod texture_spelling;
 use std::{
     path::PathBuf,
@@ -195,7 +195,7 @@ fn an_unusable_ktx_or_list_leaves_the_texture_to_its_png() {
     use bfe_render::texture_format::Format;
     let dir = Directory::new();
     let put = |name: &str, bytes: &[u8]| std::fs::write(dir.0.join("images").join(name), bytes).unwrap();
-    let whole = include_bytes!("../../../tests/fixtures/renderer-textures/opaque.ktx2");
+    let whole = include_bytes!("../../../../tests/fixtures/renderer-textures/opaque.ktx2");
     let load = || {
         let mut library = Library::new(&dir.0, true, 4096, 2).unwrap();
         library.load("images/opaque.png").map(|id| (library.images[id].path.clone(), library.images[id].format))
@@ -203,13 +203,13 @@ fn an_unusable_ktx_or_list_leaves_the_texture_to_its_png() {
     let cut = &whole[..whole.len() - 40];
     put("opaque.ktx2", cut);
     put("other.ktx2", whole);
-    put("pixel.png", include_bytes!("../../../tests/fixtures/renderer-textures/alpha.png"));
+    put("pixel.png", include_bytes!("../../../../tests/fixtures/renderer-textures/alpha.png"));
     std::fs::write(dir.0.join("opaque.ktx2"), whole).unwrap();
     // Without a PNG there is nothing else to draw: the error names both files.
     put("ktx2.json", br#"{"files":{"opaque.png":{"ktx2":"opaque.ktx2"}}}"#);
     let error = load().unwrap_err();
     assert!(error.contains("images/opaque.ktx2") && error.contains("images/opaque.png"), "{error}");
-    put("opaque.png", include_bytes!("../../../tests/fixtures/renderer-textures/opaque.png"));
+    put("opaque.png", include_bytes!("../../../../tests/fixtures/renderer-textures/opaque.png"));
     let png = Ok(("images/opaque.png".to_string(), Format::Rgba));
     for copy in [cut, b"x", b"\xabKTX 20\xbb\r\n\x1a\n!"] {
         put("opaque.ktx2", copy);
@@ -239,7 +239,7 @@ fn compressed_twin_uses_device_policy_and_preserves_authored_mips() {
     let dir = Directory::new();
     std::fs::write(
         dir.0.join("images/opaque.ktx2"),
-        include_bytes!("../../../tests/fixtures/renderer-textures/opaque.ktx2"),
+        include_bytes!("../../../../tests/fixtures/renderer-textures/opaque.ktx2"),
     )
     .unwrap();
     std::fs::write(
@@ -248,7 +248,7 @@ fn compressed_twin_uses_device_policy_and_preserves_authored_mips() {
     )
     .unwrap();
     let golden: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/renderer-textures/expected.json"
+        "../../../../tests/fixtures/renderer-textures/expected.json"
     ))
     .unwrap();
     let row = golden
@@ -893,7 +893,7 @@ fn map_extensions_cannot_select_the_render_family() {
     let dir = paper_world();
     let map = dir.0.join("maps/paper");
     let loader = Loader::detect(&dir.0);
-    let expected: serde_json::Value = serde_json::from_str(include_str!("fixtures/legacy-surface.json")).unwrap();
+    let expected: serde_json::Value = serde_json::from_str(include_str!("../fixtures/legacy-surface.json")).unwrap();
     let tags = [json!(null),json!(41),json!(["other"]),json!("swbf2"),json!(" SWBF2 ")];
     for tag in tags {
         let metadata = json!({
