@@ -258,6 +258,11 @@ fn every_text_the_menus_show_is_in_each_complete_catalogue() {
                     add(&path, &source, at, if place == "SPEAKER" && !CHANNEL.iter().any(|part| text.starts_with(part)) { text } else { format!("{place}: {text}") });
                     continue;
                 }
+                // What the buttons of a controller do, drawn in capitals.
+                if path.ends_with("input/controller.rs") && call.ends_with("=>") && text.contains(char::is_lowercase) {
+                    add(&path, &source, at, text.to_uppercase());
+                    continue;
+                }
                 if extension == "slint" {
                     let words = letters(&text) > 1 && text.starts_with(|c: char| c.is_ascii_uppercase()) && !text.starts_with("M 0") && !text.starts_with("M 1");
                     let statement = statement(&source, at);
