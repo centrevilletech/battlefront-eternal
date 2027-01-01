@@ -169,28 +169,14 @@ jobs:
         if: ${{ matrix.mode == 'app' }}
         run: bash build/ci/add-swap.sh
 
-      # A pull request's build has the release profile's optimisation without its link-time
-      # optimisation, which takes three times as long; main builds the app as it ships.
       - name: Build release client for the ARM64 app smoke
+        id: arm64-build
         if: ${{ matrix.mode != 'tests' }}
-        env:
-          CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'true' }}
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '1' }}
-          BFE_CI_MEMORY_SECONDS: "15"
-        run: |
-          # A lost runner never reports the final peak. Sample during the link too.
-          . build/ci/memory.sh
-          watch_memory .
-          trap stop_watching_memory EXIT
-          timer=()
-          if /usr/bin/time -f '' true 2>/dev/null; then
-            timer=(/usr/bin/time -f 'Peak resident size of the largest build process: %M KiB')
-          fi
-          "${timer[@]}" cargo build --manifest-path rust/Cargo.toml --locked --release -p bfe-client --bin bfe-client
+        run: bash build/ci/linux-arm64-app.sh ${{ matrix.mode }}
 
       - name: Run release app on ARM64 llvmpipe
         if: ${{ matrix.mode != 'tests' }}
-        run: python3 tools/platform-smoke-native.py --client-bin rust/target/release/bfe-client --output-dir platform-smoke-linux-arm64
+        run: python3 tools/platform-smoke-native.py --client-bin "${{ steps.arm64-build.outputs.client }}" --output-dir platform-smoke-linux-arm64
 
       - name: Upload ARM64 app smoke PNGs and logs
         if: ${{ !cancelled() && matrix.mode != 'tests' }}
