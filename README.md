@@ -526,10 +526,13 @@ sudo apt install build-essential pkg-config libfontconfig1-dev libasound2-dev
 ```bash
 git clone https://github.com/centrevilletech/battlefront-eternal.git
 cd battlefront-eternal/rust
-cargo test --locked                        # unit tests; no game files needed
 cargo run --release --locked -p bfe-client # builds and starts the game
 cargo build --release --locked -p bfe-server  # the dedicated server, bfeserver
 ```
+
+To change the code, start with [CONTRIBUTING.md](CONTRIBUTING.md): its quick
+check (`bash build/ci/quick.sh`) tests what a change affects in minutes, where
+`cargo test --locked` runs every test and takes much longer.
 
 On first launch a source build finds the games as the packaged app does and
 prepares them with the checkout's `tools/` and your system Python 3 (a step

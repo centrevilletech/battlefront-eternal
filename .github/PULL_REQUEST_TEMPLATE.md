@@ -11,16 +11,14 @@
 
 ## How this was tested
 
-- Commands run (for example `bash build/ci/check-generated.sh`, `BFE_POLICY_BASE=origin/main bash build/ci/policy.sh`, `bash build/ci/linux.sh`):
+- Commands run (for example `bash build/ci/quick.sh`, or a `build/ci/focus.py` test):
 - Maps, eras and modes tested with your own prepared copy (if applicable):
 - Visual, HUD, audio or feel changes: attach before/after screenshots or short clips (beside the original game when fixing Classic fidelity).
 
 ## Contributor checklist
 
 - [ ] No original game files, extracted assets, hardcoded game data tables, or code/notes from the original executables are included.
-- [ ] Generated files match their schemas and shaders (`bash build/ci/check-generated.sh`).
-- [ ] Policy and budget checks pass (`BFE_POLICY_BASE=origin/main bash build/ci/policy.sh`): no new `unsafe`, no new 64-bit integers (`u64`/`i64`/`u128`/`i128`/64-bit atomics), no game files.
-- [ ] The quick check passes (`bash build/ci/quick.sh`: it tests only the crates you changed). CI runs the full suite on every platform, so you do not need to run it yourself or repeat it each time `main` moves. New behaviour is covered by tests on synthetic data (tests needing game data are `#[ignore]`).
+- [ ] The quick check passes (`bash build/ci/quick.sh`). It runs the generated-file and policy checks (no new `unsafe`, no new 64-bit integers (`u64`/`i64`/`u128`/`i128`/64-bit atomics), no game files), Clippy and the budgets over the crates the change affects, and their tests. You do not need to run the full suite: CI runs it on Linux x86_64 and Windows x86_64 (and macOS for pull requests from forks), and you do not need to repeat it each time `main` moves. New behaviour is covered by tests on synthetic data (tests needing game data are `#[ignore]`).
 - [ ] If 2004 simulation behaviour could be affected, released-battle digests were checked (`build/ci/released-battles.sh`).
 - [ ] Public-facing text distinguishes implemented features from planned items, uses no em dashes, and commits carry no coding-assistant or co-author trailers.
 - [ ] I confirm I have the right to license this contribution under `GPL-3.0-only` (`LICENSE`).

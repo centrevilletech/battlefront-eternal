@@ -49,25 +49,16 @@ Commands below match `.github/workflows/ci.yml` and [docs/development.md](docs/d
 - **macOS (Apple silicon, `aarch64-apple-darwin`):**
   Install Xcode Command Line Tools (`xcode-select --install`), `rustup` and Python 3. The window uses the system OpenGL 4.1 core profile and sound uses CoreAudio; no extra system libraries are required.
 
-### Clone, test and build (no game files needed)
+### Clone, check and build (no game files needed)
 
 ```bash
 git clone https://github.com/centrevilletech/battlefront-eternal.git
 cd battlefront-eternal
 
-# Generated files match their schemas and shaders (CI's first step; checked)
-bash build/ci/check-generated.sh
+# The one check to run before you push (see the fast loop below)
+bash build/ci/quick.sh
 
-# The fast repository policy suite (checked; see below)
-BFE_POLICY_BASE=origin/main bash build/ci/policy.sh
-
-# Python tests of the preparation and packaging tools (checked)
-python3 build/ci/python-tests.py
-
-# Every Rust test that needs no game files (optional: CI runs it for you)
-python3 build/ci/run-tests.py --doc -- --workspace --locked --manifest-path rust/Cargo.toml
-
-# The client and the dedicated server (as the release workflow builds them)
+# Optional: the client and the dedicated server as the release workflow builds them
 cargo build --manifest-path rust/Cargo.toml --release --locked --bin bfe-client --bin bfeserver
 ```
 
@@ -80,17 +71,18 @@ cargo build --manifest-path rust/Cargo.toml --release --locked --bin bfe-client 
 
 ### The fast loop while you work
 
-You do not need the full test suite after every change. CI runs it on every platform when you open or update a pull request.
-
 1. **While editing:** run the one test you care about with `build/ci/focus.py` ([docs/development.md](docs/development.md)).
    ```bash
    python3 build/ci/focus.py --lib sim configured_limits_override_provisional_defaults
    ```
-2. **Before pushing:** `bash build/ci/quick.sh` runs the policy, lint and budget checks and the tests of the crates you changed.
-3. **The full suite, when you want it:** this runs the same tests as `cargo test --workspace`, several programs at a time.
+2. **Before pushing:** `bash build/ci/quick.sh`. It runs, one after another, the checks CI runs first: the repository policy, the generated files, Clippy and the two budgets over the crates your change can affect, the tests of the crates you changed, and the Python tests when a Python file changed. Each step prints its time as it runs. It shares its build with `focus.py` and plain `cargo`, so the second run is fast. On a machine with many cores and plenty of memory, `bash build/ci/quick.sh --parallel` builds the budgets beside the tests in a target folder of their own.
+3. **Optional, the full suite:** the same tests as `cargo test --workspace`, several programs at a time. CI runs it for you.
    ```bash
    python3 build/ci/run-tests.py --doc -- --workspace --locked --manifest-path rust/Cargo.toml
    ```
+4. **Optional, release builds:** only when you need the release program itself, for example to measure speed.
+
+**What CI runs on a pull request.** Linux x86_64 and Windows x86_64 run the full test suite, and Linux also the lint, budget and determinism checks. Linux ARM64 runs the cross-architecture determinism gate and starts a release build of the client; its full suite runs after a merge to `main`. macOS runs the full suite on pull requests from forks; the project's own branches are checked on a project Mac. You do not need to run the full suite yourself or repeat it each time `main` moves.
 
 Update your branch from `main` when there is a conflict or a reviewer asks, not each time `main` moves.
 
@@ -100,7 +92,7 @@ Update your branch from `main` when there is a conflict or a reviewer asks, not 
 
 See [docs/crate-map.md](docs/crate-map.md) for the complete crate list and dependency graph. At a glance:
 
-- `rust/`: one Cargo workspace (`rust/Cargo.toml`, 34 crates). Key crates: `bfe-client` (desktop game client), `bfe-server` (`bfeserver` dedicated server), `sim` (`bfe_sim`, 60 Hz world simulation), `bfe-family` (`swbf1`/`swbf2` dispatch), `bfe-script` (deterministic Lua 5.0 runtime for 2005 mission scripts), `bfe-render` / `bfe-presentation` / `bfe-environment` / `bfe-pose` (rendering and animation), `audio` / `audio-control` / `audio-decode` (sound engine), `bfe-shell` / `bfe-interface` / `bfe-battle-ui` / `bfe-ui` (menus and HUD), `bfe-transport` / `bfe-online` (UDP transport and server browser), `bfe-desktop` (discovery, preparation and updates), `bfe-parity` (parity harness), `bfe-vectorize` and `xtask` (code generation and checks).
+- `rust/`: one Cargo workspace (`rust/Cargo.toml`, 41 crates). Key crates: `bfe-client` (desktop game client), `bfe-server` (`bfeserver` dedicated server), `sim` (`bfe_sim`, 60 Hz world simulation), `bfe-family` (`swbf1`/`swbf2` dispatch), `bfe-script` (deterministic Lua 5.0 runtime for 2005 mission scripts), `bfe-render` / `bfe-presentation` / `bfe-environment` / `bfe-pose` (rendering and animation), `audio` / `audio-control` / `audio-decode` (sound engine), `bfe-shell` / `bfe-interface` / `bfe-battle-ui` / `bfe-ui` (menus and HUD), `bfe-transport` / `bfe-online` (UDP transport and server browser), `bfe-desktop` (discovery, preparation and updates), `bfe-parity` (parity harness), `bfe-vectorize` and `xtask` (code generation and checks).
 - `tools/`: Python scripts that read the player's own game files and write prepared data ([docs/formats.md](docs/formats.md)).
 - `tests/`: Python unit tests for `tools/` (no game files needed).
 - `build/`: CI scripts (`build/ci/`), packaging scripts (`build/native/`) and the parity regeneration script (`build/parity.sh`).
@@ -218,7 +210,7 @@ CI lives in `.github/workflows/ci.yml` and delegates to scripts under `build/ci/
   ```bash
   bash build/ci/linux-arm64.sh
   ```
-  Runs the cross-architecture published-bytes determinism gate (`cargo test -p sim --test arm64_determinism`) and the full workspace test suite plus `bfe-script` in `--release`.
+  Runs the cross-architecture published-bytes determinism gate (`cargo test -p sim --test arm64_determinism`) and the full workspace test suite plus `bfe-script` in `--release`. On a pull request CI runs only the gate (`linux-arm64.sh gate`) and a release build smoke test; the full suite runs on `main`.
 - **Windows x86_64 MSVC (run in Git Bash):**
   ```bash
   bash build/ci/windows.sh

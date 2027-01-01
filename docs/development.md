@@ -32,8 +32,9 @@ order, for example `python3 build/ci/focus.py --lib sim wire:: --test bfe-client
 The command reports build and test times separately and stops on the first
 failure or if no tests run for a selection.
 
-Use `bash build/ci/quick.sh` for the pre-push checks. To run the full workspace
-suite, run `cargo test --locked` from `rust/`. A test name alone still makes Cargo
+Use `bash build/ci/quick.sh` for the pre-push checks: it shares its build with
+`focus.py` and prints each step with its time. The full workspace suite is
+optional, as CI runs it: `cargo test --locked` from `rust/`. A test name alone still makes Cargo
 build unrelated test binaries.
 
 To launch the game with an extracted map, run the following from the repository root.
