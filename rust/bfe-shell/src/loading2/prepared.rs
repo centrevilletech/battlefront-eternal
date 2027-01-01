@@ -16,6 +16,26 @@ pub struct Tip {
     pub line_ends: Vec<usize>,
 }
 
+/// The line over every tip in the game's English files.
+const TIP_HEADING: &str = "Tips and Tricks:";
+
+impl Tip {
+    /// The tip under `heading` where it has the English one. The tip itself stays as the files have it.
+    fn headed(mut self, heading: &str) -> Self {
+        let old = TIP_HEADING.len();
+        let stands = self.text.get(..old).is_some_and(|start| start.eq_ignore_ascii_case(TIP_HEADING));
+        if stands && heading != TIP_HEADING {
+            let text = format!("{heading}{}", &self.text[old..]);
+            if text.encode_utf16().count() <= MAX_TIP_UNITS {
+                self.line_ends.retain(|&end| end >= old);
+                self.line_ends.iter_mut().for_each(|end| *end = *end - old + heading.len());
+                self.text = text;
+            }
+        }
+        self
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct World {
@@ -344,7 +364,10 @@ impl PreparedBackdrop {
                     keys.iter().flatten().filter_map(|key| catalog.maps.get(*key))
                         .find_map(|entry| locale.tips.remove(&entry.tips_prefix).filter(|group| !group.is_empty()))
                 })
-                .unwrap_or_default(),
+                .unwrap_or_default()
+                .into_iter()
+                .map(|tip| tip.headed(bfe_render::hud_model2::captions::caption(TIP_HEADING)))
+                .collect(),
             title: locales
                 .iter_mut()
                 .find_map(|(_, locale)| {
@@ -412,6 +435,21 @@ pub(crate) fn valid_line_ends(text: &str, ends: &[usize]) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_heading_of_a_tip_is_translated_and_the_tip_stays() {
+        let tip = |text: &str, line_ends: &[usize]| Tip { text: text.into(), line_ends: line_ends.into() };
+        for lang in bfe_render::hud_model2::language::available().filter(|lang| lang.code() != "en") {
+            let heading = lang.lookup(TIP_HEADING).unwrap();
+            let shown = tip("Tips and Tricks:\nStay low.", &[9, 17, 26]).headed(heading);
+            assert_eq!(shown.text, format!("{heading}\nStay low."));
+            assert_eq!(shown.line_ends, [heading.len() + 1, shown.text.len()]);
+            assert!(valid_line_ends(&shown.text, &shown.line_ends));
+            assert!(lang.lookup("Loading").is_some_and(|word| word != "Loading"), "{}", lang.code());
+        }
+        let own = tip("Trucs\nRestez bas.", &[6, 17]).headed("Dicas e truques:");
+        assert_eq!((own.text.as_str(), own.line_ends.as_slice()), ("Trucs\nRestez bas.", &[6, 17][..]));
+    }
 
     #[test]
     fn campaign_art_keeps_the_world_clock_and_localized_title_fallback() {
