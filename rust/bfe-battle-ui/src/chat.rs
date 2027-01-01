@@ -132,7 +132,7 @@ impl ChatLog {
 
     /// Sanitizes and appends a message if valid, keeping at most 8 messages (`receive`).
     ///
-    /// Control characters (`<= 0x1F` and `0x7F`) in `text` are replaced with spaces before trimming
+    /// Controls and line separators in `text` are replaced with spaces before trimming
     /// and truncating to [`CHAT_LIMIT`] (`240`) characters, while control characters in `name` are
     /// stripped outright and capped at 48 characters. Characters that draw nothing, such as those
     /// that turn the writing direction, are left out of both. Empty post-trim messages are dropped.
@@ -144,23 +144,17 @@ impl ChatLog {
         now_ms: f64,
     ) -> Option<ChatMessage> {
         let channel = ChatChannel::from_str_name(channel_name)?;
-        // Replace ASCII control characters in message text with spaces (`replace(/[\x00-\x1f\x7f]/g, ' ')`).
-        let clean_text: String = text
-            .chars()
-            .filter(|&c| c.is_control() || !bfe_text::hidden(c))
-            .map(|c| {
-                if (c as u32) <= 0x1f || (c as u32) == 0x7f {
-                    ' '
-                } else {
-                    c
-                }
-            })
-            .collect();
+        let clean_text: String = text.chars().filter_map(|c| {
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                Some(' ')
+            } else {
+                (!bfe_text::hidden(c)).then_some(c)
+            }
+        }).collect();
         let trimmed: String = clean_text.trim().chars().take(CHAT_LIMIT).collect();
         if trimmed.is_empty() {
             return None;
         }
-        // Strip ASCII control characters from speaker names (`replace(/[\x00-\x1f\x7f]/g, '')`).
         let clean_name: String = name
             .chars()
             .filter(|&c| !bfe_text::hidden(c))
@@ -367,6 +361,14 @@ pub fn route_battle_key(
 #[cfg(test)]
 mod transport_tests {
     use super::*;
+
+    #[test]
+    fn chat_keeps_control_characters_out_of_both_names_and_messages() {
+        let mut log = ChatLog::new();
+        let line = log.receive("global", "A\u{85}B", "a\u{85}b\u{9b}c\u{2028}d", 0.).unwrap();
+        assert_eq!((line.name.as_str(), line.text.as_str()), ("AB", "a b c d"));
+        assert!(log.receive("global", "A", "\u{9b}", 0.).is_none());
+    }
 
     #[test]
     fn a_line_cannot_turn_the_writing_direction_or_hide_characters() {
