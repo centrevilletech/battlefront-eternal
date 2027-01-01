@@ -47,7 +47,7 @@ layer or the layers above it in this list, never on a layer below it:
  Hosts        bfe-client (the game)        bfe-server (bfeserver)
 
  Build tools  xtask (uses sim-gen; sim's build script also uses sim-gen)
- Test only    bfe-test-alloc  bfe-test-gate  (dev-dependencies only)
+ Test only    bfe-test-alloc  bfe-test-gate  bfe-ui-test-support  (dev-dependencies only)
 ```
 
 The workspace dependencies, as declared (normal dependencies only; test-only
