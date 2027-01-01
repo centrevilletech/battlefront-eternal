@@ -1382,6 +1382,8 @@ impl super::super::route::MapNavigation {
         let req = self.common.controls[control].request;
         let flag_battle = self.swbf2.as_ref().is_some_and(|state| state.flag_battle);
         let walking = self.common.controls[control].executor.as_ref().is_some_and(|e| !e.hold);
+        let few_steps = self.swbf2.as_ref().and_then(|state| state.legs.get(control)?.as_ref())
+            .is_some_and(|leg| leg.mask == 0 && h2(leg.start.x, leg.start.z, leg.end.x, leg.end.z) < 9.0);
         let Some(wp_slot) = self
             .swbf2
             .as_mut()
@@ -1502,6 +1504,8 @@ impl super::super::route::MapNavigation {
             return;
         }
         wp_slot.leapt = false;
+        // A few steps that no wall for bots bounds are along another's own path: the sidestep is longer than they are.
+        if few_steps { wp_slot.pressed = 0.0; return; }
         let (tx, tz) = (nz, -nx);
         let mut chosen = if wp_slot.side != 0.0 {
             wp_slot.side

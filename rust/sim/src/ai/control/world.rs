@@ -741,6 +741,8 @@ pub trait AiWorld: Characters {
     /// Where the unit looks and shoots from.
     fn unit_origin(&mut self,key:UKey)->Option<Vec3> { self.unit_aim_point(key) }
     fn squad_limit(&self) -> usize { 1 }
+    /// A 2005 soldier runs, or walks again.
+    fn unit_run(&mut self, _key: UKey, _on: bool) {}
     fn squad_visible(&mut self, _sender: UKey, _recipient: UKey) -> bool { true }
     fn unit_aim_point(&mut self,key:UKey)->Option<Vec3>;
     fn unit_has_origin_forward(&self,key:UKey)->bool;
@@ -994,6 +996,8 @@ pub trait AiWorld: Characters {
     fn nav_lane(&self, _from: Vec3) -> Option<crate::ai::nav::lanes::Lane> { None }
     fn nav_rally(&self, _from: Vec3, _back: f64) -> Option<Vec3> { None }
     fn nav_floor(&self, point: Vec3) -> f64 { point.y }
+    /// Whether a soldier can walk straight from `from` to `to`. False too when the tick has no checks left.
+    fn nav_steps_clear(&mut self, _from: Vec3, _to: Vec3) -> bool { true }
     fn nav_clip_segment(&mut self, from: Vec3, to: Vec3, radius: f64, mask: f64) -> (bool, Vec3);
     fn nav_in_danger_region(&mut self, point: Vec3, pad: f64) -> bool;
     fn nav_query_hints(&mut self, mask: f64, center: Vec3, half_extent: f64, cap: f64, requester: Option<UKey>) -> List<usize>;
