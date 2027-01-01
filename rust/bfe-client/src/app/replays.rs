@@ -145,20 +145,16 @@ impl Playback {
         let clock = |ticks: u32| format!("{}:{:02}", ticks / 3600, ticks / 60 % 60);
         let tick = self.seek.as_ref().map_or(tick, |s| s.tick);
         let rate = if self.seek.is_some() {
-            "Seeking".into()
+            super::text_language::caption("Seeking").to_owned()
         } else if tick >= self.duration {
-            "Finished".into()
+            super::text_language::caption("Finished").to_owned()
         } else if self.paused {
-            "Paused".into()
+            super::text_language::caption("Paused").to_owned()
         } else {
             format!("{}x", self.quarters as f32 / 4.)
         };
-        format!(
-            "Replay   {} / {}    {}",
-            clock(tick.min(self.duration)),
-            clock(self.duration),
-            rate
-        )
+        bfe_render::say!("Replay   {time} / {duration}    {status}",
+            time = clock(tick.min(self.duration)), duration = clock(self.duration), status = rate)
     }
     pub(super) fn owns_key(key: &str) -> bool {
         matches!(
@@ -521,11 +517,13 @@ impl ScorePlayback {
         let tick = self.tick as u32;
         let duration = self.rows.tape.duration;
         let status = if self.paused {
-            "Paused".into()
+            super::text_language::caption("Paused").to_owned()
         } else {
             format!("{}x", f64::from(self.speed) / 4.)
         };
-        format!("Replay  {}:{:02} / {}:{:02}   {status}     P: pause    [ / ]: speed    Page Up / Down: seek    Esc: leave",tick/3600,tick/60%60,duration/3600,duration/60%60)
+        let clock = |ticks: u32| format!("{}:{:02}", ticks / 3600, ticks / 60 % 60);
+        bfe_render::say!("Replay  {time} / {duration}   {status}     P: pause    [ / ]: speed    Page Up / Down: seek    Esc: leave",
+            time = clock(tick), duration = clock(duration), status = status)
     }
 }
 

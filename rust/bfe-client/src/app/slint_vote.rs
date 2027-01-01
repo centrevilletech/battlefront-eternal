@@ -39,6 +39,7 @@ fn session(state: &mut AppState) -> Option<(&mut Ballot, &mut Endpoint, Option<&
 pub(super) struct VoteUi {
     click: Rc<Cell<Option<(u8, usize)>>>,
     round: String,
+    language: usize,
     set: u8,
     winner: Option<String>,
     /// How long the announced battle still takes, or that it is loading.
@@ -53,6 +54,7 @@ impl VoteUi {
     pub(super) fn install(root: &GameUi) -> Self {
         let state = Self::default();
         let model = root.global::<VoteModel>();
+        model.on_vote_count(|n| bfe_render::counted!("{n} votes", "{n} vote", n.max(0) as usize).into());
         let click = state.click.clone();
         model.on_activate(move |set, slot| click.set(Some((set as u8, slot as usize))));
         model.set_cards(ModelRc::from(state.cards.clone()));
@@ -61,6 +63,7 @@ impl VoteUi {
     }
 
     fn populate(&mut self, ballot: &Ballot, shell: Option<&ShellHost>) {
+        self.language = bfe_render::hud_model2::language::active().index();
         self.round.clone_from(&ballot.round);
         self.set = ballot.set;
         self.winner = ballot.winner.as_ref().map(|c| c.battle.clone());
@@ -90,13 +93,7 @@ impl VoteUi {
             if offer.refreshes != 0 {
                 button(
                     OTHER,
-                    // Keep the count and its word together when the label wraps.
-                    format!(
-                        "{} ({}\u{a0}{})",
-                        caption("Other Scenarios"),
-                        offer.refreshes,
-                        caption("left")
-                    ),
+                    bfe_render::counted!("Other Scenarios ({n} left)", "Other Scenarios ({n} left)", offer.refreshes as usize),
                 );
             }
             if offer.again.is_some() {
@@ -223,7 +220,8 @@ impl SlintHost {
             }
             return;
         };
-        if self.vote.round != ballot.round
+        if self.vote.language != bfe_render::hud_model2::language::active().index()
+            || self.vote.round != ballot.round
             || self.vote.set != ballot.set
             || self.vote.winner.as_deref() != ballot.winner.as_ref().map(|c| c.battle.as_str())
         {

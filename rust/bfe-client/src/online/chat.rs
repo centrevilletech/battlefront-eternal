@@ -36,6 +36,9 @@ pub fn receive(bytes: &[u8], log: &mut ChatLog, now: f64) -> Result<(), &'static
         team: bool,
         #[serde(default)]
         admin: bool,
+        #[serde(default)]
+        system: bool,
+        waiting: Option<bool>,
     }
     let message: Message = serde_json::from_slice(bytes).map_err(|_| "invalid chat message")?;
     if message.text.encode_utf16().count() > 240 || message.sender.encode_utf16().count() > 80 {
@@ -48,18 +51,65 @@ pub fn receive(bytes: &[u8], log: &mut ChatLog, now: f64) -> Result<(), &'static
     } else {
         "global"
     };
-    log.receive(
+    let added = log.receive(
         channel,
         if message.admin { "" } else { &message.sender },
         &message.text,
         now,
     );
+    if message.admin && (message.system || message.waiting.is_some()) && added.is_some() {
+        if let Some(last) = log.messages.last_mut() {
+            // The paired list rows start with a number and contain a player name.
+            if !last.text.starts_with(|ch: char| ch.is_ascii_digit()) {
+                last.system = Some(std::mem::take(&mut last.text));
+                relabel(last);
+            }
+        }
+    }
     Ok(())
+}
+
+pub(crate) fn relabel(line: &mut bfe_battle_ui::ChatMessage) {
+    let Some(text) = line.system.as_deref() else { return };
+    // The slash-command alternatives use literal pipes, also used for plural suffixes.
+    if let Some((page, _)) = text.strip_prefix("Players ").and_then(|s| s.split_once(". /report list ")) {
+        if let Some((page, pages)) = page.split_once('/') {
+            line.text = bfe_render::say!("Players {page}/{pages}. /report list PAGE or /report NUMBER aim|vision|abuse|other", page = page, pages = pages);
+            return;
+        }
+    }
+    line.text = bfe_render::hud_model2::message::told(text);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_built_in_chat_notices_follow_the_receivers_language() {
+        // Keep language changes local to this test, away from concurrent clients.
+        use bfe_render::hud_model2::language;
+        if std::env::var_os("BFE_TEST_CHAT_LANGUAGE").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("only_built_in_chat_notices_follow_the_receivers_language")
+                .env("BFE_TEST_CHAT_LANGUAGE", "1").status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        let mut log = ChatLog::new();
+        receive(br#"{"sender":"VICTORY","text":"Vote received.","team":true}"#, &mut log, 1.).unwrap();
+        receive(br#"{"sender":"Host","text":"Vote received.","team":false,"admin":true}"#, &mut log, 2.).unwrap();
+        receive(br#"{"sender":"Server","text":"Vote received.","team":false,"admin":true,"system":true}"#, &mut log, 3.).unwrap();
+        for code in ["fr", "de", "en"] {
+            let lang = language::available().find(|lang| lang.code() == code).unwrap();
+            language::preview(lang);
+            for line in &mut log.messages { relabel(line); }
+            assert_eq!(log.messages[0].name, "VICTORY");
+            assert_eq!(log.messages[0].text, "Vote received.");
+            assert_eq!(log.messages[1].text, "Vote received.");
+            assert_eq!(log.messages[2].text, lang.lookup("Vote received.").unwrap_or("Vote received."));
+        }
+    }
+
     #[test]
     fn reports_never_use_the_public_or_team_chat_envelope() {
         for team in [true,false] {

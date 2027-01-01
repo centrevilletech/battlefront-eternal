@@ -1735,9 +1735,9 @@ export component BattleScreen inherits Rectangle {
                 ? Theme.localized(BattleModel.spectator-mode) + "    |    " + Theme.localized("Esc for pause menu") + "\n"
                 + Theme.localized("WASD to move    Mouse to look    Space / C up or down    Left Shift to speed up")
                 : (BattleModel.replay-status == "" ? "" : BattleModel.replay-status + "\n")
-                + BattleModel.spectator-mode + "    |    Left / Right: follow    F: free    M: map"
-                + (BattleModel.replay-status == "" ? "    F6: deploy" : "\nP: pause    [ / ]: speed    Page Up / Down: seek    F6: leave")
-                + (BattleModel.spectator-mode == "Free camera" ? "\nWASD: move    Mouse: look    Space / C: rise / descend    Shift: fast" : "");
+                + Theme.localized(BattleModel.spectator-mode) + "    |    " + Theme.localized("Left / Right: follow    F: free    M: map")
+                + (BattleModel.replay-status == "" ? "    " + Theme.localized("F6: deploy") : "\n" + Theme.localized("P: pause    [ / ]: speed    Page Up / Down: seek    F6: leave"))
+                + (BattleModel.spectator-mode == "Free camera" ? "\n" + Theme.localized("WASD: move    Mouse: look    Space / C: rise / descend    Shift: fast") : "");
             vertical-alignment: center;
             horizontal-alignment: center;
         }

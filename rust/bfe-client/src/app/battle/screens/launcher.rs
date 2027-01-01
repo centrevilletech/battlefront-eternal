@@ -328,12 +328,12 @@ impl Live {
     fn admit_launcher(&mut self, port: &mut LiveSpawnPort, observed: &Observation, hud: &Hud) {
         self.feed.admitted = true;
         self.prepare_team_labels(observed);
-        let text = |key, fallback| self.screens.catalog.localized(key).unwrap_or(fallback).trim().to_owned();
+        let text = |key, fallback| self.screens.catalog.preferred(key).unwrap_or_else(|| bfe_render::hud_model2::captions::caption(fallback)).trim().to_owned();
         port.mission.closed_note = text(FULL_LINE, "Too many units already!");
         port.mission.ready_note = text(READY_LINE, "Change Unit or Spawn Point");
-        port.mission.point_note = text("155ab074", "Get %d more points to unlock!");
-        port.mission.unit_note = text("ecf8496f", "Unit Count: %d");
-        port.mission.maximum_note = text("cb22a09f", "Unit Count: %d  Max: %d");
+        port.mission.point_note = text("155ab074", "");
+        port.mission.unit_note = text("ecf8496f", "");
+        port.mission.maximum_note = text("cb22a09f", "");
         let labels = self.team_labels.clone().unwrap_or_default();
         for (side, admitted) in observed.admission.teams.iter().enumerate() {
             let roster = &mut port.rosters[side];

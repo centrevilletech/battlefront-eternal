@@ -107,13 +107,26 @@ fn bind_keyboard_hints(screens: &mut Screens, settings: &bfe_interface::Settings
         [Infantry, Vehicle, Jedi, Starfighter].map(|context| context.bindings(settings));
     let catalog = &screens.catalog;
     let bind = |id: &str, bindings: &std::collections::BTreeMap<String, Vec<String>>, actions: &[(&str, &str)]| {
-        let Some(pattern) = catalog.localized(id) else { return String::new() };
+        let pattern = catalog.localized(id).unwrap_or_default();
         let keys: Vec<_> = actions.iter().map(|&(action, named)| {
             let codes = bindings.get(action).map_or(&[][..], Vec::as_slice);
             codes.iter().find(|code| *code == named).or(codes.first()).map_or_else(
                 String::new, |code| swbf2_key_caption(code, |name| catalog.localized(name)),
             )
         }).collect();
+        if catalog.preferred(id).is_none() && bfe_render::hud_model2::language::active().code() != "en" {
+            let key = keys.first().map_or("", String::as_str);
+            return match id {
+                CHANGE_UNIT => bfe_render::say!("Change unit: [{key}]", key = key),
+                _ if id == tips::DEFS[ENTER_VEHICLE].text => bfe_render::say!("Enter/Exit vehicle: [{key}]", key = key),
+                _ if id == tips::DEFS[ENTER_TURRET].text => bfe_render::say!("Enter/Exit turret: [{key}]", key = key),
+                _ if id == tips::DEFS[TAKE_OFF].text => bfe_render::say!("Take off: [{key}]", key = key),
+                _ if id == tips::DEFS[LAND].text => bfe_render::say!("Land: [{key}]", key = key),
+                _ if id == tips::DEFS[SWITCH_SEATS].text => bfe_render::say!("Switch seats: [{next}] / [{previous}]",
+                    next = key, previous = keys.get(1).map_or("", String::as_str)),
+                _ => tips::bind(pattern, &keys),
+            };
+        }
         tips::bind(pattern, &keys)
     };
     let use_key = [("presses.use", "KeyE")];

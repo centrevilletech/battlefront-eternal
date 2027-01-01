@@ -144,7 +144,7 @@ fn post_line(template: Option<&str>, team: &str, post: &str, captured: bool) -> 
         return super::hud_feed::fill(template, &[team, post]);
     }
     let line = if captured { "{team} captured the {post}" } else { "{team} lost the {post}" };
-    message(line, &[("team", caption(team)), ("post", caption(post))])
+    message(line, &[("team", &caption(team)), ("post", &caption(post))])
 }
 
 #[derive(Clone, Debug)]
@@ -2161,7 +2161,7 @@ impl Hud {
         }
         self.use_key.clear();
         self.use_key.push_str(key);
-        let text = bfe_render::hud_model2::captions::message("{key} TO CHANGE UNIT", &[("key", key)]);
+        let text = bfe_render::hud_model2::captions::message("{key} TO CHANGE UNIT", &[("key", &key)]);
         bridge.hud_model.input[H::POST_CHANGE_TEXT] = bridge.hud_model_text(&text, false) as f64;
     }
 
@@ -2174,7 +2174,7 @@ impl Hud {
         self.flight_key.clear();
         self.flight_key.push_str(key);
         for (index, hint) in ["{key} TO TAKE OFF", "{key} TO LAND"].into_iter().enumerate() {
-            let text = bfe_render::hud_model2::captions::message(hint, &[("key", key)]);
+            let text = bfe_render::hud_model2::captions::message(hint, &[("key", &key)]);
             bridge.hud_model.input[H::PROMPT_TEXTS + index] = bridge.hud_model_text(text.trim(), false) as f64;
         }
     }

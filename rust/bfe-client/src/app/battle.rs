@@ -988,13 +988,19 @@ impl MissionLauncher {
         let Some(row) = self.specialist(team, index) else { return String::new() };
         let missing = row.points.saturating_sub(self.personal_points);
         let reason = if missing > 0 {
-            self.point_note.replacen("%d", &missing.to_string(), 1)
+            if self.point_note.is_empty() {
+                bfe_render::counted!("Get {n} more points to unlock!", "Get {n} more point to unlock!", missing as usize)
+            } else {
+                self.point_note.replacen("%d", &missing.to_string(), 1)
+            }
         } else if row.maximum.is_some_and(|max| row.alive >= max) {
             self.closed_note.clone()
         } else {
             String::new()
         };
         let count = match row.maximum {
+            Some(max) if self.maximum_note.is_empty() => bfe_render::say!("Unit Count: {count}  Max: {max}", count = row.alive, max = max),
+            None if self.unit_note.is_empty() => bfe_render::say!("Unit Count: {count}", count = row.alive),
             Some(max) => self.maximum_note.replacen("%d", &row.alive.to_string(), 1).replacen("%d", &max.to_string(), 1),
             None => self.unit_note.replacen("%d", &row.alive.to_string(), 1),
         };
@@ -4170,6 +4176,9 @@ impl BattleController {
         }
         // A text preference can change independently of the input revision.
         if self.scene.bridge.hud_model.refresh_captions() {
+            for line in &mut self.chat.log.messages {
+                crate::online::chat::relabel(line);
+            }
             if let Some(online) = self.scene.online.as_mut() {
                 online.hud.refresh_keys(&mut self.scene.bridge);
                 if let Some(live) = &mut self.mission_screen {

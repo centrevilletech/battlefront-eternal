@@ -285,11 +285,11 @@ impl SpawnAnswer {
         let line = match why {
             Why::NoReinforcements => caption(NO_REINFORCEMENTS).to_owned(),
             Why::NoAnswer => caption(NO_ANSWER).to_owned(),
-            Why::Hero(HeroEnd::RanOut) => message("The offer of {hero} ran out", &[("hero", hero)]),
-            Why::Hero(HeroEnd::Teammate) => message("{hero} was offered to a teammate", &[("hero", hero)]),
-            Why::Hero(HeroEnd::Fielded) => message("A teammate is {hero} now", &[("hero", hero)]),
-            Why::Hero(HeroEnd::Ended) => message("{hero} is no longer offered to you", &[("hero", hero)]),
-            Why::Hero(HeroEnd::NoAnswer) => message("No answer about {hero}", &[("hero", hero)]),
+            Why::Hero(HeroEnd::RanOut) => message("The offer of {hero} ran out", &[("hero", &hero)]),
+            Why::Hero(HeroEnd::Teammate) => message("{hero} was offered to a teammate", &[("hero", &hero)]),
+            Why::Hero(HeroEnd::Fielded) => message("A teammate is {hero} now", &[("hero", &hero)]),
+            Why::Hero(HeroEnd::Ended) => message("{hero} is no longer offered to you", &[("hero", &hero)]),
+            Why::Hero(HeroEnd::NoAnswer) => message("No answer about {hero}", &[("hero", &hero)]),
             Why::Full => caption(FULL).to_owned(),
             Why::Points => caption(NO_POINTS).to_owned(),
             Why::PostLost => caption("Your command post was lost").to_owned(),
@@ -297,8 +297,8 @@ impl SpawnAnswer {
             Why::Team => caption(NO_TEAM).to_owned(),
         };
         self.note = Some(match (&self.instead, why) {
-            (Some(post), Why::PostLost) => message("{line}: you deploy at {post}", &[("line", &line), ("post", caption(post))]),
-            (Some(class), _) => message("{line}: you deploy as {class}", &[("line", &line), ("class", caption(class))]),
+            (Some(post), Why::PostLost) => message("{line}: you deploy at {post}", &[("line", &line), ("post", &caption(post))]),
+            (Some(class), _) => message("{line}: you deploy as {class}", &[("line", &line), ("class", &caption(class))]),
             (None, _) => line,
         });
     }

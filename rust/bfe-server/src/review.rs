@@ -229,7 +229,7 @@ pub enum Update {
 pub(crate) fn private(server: &mut UdpGameServer, id: &str, text: &str) {
     server.send_events(
         id,
-        &json!({"type":"chat","sender":"Server","text":text,"team":false,"admin":true}),
+        &json!({"type":"chat","sender":"Server","text":text,"team":false,"admin":true,"system":true}),
     );
 }
 

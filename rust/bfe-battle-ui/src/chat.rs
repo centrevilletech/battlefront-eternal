@@ -70,6 +70,8 @@ pub struct ChatMessage {
     pub channel: ChatChannel,
     pub name: String,
     pub text: String,
+    /// Original wording for a built-in server notice only. Host announcements stay literal.
+    pub system: Option<String>,
     pub time: f64,
     /// The battle tick the line joined the 2005 message list at, which that game's HUD sets.
     pub tick: Option<u32>,
@@ -89,14 +91,17 @@ impl ChatMessage {
     /// The channel and speaker, kept separate when the scoreboard needs to elide a long name.
     pub fn formatted_prefix(&self) -> String {
         let prefix = match self.channel {
-            ChatChannel::Server => "[SERVER] ",
-            ChatChannel::Team => "[TEAM] ",
+            ChatChannel::Server => "[SERVER]",
+            ChatChannel::Team => "[TEAM]",
             ChatChannel::Global => "",
+        };
+        let prefix = if prefix.is_empty() { String::new() } else {
+            format!("{} ", bfe_render::hud_model2::captions::caption(prefix))
         };
         if !self.name.is_empty() && self.channel != ChatChannel::Server {
             format!("{prefix}{}: ", self.name)
         } else {
-            prefix.to_owned()
+            prefix
         }
     }
 }
@@ -163,6 +168,7 @@ impl ChatLog {
             channel,
             name: clean_name,
             text: trimmed,
+            system: None,
             time: now_ms,
             tick: None,
         };
@@ -351,7 +357,7 @@ mod transport_tests {
     #[test]
     fn a_line_is_its_channel_and_speaker_then_its_text() {
         let line = |channel, name: &str| {
-            let message = ChatMessage { name: name.into(), text: "hold: here".into(), channel, time: 0.0, tick: None };
+            let message = ChatMessage { name: name.into(), text: "hold: here".into(), system: None, channel, time: 0.0, tick: None };
             assert_eq!(message.formatted_line(), message.formatted_prefix() + "hold: here");
             message.formatted_prefix()
         };

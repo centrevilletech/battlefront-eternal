@@ -370,15 +370,15 @@ impl HudModel {
     pub fn add_text(&mut self, text: &str, uppercase: bool) -> u32 {
         let id = self.texts.len();
         self.texts.push(if uppercase {
-            text.to_uppercase().encode_utf16().collect()
+            crate::hud_model2::message::uppercase(text).encode_utf16().collect()
         } else {
             text.encode_utf16().collect()
         });
         id as u32
     }
     pub fn add_caption(&mut self, english: &str, uppercase: bool) -> u32 {
-        let label = crate::hud_model2::captions::caption(english);
-        let id = self.add_text(label, uppercase);
+        let label = crate::hud_model2::captions::post_name(english);
+        let id = self.add_text(&label, uppercase);
         self.captions.push((id as usize, english.to_owned(), uppercase));
         id
     }
@@ -388,10 +388,10 @@ impl HudModel {
         if self.language == language.index() { return false; }
         self.language = language.index();
         for (id, english, uppercase) in &self.captions {
-            let text = language.lookup(english.trim()).unwrap_or(english);
+            let text = crate::hud_model2::captions::post_name(english);
             let out = &mut self.texts[*id];
             out.clear();
-            if *uppercase { out.extend(text.to_uppercase().encode_utf16()); }
+            if *uppercase { out.extend(crate::hud_model2::message::uppercase(&text).encode_utf16()); }
             else { out.extend(text.encode_utf16()); }
         }
         true

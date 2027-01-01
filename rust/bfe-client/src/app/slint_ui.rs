@@ -681,11 +681,11 @@ impl SlintHost {
         if first {
             self.root.set_score_spectator(true);
             let hint = if can_play { "[F6] Play     [Esc] Leave" } else { "[Esc] Leave" };
-            self.root.set_spectator_hint(hint.into());
+            self.root.set_spectator_hint(super::text_language::caption(hint).into());
         }
         let Some(board) = board else {
             if first {
-                self.root.set_spectator_left_heading("Waiting for scores".into());
+                self.root.set_spectator_left_heading(super::text_language::caption("Waiting for scores").into());
                 self.root.set_spectator_right_heading("".into());
                 self.root.set_spectator_left_rows("".into());
                 self.root.set_spectator_right_rows("".into());
@@ -697,10 +697,12 @@ impl SlintHost {
         let column = |index| {
             let Some(team): Option<&crate::online::lobby::Team> = board.teams.get(index) else { return (String::new(), String::new()); };
             use std::fmt::Write;
-            let heading = format!("{}    {}", team.label, team.score);
+            let heading = format!("{}    {}", super::text_language::caption(&team.label), team.score);
             let mut rows = String::new();
             for row in board.rows.iter().filter(|row| row.team == team.team) {
-                let _ = writeln!(rows, "{}    {} pts    {} K / {} D", row.name, row.points, row.kills, row.deaths);
+                let line = bfe_render::say!("{name}    {points} pts    {kills} K / {deaths} D",
+                    name = row.name, points = row.points, kills = row.kills, deaths = row.deaths);
+                let _ = writeln!(rows, "{line}");
             }
             (heading, rows)
         };

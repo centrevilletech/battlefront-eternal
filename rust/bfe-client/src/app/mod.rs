@@ -2163,7 +2163,7 @@ impl StandaloneWindowApp {
         if let Some(shell) = &mut self.shell {
             shell.app.return_to_battle_menu(ScreenId::Multiplayer);
             if let Some(message) = reason {
-                shell.app.popup = Some(PopupState::Notice { message: format!("DISCONNECTED: {message}") });
+                shell.app.popup = Some(PopupState::Notice { message: battle_fault::disconnected(&message) });
             }
         }
         release_freed_memory();
@@ -4867,7 +4867,7 @@ impl StandaloneWindowApp {
                                         let asked = joined.as_ref().is_some_and(|launch| shell.app.password_refused(launch, &msg));
                                         if !asked {
                                             shell.app.popup = Some(PopupState::Notice {
-                                                message: format!("DISCONNECTED: {msg}"),
+                                                message: battle_fault::disconnected(&msg),
                                             });
                                         }
                                     }

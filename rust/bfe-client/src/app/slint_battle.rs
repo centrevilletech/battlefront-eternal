@@ -26,6 +26,8 @@ use std::{cell::RefCell, rc::Rc};
 /// `BattleModel` global once; each sync brings them up to date row by row (slint_models.rs), so the rows
 /// keep their hover, held press and double-click state.
 pub(super) struct BattleLists {
+    // The server changes this line once a second during a countdown.
+    notice: RefCell<(usize, String)>,
     chat_lines: Rc<VecModel<BattleChatLine>>,
     chat_caret: slint::Timer,
     classes: Rc<VecModel<BattleClassModel>>,
@@ -47,6 +49,7 @@ impl BattleLists {
     pub(super) fn new(root: &GameUi) -> Self {
         let bm = root.global::<BattleModel>();
         let lists = Self {
+            notice: Default::default(),
             chat_lines: Rc::default(),
             chat_caret: slint::Timer::default(),
             classes: Rc::default(),
@@ -352,7 +355,18 @@ pub(super) fn sync_battle(root: &GameUi, lists: &BattleLists, battle: &mut Battl
         super::battle::BattleAuthority::Online { client, .. } => client.receiver.waiting_for_players.as_deref(),
         _ => None,
     };
-    bm.set_battle_notice(notice.unwrap_or("").into());
+    let notice = notice.unwrap_or("");
+    let language = bfe_render::hud_model2::language::active().index();
+    let mut cached = lists.notice.borrow_mut();
+    if cached.0 != language || cached.1 != notice {
+        cached.0 = language;
+        notice.clone_into(&mut cached.1);
+        let line = notice.strip_prefix("Battle starts in ").and_then(|s| s.split_once(' '))
+            .and_then(|(seconds, _)| seconds.parse::<usize>().ok())
+            .map(|n| bfe_render::counted!("Battle starts in {n} seconds ...", "Battle starts in {n} second ...", n))
+            .unwrap_or_else(|| caption(notice).to_owned());
+        bm.set_battle_notice(line.into());
+    }
     let scenario = match &battle.authority {
         super::battle::BattleAuthority::Online { client, .. } if battle.scoreboard_ctrl.model.state == BoardState::End => {
             client.receiver.next_match.as_ref().and_then(|next| next.scenario.as_ref())
@@ -445,7 +459,7 @@ fn sync_chat_model(root: &GameUi, lists: &BattleLists, battle: &mut BattleContro
     bm.set_chat_open(open);
     bm.set_chat_draft(battle.chat.draft.as_str().into());
     let channel = battle.chat.active_channel.unwrap_or(ChatChannel::Global);
-    bm.set_chat_prompt(channel.prompt().into());
+    bm.set_chat_prompt(format!("{} ", caption(channel.prompt().trim_end())).into());
     bm.set_chat_color(color(channel));
     sync_rows(&lists.chat_lines, &battle.chat.log.messages.iter()
         .filter(|message| fallback && (open || battle.chat.log.is_recent(message, battle.elapsed_s * 1000.0)))

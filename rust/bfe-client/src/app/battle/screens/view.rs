@@ -1600,6 +1600,7 @@ mod tests {
             notice(12, mission::Notice::Kill { killer: None, victim: bot_b, weapon: mission::label("") }),
         ];
         let chat = [ChatMessage {
+            system: None,
             channel: ChatChannel::Global,
             name: "Guest".into(),
             text: "Hello".into(),

@@ -811,6 +811,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn complete_catalogues_cover_battle_text() {
+        use bfe_battle_ui::scoreboard::{AWARDS, PERSONAL, PERSONAL_2005};
+        use bfe_render::hud_model2::{captions::KILL, language};
+        let mut keys = std::collections::BTreeSet::from(KILL);
+        for (_, text) in WORDS.iter().chain(&MEDAL_WORDS).chain(&AWARDS).chain(&PERSONAL).chain(&PERSONAL_2005) {
+            keys.insert(text);
+        }
+        for line in include_str!("../online/post_names_2005.tsv").lines().filter(|s| !s.starts_with('#')) {
+            if let Some(name) = line.split('\t').nth(2) { keys.insert(name); }
+        }
+        // Data-driven labels have no English UI literal to extract.
+        keys.extend([
+            "Pilot", "Copilot", "Main Gunner", "Bombardier", "Left Turret", "Right Turret", "Passenger",
+            "Shield", "Land/Takeoff", "Leaving Battlefield", "Accept", "Decline", "Admin", "Say:", "TEAM:",
+            "Vote received.", "Command Post {number}", "COMMAND POST {number}", "Play as {hero}?",
+            "Battle Droid", "Clone Trooper", "Rebel Soldier", "Stormtrooper", "Darth Vader", "Mos Eisley",
+            "Blaster Rifle", "Rocket Launcher", "TIE Fighter", "Conquest", "Hunt", "VICTORY", "DEFEAT",
+        ]);
+        // Read literal arguments from their call sites so a new caption or
+        // message cannot silently disappear from every catalogue at once.
+        for source in [
+            include_str!("slint_battle.rs"),
+            include_str!("slint_battle_stats.rs"),
+            include_str!("slint_vote.rs"),
+            include_str!("battle.rs"),
+            include_str!("battle/screens.rs"),
+            include_str!("battle/screens/launcher.rs"),
+            include_str!("battle/spawn_answer.rs"),
+            include_str!("battle_fault.rs"),
+            include_str!("replay_seek.rs"),
+            include_str!("spawn_count.rs"),
+            include_str!("../online/chat.rs"),
+            include_str!("../online/hud.rs"),
+            include_str!("../online/sitout.rs"),
+            include_str!("../../../bfe-ui/ui/screens/battle.slint"),
+            include_str!("../../../bfe-ui/ui/screens/battle-stats.slint"),
+            include_str!("../../../bfe-ui/ui/components/map-vote.slint"),
+            include_str!("../../../bfe-battle-ui/src/battle2/playing.rs"),
+            include_str!("../../../bfe-battle-ui/src/battle2/end.rs"),
+            include_str!("../../../bfe-battle-ui/src/scoreboard/stats.rs"),
+            include_str!("../../../bfe-shell/src/loading2/prepared.rs"),
+        ] {
+            let source = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+            for call in ["caption(", "say!(", "counted!(", "message(", "Theme.localized(", "add_caption("] {
+                for rest in source.split(call).skip(1) {
+                    if let Some((key, _)) = rest.trim_start().strip_prefix('"').and_then(|s| s.split_once('"')) {
+                        keys.insert(key);
+                    }
+                }
+            }
+        }
+        assert!(keys.len() > 300);
+        for code in ["fr", "de"] {
+            assert!(language::available().any(|lang| lang.code() == code), "{code} is incomplete");
+        }
+        for lang in language::available().filter(|lang| lang.code() != "en") {
+            let missing: Vec<_> = keys.iter().filter(|key| lang.lookup(key).is_none()).collect();
+            assert!(missing.is_empty(), "missing {} battle labels: {missing:?}", lang.code());
+        }
+    }
+
+    #[test]
     fn the_plan_keeps_every_part_in_the_window_and_its_rows_in_their_lists() {
         for (w, h) in [
             (1024., 640.),

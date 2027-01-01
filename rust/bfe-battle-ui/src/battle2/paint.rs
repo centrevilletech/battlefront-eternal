@@ -116,7 +116,25 @@ impl Write for Line<'_> {
 impl<'a> Caption<'a> {
     pub(super) fn resolve(self, catalog: &'a Catalog) -> &'a str {
         match self {
-            Self::Key(key) => catalog.localized(key).unwrap_or(key),
+            Self::Key(key) => catalog.localized(key).unwrap_or_else(|| {
+                use bfe_render::hud_model2::captions::caption;
+                let fallback = match key {
+                    "66049aa8" => "Shield",
+                    "af053ed5" => "Land/Takeoff",
+                    "common.vehiclepositions.pilot" => "Pilot",
+                    "common.vehiclepositions.copilot" => "Copilot",
+                    "common.vehiclepositions.gunner" => "Main Gunner",
+                    "common.vehiclepositions.bomber" => "Bombardier",
+                    "common.vehiclepositions.leftturret" => "Left Turret",
+                    "common.vehiclepositions.rightturret" => "Right Turret",
+                    "common.vehiclepositions.passenger" => "Passenger",
+                    "ifs.controls.General.Land_Takeoff" => "Land/Takeoff",
+                    "game.tooltips.leaving_battlefield" => "Leaving Battlefield",
+                    _ if key.contains('.') || (key.len() == 8 && key.bytes().all(|c| c.is_ascii_hexdigit())) => "",
+                    _ => key,
+                };
+                caption(fallback)
+            }),
             Self::Literal(text) => text,
         }
     }

@@ -859,11 +859,18 @@ impl ClassicSpawnView {
                 self.draw_title(surface, m, box_l.w, box_l.h, title, &intro, 1.0, layout.fh);
             }
         }
-        let vehicles_str = match post {
-            Some(p) if !p.vehicles.is_empty() => p.vehicles.iter().map(|name| bfe_render::hud_model2::captions::caption(name)).collect::<Vec<_>>().join(", "),
-            _ => bfe_render::hud_model2::captions::caption("NONE").to_string(),
-        };
-        encode_utf16_into(&vehicles_str, true, &mut self.scratch_utf16);
+        self.scratch_utf16.clear();
+        if let Some(post) = post.filter(|p| !p.vehicles.is_empty()) {
+            for (i, name) in post.vehicles.iter().enumerate() {
+                if i > 0 { self.scratch_utf16.extend(", ".encode_utf16()); }
+                let label = bfe_render::hud_model2::captions::caption(name);
+                self.scratch_utf16.extend(label.encode_utf16().map(|u| {
+                    if u < 128 { (u as u8).to_ascii_uppercase() as u16 } else { u }
+                }));
+            }
+        } else {
+            encode_utf16_into(bfe_render::hud_model2::captions::caption("NONE"), true, &mut self.scratch_utf16);
+        }
         let width = box_l.w - 16.0;
         let (batch, font) = surface.batch_and_font(FONT_TINY);
         wrap_lines_ranges(font, &self.scratch_utf16, width, 1.0, &mut self.scratch_lines);
