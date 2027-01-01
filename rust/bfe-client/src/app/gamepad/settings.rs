@@ -98,7 +98,7 @@ impl Profile {
         bfe_desktop::settings::write_atomic(dir, FILE, &bytes, |v| {
             serde_json::from_slice::<Self>(v).is_ok()
         })
-        .map_err(|e| say!("Controller settings could not be saved ({error})", error = e))
+        .map_err(|e| format!("Controller settings could not be saved ({e})"))
     }
 
     fn layout(&self, game: GameFamily, context: ControlContext) -> Layout {

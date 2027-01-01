@@ -323,3 +323,18 @@ mod tests {
         }
     }
 }
+
+/// The display language is process-wide. Run a live language change away from
+/// the other tests, which expect their menus to stay in English.
+#[cfg(test)]
+pub(super) fn in_german(check: impl FnOnce()) {
+    if std::env::var_os("BFE_TEST_GERMAN_MENU").is_some() {
+        language::preview(language::ALL[2]);
+        check();
+    } else {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact").arg(std::thread::current().name().unwrap())
+            .env("BFE_TEST_GERMAN_MENU", "1").status().unwrap();
+        assert!(status.success());
+    }
+}
