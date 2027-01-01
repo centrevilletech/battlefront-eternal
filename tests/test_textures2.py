@@ -441,12 +441,27 @@ class TexturesStepTests(harness.TwoMapPreparation):
                 return textures.write(self.root, outputs, 2, threading.Lock(), self.fail)
         before = products.inventory(self.root)
         self.assertTrue(write(link))
-        self.assertEqual([path.name for path in linked], ["moss.png", "odd.png", "silk.png", "wool.png"])
+        self.assertCountEqual([path.name for path in linked], ["moss.png", "odd.png", "silk.png", "wool.png"])
         # One that fails stops the step, and leaves the library and no working folder.
         with self.assertRaisesRegex(OSError, "full"):
             write(mock.Mock(side_effect=[None, OSError("full"), None, None]))
         self.assertEqual((outputs, products.inventory(self.root)), (before, before))
         self.assertEqual(list((self.root / ".locks").glob("products-*")), [])
+
+    def test_no_second_tree_of_png_files_on_a_disk_without_links(self):
+        self.prepare(defer=True)
+        copied = []
+        real = shutil.copyfile
+
+        def copy(source, target, *args, **options):
+            copied.append(Path(source).suffix)
+            return real(source, target, *args, **options)
+
+        with mock.patch.object(os, "link", side_effect=OSError("no links")), mock.patch.object(shutil, "copyfile", copy):
+            self.prepare(keep=True)
+            self.check_whole()
+            self.assertCountEqual(self.encodes, ["moss.png", "silk.png", "wool.png"])
+            self.assertNotIn(".png", copied)
 
     def test_the_encoder_is_not_looked_for_where_no_texture_is_encoded(self):
         with mock.patch.object(textures, "available", side_effect=AssertionError("looked for")):

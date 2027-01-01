@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 
+import zero_memory
 import zero_outputs2 as products
 import zero_textures2 as textures
 
@@ -109,10 +110,21 @@ OPTIONAL_KEYS = (*OPTIONAL_PREFIXES, textures.STEP)
 RUN_ORDER = ("side:", "map:", "common", "effects:")
 
 
-# Mission recorders at once, whatever the cores: each opens the whole client program.
+# Each recorder starts a client process. Leave room for its libraries and the mission archive.
 RECORDERS = 8
+RECORDER_BYTES = 256 * zero_memory.MB
 # The folder of the run's session that keeps each original sound stream once for every map that opens it.
 STREAM_CACHE = "source-streams"
+
+
+def recorder_workers(jobs, cores=None):
+    """Keep the desktop reserve even when the caller asks for more workers than fit."""
+    if cores is None:
+        cores = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+    free = zero_memory.available()
+    if free is None:
+        return 1
+    return max(1, min(jobs, cores, RECORDERS, (free - zero_memory.reserve()) // RECORDER_BYTES))
 
 
 def run_order(item):
@@ -871,7 +883,7 @@ def prepare_opening(args, *, initializing=False):
         # first failure taken in the list's order.
         planned = prepared_missions(listed)
         recordings = {}
-        recorder = ThreadPoolExecutor(max(1, min(args.jobs, RECORDERS)))
+        recorder = ThreadPoolExecutor(recorder_workers(args.jobs))
         try:
             for map_id, scripts in planned.items():
                 recordings[map_id] = [recorder.submit(opening_manifest, map_id, script) for script in scripts]
@@ -1441,6 +1453,9 @@ def prepare_opening(args, *, initializing=False):
             state.save(complete=keep)
         textures.put_aside(PUBLIC, loose_copies)
         if core:
+            from zero_stream_cache import supports_links
+            # A volume without links would hold the streams twice for the rest of the run.
+            cache = Path(directory) / STREAM_CACHE if supports_links(directory) else None
             # Each step writes in a working folder of its own and is installed as it ends, so a stopped
             # preparation keeps every step that finished and loses only those still running.
             here = threading.local()
@@ -1450,7 +1465,7 @@ def prepare_opening(args, *, initializing=False):
                 # KTX2 copies wait for the textures step.
                 return run_tool(tool, *arguments, env=dict(os.environ, BFE_CONTENT_DIR=str(here.work),
                                                            BFE_TEXTURES_LATER="1",
-                                                           BFE_STREAM_CACHE=str(Path(directory) / STREAM_CACHE)))
+                                                           BFE_STREAM_CACHE=str(cache) if cache else ""))
 
             def in_workspace(item):
                 def run():

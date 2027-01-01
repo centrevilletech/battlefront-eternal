@@ -232,7 +232,7 @@ class Folder:
 class Job:
     def __init__(self, folder, png, sha1, width, height):
         self.folder, self.png, self.sha1, self.width, self.height = folder, png, sha1, width, height
-        self.target = png.with_suffix(".ktx2")
+        self.target = folder.path / png.with_suffix(".ktx2").name
         self.copied = False  # a copy of the same texture this run encoded before (shared_copies)
 
 
@@ -267,11 +267,11 @@ def settled(path, old, encoder):
     return sizes
 
 
-def survey(path, encoder, force):
+def survey(path, encoder, force, sources=None):
     """Sort a directory's PNGs into unchanged, skipped and to encode."""
     folder = Folder(path)
     old = read_manifest(path)
-    sizes = None if force else settled(path, old, encoder)
+    sizes = None if force or sources is not None else settled(path, old, encoder)
     if sizes is not None:
         try:
             folder.files = {name: entry(r["ktx2"], r["width"], r["height"], r["sha1"], r["bytes"])
@@ -286,7 +286,9 @@ def survey(path, encoder, force):
     previous = old.get("files") if old.get("encoder") == encoder.description and not force else None
     previous = previous if isinstance(previous, dict) else {}
     claimed = {}
-    for png in sorted(p for p in path.iterdir() if p.suffix.lower() == ".png" and p.is_file()):
+    if sources is None:
+        sources = (p for p in path.iterdir() if p.suffix.lower() == ".png" and p.is_file())
+    for png in sorted(sources):
         data = png.read_bytes()
         size = png_size(data)
         if size is None:
@@ -479,12 +481,13 @@ def count(n, one, many=None):
     return f"{n} {one if n == 1 else many or one + 's'}"
 
 
-def encode(paths=None, force=False, jobs=None, log=print, finished=None):
+def encode(paths=None, force=False, jobs=None, log=print, finished=None, sources=None):
     """Encode the PNGs in the textures directories at or under `paths`
     (default: every pack under public/). Returns a summary, or None when
     there is no encoder. finished(directory) is called as each directory's
     copies and manifest are written, one at a time; the directories are then
-    encoded in order, so a stopped run has whole ones behind it."""
+    encoded in order, so a stopped run has whole ones behind it. On a volume
+    without links, sources maps each output folder to the PNGs to read in place."""
     encoder, problem = find_encoder()
     if encoder is None:
         log(f"ktx2: warning: {problem}. Skipping KTX2 compression; the game loads the PNGs. "
@@ -497,7 +500,8 @@ def encode(paths=None, force=False, jobs=None, log=print, finished=None):
     jobs = max(1, jobs or os.cpu_count() or 1)
     # Opening a file costs more than hashing it, most of all on Windows, so folders are surveyed side by side.
     with ThreadPoolExecutor(jobs) as pool:
-        folders = list(pool.map(lambda directory: survey(directory, encoder, force), directories))
+        folders = list(pool.map(lambda directory: survey(directory, encoder, force,
+                                                       sources[directory] if sources is not None else None), directories))
     # Largest first, so no big texture is left running alone at the end.
     order = {folder: at for at, folder in enumerate(folders)} if finished else {}
     work = sorted((job for folder in folders for job in folder.jobs),

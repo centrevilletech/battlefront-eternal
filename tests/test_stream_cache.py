@@ -242,6 +242,9 @@ class StreamCacheTests(unittest.TestCase):
 
     def test_a_disk_without_links_gets_copies(self):
         with mock.patch.object(streams.os, "link", side_effect=OSError("no links here")):
+            self.assertFalse(streams.supports_links(self.root))
+            self.assertEqual(list(self.root.iterdir()), [self.archive])
+            # Even a volume that passed the initial probe can refuse a later link.
             first, second = self.place("loom"), self.place("spool")
         self.assertEqual(len(self.reads), 1)
         self.assertFalse(first.samefile(second))

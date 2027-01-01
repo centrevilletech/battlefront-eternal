@@ -17,7 +17,7 @@ import time
 import ktx2
 import zero_outputs2 as products
 from zero_retry import rmtree, unlink
-from zero_stream_cache import link_or_copy
+from zero_stream_cache import link_or_copy, supports_links
 
 STEP = "textures"
 # Seconds between two saves of the receipt while folders end: it is large, and a stop loses only the rows.
@@ -105,8 +105,13 @@ def write(root, outputs, jobs, guard, save, progress=lambda share: None):
     saved = time.monotonic()
     try:
         files = []
+        sources = None if supports_links(work) else {}
         for folder, (_, names) in waiting.items():
             (work / folder).mkdir(parents=True)
+            if sources is not None:
+                # Only the outputs need staging. Avoid a second copy of the library's PNGs.
+                sources[work / folder] = [root / folder / name for name in names]
+                names = set()
             files += [f"{folder}/{name}" for name in sorted(names | earlier[folder])]
         # A link takes milliseconds on Windows, and a library has thousands.
         with ThreadPoolExecutor(max(1, min(jobs, LINKERS))) as pool:
@@ -146,7 +151,7 @@ def write(root, outputs, jobs, guard, save, progress=lambda share: None):
                     outputs[key] = [row for row in outputs[key] if row[0] not in paths]
             if withdrawn:
                 save()
-        return ktx2.encode([work / folder for folder in waiting], jobs=jobs, finished=finished,
+        return ktx2.encode([work / folder for folder in waiting], jobs=jobs, finished=finished, sources=sources,
                            log=lambda line: print(line, flush=True)) is not None
     finally:
         # A folder this run did not come to is as it was.
