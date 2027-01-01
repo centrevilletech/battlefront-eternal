@@ -52,16 +52,27 @@ component TickRow inherits Interaction {
         }
     }
     // A battle not playable yet: its name on top, "NOT YET" under it, so neither is cut short.
-    Text {
-        x: root.box-x + root.box + 0.55 * Theme.list-font-size;
-        y: root.playable ? 0px : 0.06 * root.height;
-        width: root.width - self.x - 0.4 * Theme.list-font-size;
-        height: root.playable ? root.height : 0.52 * root.height;
+    natural := Text {
+        visible: false;
         text: Theme.upper(root.label);
         font-family: Theme.font-family;
         font-size: root.compact ? max(11px, 0.92 * Theme.list-font-size) : Theme.list-font-size;
         font-weight: 700;
-        letter-spacing: (root.compact ? 0.02 : 0.08) * self.font-size;
+    }
+    Text {
+        x: root.box-x + root.box + 0.55 * Theme.list-font-size;
+        y: root.playable ? 0px : 0.06 * root.height;
+        width: root.width - self.x - 0.4 * Theme.list-font-size;
+        // A long name ("GUERRA CIVIL GALÁCTICA") gives up letter spacing, then size, before it is cut.
+        property <length> spacing: (root.compact ? 0.02 : 0.08) * natural.font-size;
+        property <length> spare: self.width - 2px - natural.preferred-width;
+        height: root.playable ? root.height : 0.52 * root.height;
+        text: natural.text;
+        font-family: natural.font-family;
+        font-size: self.spare >= 0px ? natural.font-size
+            : max(min(natural.font-size, 10px), 0.7 * natural.font-size, natural.font-size * (self.width - 2px) / max(1px, natural.preferred-width));
+        font-weight: natural.font-weight;
+        letter-spacing: max(0px, min(self.spacing, self.spare / max(1, self.text.character-count)));
         color: root.playable ? Theme.bfe-text : Theme.bfe-text-faint;
         vertical-alignment: root.playable ? center : bottom;
         // One line, elided: wrapping in a one-line row hides the first line
@@ -399,7 +410,7 @@ export component MatchSetup inherits Rectangle {
         property <length> era-need: root.eras.length * Theme.list-row-height + 8px;
         property <length> era-h: min(self.boxes-avail * 0.45, max(self.boxes-avail * 0.4, self.era-need));
         property <length> mode-h: max(0px, self.boxes-avail - self.era-h);
-        PanelHead { x: 0px; y: 0px; width: parent.width; label: "MODE"; }
+        PanelHead { x: 0px; y: 0px; width: parent.width; label: Theme.localized("MODE"); }
         Rectangle {
             x: 0px; y: Theme.field-height + root.field-gap; width: parent.width; height: parent.mode-h;
             background: Theme.bfe-panel-bg;
