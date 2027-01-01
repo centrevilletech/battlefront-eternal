@@ -9,11 +9,12 @@ from pathlib import Path
 import re
 import tempfile
 import shutil
+import stat
 import sys
 import time
 from uuid import uuid4
 
-from zero_paths import atomic_write, plain
+from zero_paths import atomic_write, extended, file_lock, plain
 from zero_retry import unlink
 
 VERSION = 2
@@ -73,7 +74,20 @@ def earlier_path(root):
 # about, so both move into place in one step, or where there is none in .locks.
 NOTE = ".sound-record.json"
 NOTES = (f"audio/enhanced/{NOTE}", f".locks/{NOTE}")
-Handoff = namedtuple("Handoff", "path id")
+Handoff = namedtuple("Handoff", "path id note receipt")
+
+
+def ordinary_path(root, relative):
+    """The prepared root may be reached through a link. Follow no links or junctions below it."""
+    if Path(relative).anchor or ".." in Path(relative).parts:
+        raise ValueError("Invalid sound path")
+    path = root
+    for part in Path(relative).parts:
+        path /= part
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError("Linked sound folder")
+    return path
 
 
 def handoff(root):
@@ -87,13 +101,19 @@ def handoff(root):
     path = record_path(root)
     for place in NOTES:
         try:
-            note = json.loads((root / place).read_bytes())
+            location = ordinary_path(root, place)
+            note = json.loads(location.read_bytes())
             name, ident = note["record"], note["id"]
             if not (re.fullmatch(r"[0-9a-f]{64}", name) and re.fullmatch(r"[0-9a-f]{64}", ident)):
                 continue
         except (OSError, ValueError, KeyError, TypeError):
             continue
-        return None if name == path.stem else Handoff(path.with_name(name + ".json"), ident)
+        if name == path.stem:
+            return None
+        receipt = extended(path.with_name(f"{path.stem}.{ident}.move"))
+        # A copied folder carries the note but has no local receipt for this destination.
+        source = path.with_name(name + ".json") if read_record(receipt) == note else None
+        return Handoff(source, ident, location, receipt)
     return None
 
 
@@ -105,17 +125,33 @@ def read_record(path):
     return record if isinstance(record, dict) else {}
 
 
+def audio_id(root):
+    """A swap replaces this folder even for the 2004 game, whose root stays in place."""
+    try:
+        info = (root / "audio").stat()
+        return info.st_dev, info.st_ino
+    except OSError:
+        return None
+
+
+class Record(dict):
+    """A verification in progress belongs to the audio folder where it started."""
+
+
 def load(root):
+    identity = audio_id(root)
     path = record_path(root)
     given = handoff(root)
     record = read_record(path)
     if given:
         if record.get("adopted") != given.id:
-            record = read_record(given.path)
+            record = read_record(given.path) if given.path else {}
     elif not path.exists():
         record = read_record(earlier_path(root))
     record.pop("adopted", None)
-    return record if record.get("version") == VERSION else {"version": VERSION}
+    result = Record(record if record.get("version") == VERSION else {"version": VERSION})
+    result.identity = identity
+    return result
 
 
 def can_record(root):
@@ -151,11 +187,22 @@ def save(root, record, taken=()):
     """Whether the record was written: the next load gives it, whatever else is still to be done. `taken`: what
     encoders left (remembered_encodes) that the record now has."""
     path = record_path(root)
+    try:
+        with file_lock(path.parent.with_name("sound.lock")):
+            return save_locked(root, path, record, taken)
+    except OSError as error:
+        print(f"Could not remember sound verification: {error}")
+        return False
+
+
+def save_locked(root, path, record, taken):
+    if isinstance(record, Record) and audio_id(root) != record.identity:
+        return False
     given = handoff(root)
     if not write_record(path, {**record, "adopted": given.id} if given else record):
         return False
     forget_encodes(taken)
-    if given:
+    if given and given.path:
         settle(root, given)
     if (earlier := earlier_path(root)) != path:
         forget_encodes([earlier])
@@ -167,7 +214,8 @@ def settle(root, given):
     was made from, and last the note. Whatever cannot be removed keeps the note, by which it is told apart, and
     so does what encoders left for a verification still to come. The next save tries again."""
     if forget_encodes([given.path, *fresh_files(record_path(root))]) and not fresh_files(given.path):
-        forget_encodes([root / place for place in NOTES])
+        if handoff(root) == given and forget_encodes([given.note]):
+            forget_encodes([given.receipt])
 
 
 def write_record(path, record):
@@ -187,18 +235,23 @@ def remember_encodes(root, verified):
     if not verified:
         return True
     path = fresh_owner(root)
+    if path is None:
+        return False
     return write_record(path.with_name(f"{path.stem}.{uuid4().hex}.fresh.json"), {"version": VERSION, "streams": verified})
 
 
 def fresh_owner(root):
     """The record that what this folder's encoders leave is beside (handoff)."""
     given = handoff(root)
+    if given and not given.path:
+        # No local receipt. Ignore any encodes the previous folder left here.
+        return None
     return given.path if given else record_path(root)
 
 
 def fresh_files(path):
     """What remember_encodes left beside the record `path`."""
-    return sorted(path.parent.glob(path.stem + ".*.fresh.json"))
+    return sorted(path.parent.glob(path.stem + ".*.fresh.json")) if path is not None else []
 
 
 def remembered_encodes(root):

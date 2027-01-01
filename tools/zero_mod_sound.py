@@ -449,7 +449,16 @@ def make(public, base, out, jobs, run_tool, env):
             if not result:
                 return result
         place_streams(work / "audio" / "enhanced", base / "audio" / "enhanced", banks, out / "audio" / "enhanced")
-        rmtree(public / "audio" / "enhanced" / "streams", ignore_errors=True)
+        from zero_sound_health import ordinary_path
+
+        def retire(folder):
+            try:
+                path = ordinary_path(public, Path("audio/enhanced") / folder)
+            except FileNotFoundError:
+                return
+            rmtree(path)
+
+        retire("streams")
         for bank in banks:
             made = work / "audio" / "enhanced" / bank
             if (made / "manifest.json").is_file():
@@ -457,7 +466,7 @@ def make(public, base, out, jobs, run_tool, env):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 replace(made, target)
                 # What an earlier run left in the mod's folder for this battle goes: the new folder is whole.
-                rmtree(public / "audio" / "enhanced" / bank, ignore_errors=True)
+                retire(bank)
         return result
     finally:
         rmtree(work, ignore_errors=True)

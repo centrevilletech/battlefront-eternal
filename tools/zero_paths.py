@@ -373,7 +373,13 @@ def shared_lock(name):
     """Holds <PUBLIC>/.locks/<name>.lock exclusively across processes, so
     parallel extractions (tools/prepare.py) take turns writing what they
     share: a side's units, common/, the audio index and streams."""
-    path = PUBLIC / ".locks" / f"{name}.lock"
+    with file_lock(PUBLIC / ".locks" / f"{name}.lock"):
+        yield
+
+
+@contextmanager
+def file_lock(path):
+    """Holds the lock file at path exclusively across processes, waiting for another's to end."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a+b") as handle:
         if os.name == "nt":

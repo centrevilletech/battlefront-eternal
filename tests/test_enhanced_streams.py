@@ -628,7 +628,9 @@ class EnhancedStreamsTests(unittest.TestCase):
                     health.write_record(path, data)
                 health.write_record(path.with_name(path.stem + ".1.fresh.json"),
                                     {"version": health.VERSION, "streams": {f"streams/s/{stream}.opus": [1, 2]}})
-            (root / place).write_text(json.dumps({"record": theirs.stem, "id": "cd" * 32}))
+            note = {"record": theirs.stem, "id": "cd" * 32}
+            (root / place).write_text(json.dumps(note))
+            health.write_record(own.with_name(f"{own.stem}.{note['id']}.move"), note)
             yield root, theirs
 
     def test_a_record_the_client_had_no_time_to_move_is_the_library_s_and_is_moved(self):
@@ -686,6 +688,37 @@ class EnhancedStreamsTests(unittest.TestCase):
                 (root / health.NOTES[0]).write_text(text)
                 self.assertIsNone(health.handoff(root), text)
                 self.assertEqual(health.load(root), own, text)
+
+    def test_settling_a_move_leaves_the_other_location_alone(self):
+        for first, second in itertools.permutations(health.NOTES):
+            with self.moved(self.NEW, first) as (root, _):
+                other = root / second
+                other.parent.mkdir(parents=True, exist_ok=True)
+                other.write_bytes(b"unrelated")
+                self.assertTrue(health.save(root, self.NEW, health.remembered_encodes(root)[1]))
+                self.assertEqual(other.read_bytes(), b"unrelated")
+                self.assertFalse((root / first).exists())
+
+    def test_copying_a_pending_library_cannot_consume_its_record(self):
+        with self.moved(self.NEW) as (root, theirs):
+            copy = root.with_name("copied")
+            shutil.copytree(root, copy)
+            self.assertEqual(health.load(copy), self.BLANK)
+            self.assertEqual(health.remembered_encodes(copy), ({}, []))
+            verified = {**self.BLANK, "checked": True}
+            self.assertTrue(health.save(copy, verified))
+            self.assertEqual(health.load(copy), verified)
+            self.assertTrue(theirs.is_file())
+            self.assertEqual(health.load(root), self.NEW)
+            self.assertEqual(health.remembered_encodes(root)[0], {"streams/s/new.opus": [[1, 2]]})
+
+    def test_a_verification_started_before_a_swap_cannot_replace_the_new_record(self):
+        with self.moved(self.NEW) as (root, _):
+            pending = health.load(root)
+            (root / "audio").rename(root / "old")
+            (root / "audio").mkdir()
+            self.assertFalse(health.save(root, pending))
+            self.assertEqual(health.load(root)["retryEnhanced"]["reason"], "the replaced library's")
 
     def test_the_note_is_no_change_to_the_sound(self):
         with self.moved(self.NEW) as (root, _):

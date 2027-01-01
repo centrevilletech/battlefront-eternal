@@ -749,9 +749,10 @@ thread (`rust/bfe-desktop/src/reprepare.rs`):
   copy is removed immediately after the swap succeeds. The tools' record of
   verified Enhanced sound follows the new copy to its final folder, so the next
   launch does not read every stream again. A note kept with the copy's Enhanced
-  sound names that record before the swap, so both move into place together. If
-  the program stops before the record has moved, or it cannot be moved, the
-  tools find it by the note and finish the move. When preparing both
+  sound names that record before the swap. The desktop keeps a matching
+  receipt in the local cache for the destination folder. If the program stops
+  before it moves the record, the tools use the note and receipt to finish
+  the move. A copy without the matching receipt is checked again. When preparing both
   games, 2004 swaps and frees its backup before 2005 stages, so peak extra disk
   space is the larger single game rather than both at once.
 - While preparation runs, **CANCEL** (or Escape / B on a controller) stops the
