@@ -348,6 +348,8 @@ mod tests {
         };
         assert!(immune(r#"{"base":"soldier","ImmuneToMines":"1"}"#));
         assert!(immune(r#"{"base":"soldier","ImmuneToMines":1}"#));
+        assert!(immune(r#"{"base":"soldier","ImmuneToMines":" -1 extra"}"#));
+        assert!(!immune(r#"{"base":"soldier","ImmuneToMines":"0x1"}"#));
         for off in [r#"{"base":"soldier"}"#, r#"{"base":"soldier","ImmuneToMines":"0"}"#,
             r#"{"base":"soldier","ImmuneToMines":"0.5"}"#, r#"{"base":"walkerdroid","ImmuneToMines":"1"}"#] {
             assert!(!immune(off), "{off}");

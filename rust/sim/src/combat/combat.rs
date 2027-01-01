@@ -171,7 +171,10 @@ impl CombatDefs {
         let sphere = if walkerdroid { model_sphere(obj.get("bounds")) } else { None };
         let stored_sphere = stored_sphere(obj.get("sphere"));
         // A soldier's class alone has the field; its text is read as a whole number, so "0.5" is off.
-        let immune_to_mines = obj.get("base").is_str("soldier") && obj.get("ImmuneToMines").num().abs() >= 1.0;
+        let immune_to_mines = obj.get("base").is_str("soldier") && match obj.get("ImmuneToMines") {
+            Js::Str(text) => bfe_content::odf::parse_int10(Some(&bfe_content::Value::String(text.clone()))).abs() >= 1.0,
+            value => value.num().abs() >= 1.0,
+        };
         self.facts[i] = ClassFacts {
             add_health:obj.get("AddHealth").num(),walkerdroid,immune_to_mines,loadout,awards,cameras,sphere,stored_sphere,
         };
