@@ -158,7 +158,7 @@ export component InstantActionScreen inherits Rectangle {
         title: Theme.localized("INSTANT ACTION");
         layout: ScreenLayout.wide;
         left-label: Theme.localized("BACK");
-        middle-label: !IaModel.mods-installed ? "" : IaModel.classic-only ? "CLASSIC ONLY: ON" : "CLASSIC ONLY: OFF";
+        middle-label: !IaModel.mods-installed ? "" : IaModel.classic-only ? Theme.localized("CLASSIC ONLY: ON") : Theme.localized("CLASSIC ONLY: OFF");
         right-label: Theme.localized("LAUNCH");
         right-disabled: IaModel.setup-playlist.length == 0;
         footer-focus-on-hover: false;

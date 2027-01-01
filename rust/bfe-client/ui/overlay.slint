@@ -396,8 +396,8 @@ export component GameUi inherits Window {
             }
             frame := ScreenFrame {
                 width: parent.width; height: parent.height;
-                title: root.active-screen == "mods" ? "MODS" : root.active-screen == "host" ? "HOST A SERVER"
-                    : root.active-screen == "ia" ? "INSTANT ACTION" : "MULTIPLAYER";
+                title: root.active-screen == "mods" ? Theme.localized("MODS") : root.active-screen == "host" ? Theme.localized("HOST A SERVER")
+                    : root.active-screen == "ia" ? Theme.localized("INSTANT ACTION") : Theme.localized("MULTIPLAYER");
                 layout: ScreenLayout.wide;
                 left-highlighted: true;
                 left-activated => { root.back-activated(); }
