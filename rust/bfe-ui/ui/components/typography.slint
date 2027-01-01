@@ -67,7 +67,7 @@ export component PageTitle inherits Rectangle {
         // The eternal title sits on a line box of one em with the underline below it.
         y: (Theme.eternal ? -0.2 * root.size : 0px) + root.lift;
         height: parent.height;
-        text: Theme.localized(root.title).to-uppercase();
+        text: Theme.upper(Theme.localized(root.title));
         font-family: Theme.font-family;
         font-size: root.size;
         font-weight: 850;

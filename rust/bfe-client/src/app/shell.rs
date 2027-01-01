@@ -784,22 +784,32 @@ impl ModRefreshNotice {
         };
         let told = |mods: &[String]| match mods {
             [] => None,
-            [one] => Some((short(one), "is", "it")),
-            [one, two] => Some((format!("{} and {}", short(one), short(two)), "are", "them")),
-            [one, two, more @ ..] => {
-                let others = if more.len() == 1 { "one other mod".to_string() } else { format!("{} other mods", more.len()) };
-                Some((format!("{}, {} and {others}", short(one), short(two)), "are", "them"))
-            }
+            [one] => Some((short(one), true)),
+            [one, two] => Some((say!("{first} and {second}", first = short(one), second = short(two)), false)),
+            [one, two, more @ ..] => Some((counted!(
+                "{first}, {second} and {n} other mods", "{first}, {second} and one other mod",
+                more.len(), first = short(one), second = short(two)
+            ), false)),
         };
-        let outdated = told(&self.affected[0]).map(|(what, be, them)| {
-            format!("Battlefront II plays in Classic mode until {what} {be} prepared again. Open MODS to prepare {them} or turn {them} off.")
+        let outdated = told(&self.affected[0]).map(|(names, one)| if one {
+            say!("Battlefront II plays in Classic mode until {name} is prepared again. Open MODS to prepare it or turn it off.", name = names)
+        } else {
+            say!("Battlefront II plays in Classic mode until {names} are prepared again. Open MODS to prepare them or turn them off.", names)
         });
         let left_out = told(&self.affected[1])
-            .map(|(what, be, them)| format!("{what} {be} not ready and left out of battles. Open MODS to prepare {them}."));
+            .map(|(names, one)| if one {
+                say!("{name} is not ready and left out of battles. Open MODS to prepare it.", name = names)
+            } else {
+                say!("{names} are not ready and left out of battles. Open MODS to prepare them.", names)
+            });
         let to_update = told(&self.affected[2])
-            .map(|(what, _, them)| format!("This version updates maps or soldiers in {what}. Open MODS to prepare {them} again."));
+            .map(|(names, one)| if one {
+                say!("This version updates maps or soldiers in {name}. Open MODS to prepare it again.", name = names)
+            } else {
+                say!("This version updates maps or soldiers in {names}. Open MODS to prepare them again.", names)
+            });
         let lines: Vec<String> = outdated.into_iter().chain(left_out).chain(to_update).collect();
-        self.pending = (!lines.is_empty()).then(|| lines.join(" "));
+        self.pending = (!lines.is_empty()).then(|| bfe_render::hud_model2::message::sentences(&lines));
     }
 }
 
@@ -1143,6 +1153,7 @@ pub struct ShellHost {
     pub interface_surface: InterfaceSurfaceState,
     /// Stateful `bfe-interface` controller driving `OPTIONS` and its 4 sub-pages (`GAME`, `VIDEO`, `AUDIO`, `CONTROLS`).
     pub options_ctrl: OptionsController,
+    pub(super) language_picker: Option<super::language_picker::Picker>,
     /// The front-end options context set aside while the same controller serves an option page opened
     /// over a paused battle (`open_battle_options` / `close_battle_options`).
     front_end_options: Option<OptionsContext>,
@@ -1215,7 +1226,7 @@ pub struct ShellHost {
     list_roots: Vec<bfe_content::mods::OverlayHold>,
     /// Path to the prepared content directory once loaded.
     pub content_dir: Option<PathBuf>,
-    controls_content_root: Option<PathBuf>,
+    pub(super) controls_content_root: Option<PathBuf>,
     /// Current viewport dimensions `[width, height]` in physical pixels.
     pub size: [i32; 2],
     /// Compositor logical pixels used by menu geometry and pointer hit regions.
@@ -1425,6 +1436,7 @@ impl ShellHost {
             textures,
             interface_surface,
             options_ctrl,
+            language_picker: None,
             front_end_options: None,
             speaker_request: None,
             gpu_renderer,
@@ -1930,13 +1942,7 @@ impl ShellHost {
             if action == bfe_interface::option_pages::RESTART_RENDERER {
                 self.renderer_restart = Some(self.options_ctrl.settings.get_string("renderer"));
             } else if action == "text-language" {
-                use bfe_render::hud_model2::language;
-                let next = language::available().find(|l| l.index() > language::active().index()).unwrap_or(language::ALL[0]);
-                if let Err(error) = language::save(next) {
-                    eprintln!("text language not saved: {error}");
-                } else if let Some(root) = &self.controls_content_root {
-                    self.options_ctrl.context.swbf2_control_strings = super::control_strings::load(root);
-                }
+                self.language_picker = Some(super::language_picker::Picker::new(false));
             } else if action == "integrations" {
                 self.open_integrations(settings);
             } else if action == "updates" || action.starts_with("update-") {
@@ -1990,7 +1996,7 @@ impl ShellHost {
             "Battlefront Eternal is added to your Steam library as a non-Steam game. With Steam open, the game then starts through Steam, so your friends see “Playing Battlefront Eternal” and Steam counts your play time.".into(),
         ];
         if let Some(name) = account_name.filter(|s| !s.is_empty()) {
-            paragraphs.push(format!("Steam account: {name}."));
+            paragraphs.push(say!("Steam account: {name}.", name));
         }
         if running {
             paragraphs.push(
@@ -2980,38 +2986,36 @@ impl ShellHost {
         // A server's mod the player holds but has switched off plays here, as the server plays it: told once.
         if self.session_note.is_none() {
             if let Some(first) = plan.switched_on.first().filter(|_| self.told_mods_off.insert(format!("{key} on"))) {
-                let (names, verb, it) = match plan.switched_on.len() {
-                    1 => (first.clone(), "is", "it"),
-                    n => (format!("{first} and {} more", n - 1), "are", "them"),
-                };
-                self.session_note = Some(format!(
-                    "{names} {verb} switched off in your mods. This server plays {it}, so you play with {it} here. Back when you leave."
-                ));
+                self.session_note = Some(match plan.switched_on.len() {
+                    1 => say!("{name} is switched off in your mods. This server plays it, so you play with it here. Back when you leave.", name = first),
+                    n => say!("{names} are switched off in your mods. This server plays them, so you play with them here. Back when you leave.",
+                        names = say!("{names} and {n} more", names = first, n = n - 1)),
+                });
             }
         }
         // The player's own mod that changes this battle's play keeps its sound and looks: told once.
         if self.session_note.is_none() {
             if let Some(first) = plan.presentation_only_names.first().filter(|_| self.told_mods_off.insert(format!("{key} presentation"))) {
-                self.session_note = Some(format!(
-                    "{first} changes how this battle plays, so you play it as the game does, with the mod's sound and looks. Back when you leave."
+                self.session_note = Some(say!(
+                    "{name} changes how this battle plays, so you play it as the game does, with the mod's sound and looks. Back when you leave.", name = first
                 ));
             }
         }
         // A server's mod this battle does not need (it changes only its looks): told once.
         if self.session_note.is_none() {
             if let Some(first) = plan.looks_only.first().filter(|_| self.told_mods_off.insert(format!("{key} looks"))) {
-                self.session_note = Some(format!(
-                    "{} changes only the looks of this battle, so you play it with the game's own. Get it from the server's Mods to see them.",
-                    first.name
+                self.session_note = Some(say!(
+                    "{name} changes only the looks of this battle, so you play it with the game's own. Get it from the server's Mods to see them.",
+                    name = first.name
                 ));
             }
         }
         // A server's mod that adds maps this battle does not play from it: told once.
         if self.session_note.is_none() {
             if let Some(first) = plan.other_maps.first().filter(|_| self.told_mods_off.insert(format!("{key} maps"))) {
-                self.session_note = Some(format!(
-                    "{} adds maps this server plays. This battle does not use it, so you join without it. Get it from the server's Mods before its battles.",
-                    first.name
+                self.session_note = Some(say!(
+                    "{name} adds maps this server plays. This battle does not use it, so you join without it. Get it from the server's Mods before its battles.",
+                    name = first.name
                 ));
             }
         }
@@ -3035,12 +3039,9 @@ impl ShellHost {
             return;
         }
         let names = match disabled {
-            [a] => a.clone(),
-            [a, b] => format!("{a} and {b}"),
-            [a, b, c] => format!("{a}, {b} and {c}"),
-            many => format!("{}, {} and {} more", many[0], many[1], many.len() - 2),
+            few @ ([_] | [_, _] | [_, _, _]) => bfe_render::hud_model2::message::listed(few),
+            many => say!("{names} and {n} more", names = many[..2].join(", "), n = many.len() - 2),
         };
-        let verb = if disabled.len() == 1 { "is" } else { "are" };
         let reason = if !allow_client_mods {
             "it forbids client mods"
         } else if unmodded {
@@ -3053,7 +3054,12 @@ impl ShellHost {
         } else {
             reason
         };
-        self.session_note = Some(format!("{names} {verb} off for this server: {reason}. Back when you leave."));
+        let reason = super::text_language::caption(reason);
+        self.session_note = Some(if disabled.len() == 1 {
+            say!("{name} is off for this server: {reason}. Back when you leave.", name = names, reason)
+        } else {
+            say!("{names} are off for this server: {reason}. Back when you leave.", names, reason)
+        });
     }
 
     /// Makes the mod manager when MODS opens and drops it when the screen is gone (it stays
@@ -3109,7 +3115,7 @@ impl ShellHost {
     pub(super) fn map_status(&self) -> Option<String> {
         let status = self.mod_maps.status()?;
         Some(match self.mod_maps.active.as_ref().map(|active| active.work.files()) {
-            Some(files) if files > 0 => format!("{status} {files} mod files checked"),
+            Some(files) if files > 0 => format!("{} {}", super::text_language::caption(status), counted!("{n} mod files checked", "{n} mod file checked", files)),
             _ => status.to_string(),
         })
     }
@@ -3139,7 +3145,7 @@ impl ShellHost {
             ScreenId::Mods if self.mods.as_ref().is_none_or(|m| m.checking()) => Some("Checking installed mods...".into()),
             ScreenId::InstantAction | ScreenId::HostDialog if self.can_skip_mods(screen) => self
                 .map_status()
-                .map(|status| format!("{status}\n\nClassic only plays without mods now. They stay installed, and you can turn them back on at any time.")),
+                .map(|status| format!("{status}\n\n{}", super::text_language::caption("Classic only plays without mods now. They stay installed, and you can turn them back on at any time."))),
             ScreenId::InstantAction | ScreenId::HostDialog => self.map_status(),
             _ => None,
         }

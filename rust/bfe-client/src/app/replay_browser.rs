@@ -151,7 +151,7 @@ impl Browser {
                 self.entries = entries;
                 self.note.clear();
             }
-            Err(e) => self.note = format!("Cannot read the recordings folder. {e}"),
+            Err(e) => self.note = say!("Cannot read the recordings folder. {error}", error = e),
         }
         self.page = self.page.min(self.entries.len().saturating_sub(1) / PAGE);
         self.selected = self.selected.min(self.shown().len() + 4);

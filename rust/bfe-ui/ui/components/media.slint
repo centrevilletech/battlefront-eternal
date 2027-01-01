@@ -68,7 +68,7 @@ export component PreviewFrame inherits Rectangle {
     caption-text := Text {
         x: 0px; width: root.width;
         y: root.width / 1.5 + 1.2 * Theme.vh;
-        text: root.caption.to-uppercase();
+        text: Theme.upper(root.caption);
         font-family: Theme.font-family;
         font-size: min(23px, max(14px, 2.2 * Theme.vh));
         font-weight: 800;

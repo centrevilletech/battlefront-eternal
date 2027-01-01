@@ -377,11 +377,8 @@ fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut As
     let line = match maps.get(picker.map).and_then(|m| app.data.maps.iter().find(|s| s.family == m.family && s.id == m.id)) {
         Some(shown) if shown.mod_name.is_some() => {
             let by = super::mods_manager::byline(&shown.mod_authors);
-            let credit = format!(
-                "From the mod {}{}.",
-                shown.mod_name.as_deref().unwrap_or(""),
-                if by.is_empty() { String::new() } else { format!(", {by}") }
-            );
+            let name = shown.mod_name.as_deref().unwrap_or("");
+            let credit = if by.is_empty() { say!("From the mod {name}.", name) } else { say!("From the mod {name}, {authors}.", name, authors = by) };
             if line.trim().is_empty() { credit } else { format!("{line} {credit}") }
         }
         _ => line,

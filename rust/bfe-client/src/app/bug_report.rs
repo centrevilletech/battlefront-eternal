@@ -6,6 +6,7 @@
 //! of their own (`bfe_desktop::bug_report::deliver`): the frame never waits for either. One
 //! send runs at a time and a new one is not started within the service's gap of the last.
 //! `BFE_BUG_REPORT_URL` names another address for tests and rigs.
+use super::text_language::{caption, told};
 use bfe_desktop::bug_report::{self as report, Outcome, Report};
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
@@ -345,22 +346,22 @@ impl BugSheet {
     }
 
     pub fn view(&self) -> View {
-        let plain = |note: &str, tone, busy| View { note: note.to_string(), tone, detail: String::new(), busy };
+        let plain = |note: &str, tone, busy| View { note: caption(note).to_string(), tone, detail: String::new(), busy };
         match &self.phase {
             Phase::Editing => plain(NOTE, 0, false),
             // Counted down as it stands; once the wait is over the plain note is back.
             Phase::Wait => match report::wait_left(self.last_send.map(|at| at.elapsed())) {
-                Some(seconds) => plain(&format!("A report has just been sent. The next can go in {seconds} s."), 2, false),
+                Some(seconds) => plain(&say!("A report has just been sent. The next can go in {n} s.", n = seconds), 2, false),
                 None => plain(NOTE, 0, false),
             },
             Phase::Sending(_) => plain(SENDING, 0, true),
             Phase::Sent(_) => plain(SENT, 1, true),
             Phase::Failed { reason, saved } => View {
-                note: format!("Not sent: {reason}"),
+                note: say!("Not sent: {reason}", reason = told(reason)),
                 tone: 2,
                 detail: saved.as_ref().map_or_else(
-                    || "Your message is still in the box.".to_string(),
-                    |path| format!("Nothing is lost: the report is saved as {}", path.display()),
+                    || caption("Your message is still in the box.").to_string(),
+                    |path| say!("Nothing is lost: the report is saved as {file}", file = path.display()),
                 ),
                 busy: false,
             },

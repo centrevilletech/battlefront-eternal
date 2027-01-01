@@ -33,13 +33,13 @@ fn foot(next: &NextMatch, left: u16) -> NextFoot {
     let waited = players > 0 && ready < players;
     let press = counted && !pressed && !loading && left > 0;
     let text = if loading || left == 0 {
-        format!("{} {}", caption("LOADING"), next.title().to_uppercase())
+        say!("LOADING {name}", name = next.title().to_uppercase())
     } else if waited && !press {
-        format!("{} {ready}/{players} ({left} s)", caption("WAITING FOR OTHERS"))
+        say!("WAITING FOR OTHERS {ready}/{total} ({n} s)", ready, total = players, n = left)
     } else if waited && players > 1 {
-        format!("{} {ready}/{players} ({left} s)", caption("PLAYERS READY"))
+        say!("PLAYERS READY {ready}/{total} ({n} s)", ready, total = players, n = left)
     } else {
-        format!("{} {left}", caption("NEXT BATTLE IN"))
+        say!("NEXT BATTLE IN {n}", n = left)
     };
     NextFoot { label: caption("NEXT").into(), text, press }
 }

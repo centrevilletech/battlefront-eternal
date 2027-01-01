@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 use bfe_online::gameplay_rules::Rule;
 use bfe_render::hud_model2::{catalog::Catalog, language};
 
+
 type Dictionary = HashMap<String, String>;
 static PREPARED: OnceLock<PathBuf> = OnceLock::new();
 
@@ -14,6 +15,17 @@ pub(super) fn load_prepared(root: &Path) {
 pub(crate) fn caption(text: &str) -> &str {
     translated_for(language::active(), text)
 }
+
+/// [`caption`], and for a sentence with values in it that another part of the program wrote in
+/// English, [`message::told`](bfe_render::hud_model2::message::told). Where text is drawn only:
+/// a log or a comparison keeps the English.
+pub(crate) fn told(text: &str) -> String {
+    let known = caption(text);
+    if known == text { bfe_render::hud_model2::message::told(text) } else { known.to_owned() }
+}
+
+/// The code of the text language on screen, for letters that change case by language.
+pub(crate) fn code() -> &'static str { language::active().code() }
 
 #[cfg(test)]
 fn translated(index: usize, text: &str) -> &str {
@@ -55,67 +67,14 @@ pub(crate) fn gameplay_rules(rules: impl IntoIterator<Item = (Rule, bool)>) -> S
     rules.into_iter().map(named).collect::<Vec<_>>().join(" · ")
 }
 
-/// A key's name as German keyboards print it.
-fn german_key(key: &str) -> Option<&'static str> {
-    Some(match key {
-        "SPACE" => "LEERTASTE",
-        "UP" => "PFEIL HOCH",
-        "DOWN" => "PFEIL RUNTER",
-        "LEFT" => "PFEIL LINKS",
-        "RIGHT" => "PFEIL RECHTS",
-        "MOUSE" => "MAUS",
-        "MOUSE X AXIS" => "MAUS-X-ACHSE",
-        "MOUSE Y AXIS" => "MAUS-Y-ACHSE",
-        "ENTER" | "RETURN" => "EINGABE",
-        "KP_ENTER" => "NUM EINGABE",
-        "SHIFT" => "UMSCHALT",
-        "CONTROL" => "STRG",
-        "BACKSPACE" => "RÜCKTASTE",
-        "INSERT" => "EINFG",
-        "DELETE" => "ENTF",
-        "HOME" => "POS1",
-        "END" => "ENDE",
-        "PAGEUP" | "PAGE UP" => "BILD AUF",
-        "PAGEDOWN" | "PAGE DOWN" => "BILD AB",
-        _ => return None,
-    })
-}
-
+/// The keys of a binding as the player's keyboard prints them ("KEY: SPACE" in a catalogue, since
+/// "SPACE" alone is also where battles are fought). A letter is its own name.
 pub(super) fn binding_keys(keys: &str) -> String {
-    if bfe_render::hud_model2::language::active().code() == "de" { return keys.split(", ").map(|key| german_key(key).unwrap_or_else(|| if key.len() == 1 { key } else { caption(key) })).collect::<Vec<_>>().join(", "); }
-    if bfe_render::hud_model2::language::active().code() != "fr" { return keys.to_owned(); }
-    keys.split(", ").map(|key| match key {
-        "UP" => "FLÈCHE HAUT",
-        "DOWN" => "FLÈCHE BAS",
-        "LEFT" => "FLÈCHE GAUCHE",
-        "RIGHT" => "FLÈCHE DROITE",
-        "MOUSE" => "SOURIS",
-        "SPACE" => "ESPACE",
-        "MOUSE BUTTON 1" => "BOUTON GAUCHE",
-        "MOUSE BUTTON 2" => "BOUTON DROIT",
-        "MOUSE BUTTON 3" => "BOUTON CENTRAL",
-        "MOUSE BUTTON 4" => "BOUTON 4 DE LA SOURIS",
-        "MOUSE BUTTON 5" => "BOUTON 5 DE LA SOURIS",
-        "MOUSE WHEEL UP" => "MOLETTE VERS LE HAUT",
-        "MOUSE WHEEL DOWN" => "MOLETTE VERS LE BAS",
-        "MOUSE X AXIS" => "AXE HORIZONTAL DE LA SOURIS",
-        "MOUSE Y AXIS" => "AXE VERTICAL DE LA SOURIS",
-        "ENTER" => "ENTRÉE",
-        "ESC" => "ÉCHAP",
-        "SHIFT" => "MAJ",
-        "END" => "FIN",
-        "DELETE" => "SUPPR",
-        "PAGEUP" => "PAGE PRÉCÉDENTE",
-        "PAGEDOWN" => "PAGE SUIVANTE",
-        "RETURN" | "KP_ENTER" => "ENTRÉE",
-        "CONTROL" => "CTRL",
-        "BACKSPACE" => "RETOUR ARRIÈRE",
-        "INSERT" => "INSER",
-        "HOME" => "DÉBUT",
-        "PAGE UP" => "PAGE PRÉCÉDENTE",
-        "PAGE DOWN" => "PAGE SUIVANTE",
-        other if other.len() == 1 => other,
-        other => caption(other),
+    let lang = language::active();
+    if lang.code() == "en" { return keys.to_owned(); }
+    keys.split(", ").map(|key| {
+        let plain = match key { "PAGEUP" => "PAGE UP", "PAGEDOWN" => "PAGE DOWN", "RETURN" | "KP_ENTER" => "ENTER", other => other };
+        lang.lookup(&format!("KEY: {plain}")).unwrap_or_else(|| if key.len() == 1 { key } else { translated_for(lang, key) })
     }).collect::<Vec<_>>().join(", ")
 }
 
@@ -164,11 +123,11 @@ mod tests {
     }
 
     #[test]
-    fn german_keys_carry_their_german_names() {
-        assert_eq!(german_key("CONTROL"), Some("STRG"));
-        assert_eq!(german_key("PAGE UP"), Some("BILD AUF"));
-        assert_eq!(german_key("LEFT"), Some("PFEIL LINKS"));
-        assert_eq!(german_key("W"), None, "a letter is its own name");
+    fn keys_carry_the_names_of_the_players_keyboard() {
+        let _view = language::preview(language::ALL[2]);
+        assert_eq!(language::active().code(), "de");
+        assert_eq!(binding_keys("SPACE, W, PAGEUP, MOUSE BUTTON 1"), "LEERTASTE, W, BILD AUF, LINKE MAUSTASTE");
+        assert_eq!(caption("SPACE"), "WELTRAUM");
     }
 
     #[test]

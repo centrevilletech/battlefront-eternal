@@ -288,11 +288,7 @@ pub fn open(
         return open_stream(root, target, tape, textures, audio_language, scene_ready);
     }
     if tape.header.simulation != network_contract::SIMULATION {
-        return Err(format!(
-            "This battle was recorded with {}. This build runs {}.",
-            tape.header.simulation,
-            network_contract::SIMULATION
-        ));
+        return Err(say!("This battle was recorded with {recorded}. This build runs {running}.", recorded = tape.header.simulation, running = network_contract::SIMULATION));
     }
     if tape.header.protocol != network_contract::PROTOCOL as u32 {
         return Err("Unsupported replay publication format.".into());

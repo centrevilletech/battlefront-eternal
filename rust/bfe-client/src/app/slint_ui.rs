@@ -2,6 +2,7 @@
 //! Keep the version-pinned cursor and composition hooks in this adapter so
 //! screen components never duplicate window-system or input-method plumbing.
 use glow::HasContext;
+use super::text_language::caption;
 use crate::graphics::Context;
 use i_slint_core::{
     cursor::MouseCursorInner,
@@ -681,11 +682,11 @@ impl SlintHost {
         if first {
             self.root.set_score_spectator(true);
             let hint = if can_play { "[F6] Play     [Esc] Leave" } else { "[Esc] Leave" };
-            self.root.set_spectator_hint(super::text_language::caption(hint).into());
+            self.root.set_spectator_hint(caption(hint).into());
         }
         let Some(board) = board else {
             if first {
-                self.root.set_spectator_left_heading(super::text_language::caption("Waiting for scores").into());
+                self.root.set_spectator_left_heading(caption("Waiting for scores").into());
                 self.root.set_spectator_right_heading("".into());
                 self.root.set_spectator_left_rows("".into());
                 self.root.set_spectator_right_rows("".into());
@@ -697,7 +698,7 @@ impl SlintHost {
         let column = |index| {
             let Some(team): Option<&crate::online::lobby::Team> = board.teams.get(index) else { return (String::new(), String::new()); };
             use std::fmt::Write;
-            let heading = format!("{}    {}", super::text_language::caption(&team.label), team.score);
+            let heading = format!("{}    {}", caption(&team.label), team.score);
             let mut rows = String::new();
             for row in board.rows.iter().filter(|row| row.team == team.team) {
                 let line = bfe_render::say!("{name}    {points} pts    {kills} K / {deaths} D",
@@ -879,7 +880,7 @@ impl SlintHost {
         let editing = shell.app.profile.editing;
         self.root.set_profile_editing(editing);
         self.root
-            .set_profile_note(shell.app.profile.message.as_str().into());
+            .set_profile_note(super::text_language::told(&shell.app.profile.message).into());
         if editing && !self.was_profile_editing {
             self.root
                 .set_profile_draft(shell.app.profile.draft.as_str().into());
@@ -902,15 +903,15 @@ impl SlintHost {
                 .steam_offer
                 .paragraphs
                 .iter()
-                .map(|s| s.as_str().into())
+                .map(|s| super::text_language::told(s).into())
                 .collect();
             sync_rows(&self.steam_paragraphs, &paras);
             self.root
-                .set_steam_status_text(shell.steam_offer.status_text.as_str().into());
+                .set_steam_status_text(super::text_language::told(&shell.steam_offer.status_text).into());
             self.root
                 .set_steam_status_error(shell.steam_offer.status_error);
             self.root
-                .set_steam_accept_label(shell.steam_offer.accept_label.as_str().into());
+                .set_steam_accept_label(super::text_language::caption(&shell.steam_offer.accept_label).into());
             self.root.set_steam_busy(shell.steam_offer.busy);
             self.root
                 .set_steam_selected_button(shell.steam_offer.cursor as i32);
@@ -927,7 +928,7 @@ impl SlintHost {
         match &shell.app.popup {
             Some(PopupState::Notice { message }) => {
                 self.root.set_popup_open(true);
-                self.root.set_popup_message(super::text_language::caption(message.as_str()).into());
+                self.root.set_popup_message(super::text_language::told(message).into());
                 clear_popup_notes(&self.root, &self.popup_notes_new, &self.popup_notes_fixes);
                 self.was_popup_notes_key = None;
                 self.root.set_popup_accept_label("OK".into());
@@ -940,12 +941,12 @@ impl SlintHost {
                 selected_yes,
             }) => {
                 self.root.set_popup_open(true);
-                self.root.set_popup_message(super::text_language::caption(message.as_str()).into());
+                self.root.set_popup_message(super::text_language::told(message).into());
                 clear_popup_notes(&self.root, &self.popup_notes_new, &self.popup_notes_fixes);
                 self.was_popup_notes_key = None;
-                self.root.set_popup_accept_label("YES".into());
+                self.root.set_popup_accept_label(super::text_language::caption("YES").into());
                 self.root.set_popup_middle_label("".into());
-                self.root.set_popup_cancel_label("NO".into());
+                self.root.set_popup_cancel_label(super::text_language::caption("NO").into());
                 self.root
                     .set_popup_selected_button(i32::from(!*selected_yes));
             }
@@ -956,13 +957,13 @@ impl SlintHost {
                 ..
             }) => {
                 self.root.set_popup_open(true);
-                self.root.set_popup_message(super::text_language::caption(message.as_str()).into());
+                self.root.set_popup_message(super::text_language::told(message).into());
                 clear_popup_notes(&self.root, &self.popup_notes_new, &self.popup_notes_fixes);
                 self.was_popup_notes_key = None;
-                self.root.set_popup_accept_label(buttons[0].as_str().into());
-                self.root.set_popup_middle_label(buttons[1].as_str().into());
+                self.root.set_popup_accept_label(super::text_language::caption(&buttons[0]).into());
+                self.root.set_popup_middle_label(super::text_language::caption(&buttons[1]).into());
                 self.root
-                    .set_popup_cancel_label(buttons[2].as_str().into());
+                    .set_popup_cancel_label(super::text_language::caption(&buttons[2]).into());
                 self.root.set_popup_selected_button(*selected as i32);
             }
             // One to three answers in the box's own order: the first, then a middle one when
@@ -974,16 +975,16 @@ impl SlintHost {
                 selected,
                 ..
             }) => {
-                let label = |i: usize| buttons.get(i).map(String::as_str).unwrap_or("");
+                let label = |i: usize| super::text_language::caption(buttons.get(i).map_or("", String::as_str));
                 self.root.set_popup_open(true);
-                self.root.set_popup_message(super::text_language::caption(message.as_str()).into());
+                self.root.set_popup_message(super::text_language::told(message).into());
                 if let Some(notes) = notes {
                     let new_rows: Vec<slint::SharedString> = notes.new_items.iter().map(|s| s.as_str().into()).collect();
                     let fix_rows: Vec<slint::SharedString> = notes.fix_items.iter().map(|s| s.as_str().into()).collect();
-                    self.root.set_popup_notes_title(notes.title.as_str().into());
+                    self.root.set_popup_notes_title(super::text_language::told(&notes.title).into());
                     sync_rows(&self.popup_notes_new, &new_rows);
                     sync_rows(&self.popup_notes_fixes, &fix_rows);
-                    self.root.set_popup_notes_footer(notes.footer.as_str().into());
+                    self.root.set_popup_notes_footer(super::text_language::told(&notes.footer).into());
                     if self.was_popup_notes_key.as_deref() != Some(notes.title.as_str()) {
                         self.was_popup_notes_key = Some(notes.title.clone());
                         self.root.set_popup_scroll_delta(0.0);
@@ -1165,6 +1166,11 @@ impl SlintHost {
             && !self.root.get_proof_controls()
             && self.root.get_modal_open()
     }
+    /// Publish the new locale immediately, including before the first setup page.
+    pub(super) fn refresh_language(&self, shell: &mut ShellHost) {
+        super::slint_options::sync(&self.root, shell, &self.options_models);
+    }
+
     /// Projects the option page opened over a paused battle into the Options screens' model.
     pub fn sync_battle_options(&mut self, shell: &mut ShellHost, open: bool) {
         let model = self.root.global::<OptionsModel>();
