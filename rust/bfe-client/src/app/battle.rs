@@ -4412,8 +4412,8 @@ impl BattleController {
         // this frame, and the next step's command carries the same counts.
         let mut loose = if active_gameplay { self.input.device.loose_look() } else { ClientLook::default() };
         let (mouse_scale, invert_mouse) = (settings.interface.mouse_scale(), settings.player.shell.invert_y);
-        if let Some(share) = self.gunner_share().filter(|_| !settings.interface.get_bool("turretTurnAssist")) {
-            crate::input::TurnAssist::hold_to_speed(&mut loose, mouse_scale, share);
+        if let Some(share) = self.gunner_share() {
+            crate::input::TurnAssist::shape(&mut loose, mouse_scale, settings.interface.get_bool("turretTurnAssist"), share);
         }
         if self.live_turret_input(active_gameplay) {
             if let Some(online) = &self.scene.online {

@@ -1072,10 +1072,23 @@ impl TurnAssist {
     }
 
     /// Off: of `look` only what turns the turret by its top speed in a tick is kept.
-    pub fn hold_to_speed(look: &mut ClientLook, mouse_scale: f64, share: f64) {
+    fn hold_to_speed(look: &mut ClientLook, mouse_scale: f64, share: f64) {
         let top = Self::top(mouse_scale, share);
         look.x = look.x.clamp(-top, top);
         look.y = look.y.clamp(-top, top);
+    }
+
+    /// The hand's counts `look` as the battle takes them: a later TurnRate can override MaxTurnSpeed,
+    /// so even a single count is scaled by `share`. With the assist off they are held to the top speed
+    /// too. The counts drawn before a command carries them are shaped here as well, or the view would
+    /// run ahead of the gun and jump back at every tick.
+    pub fn shape(look: &mut ClientLook, mouse_scale: f64, assist: bool, share: f64) {
+        let share = if share.is_finite() && share > 0. { share } else { 1. };
+        look.x = if look.x.is_finite() { look.x * share } else { 0. };
+        look.y *= share;
+        if !assist {
+            Self::hold_to_speed(look, mouse_scale, share);
+        }
     }
 
     /// One tick's counts `look`: `turret` is the setting and the turret's share (see `top`) while the
@@ -1086,15 +1099,11 @@ impl TurnAssist {
             *self = Self::default();
             return;
         };
-        // Judge a sweep by the hand's motion. A later TurnRate can override MaxTurnSpeed,
-        // so even a single count needs the same conversion as the assisted turn.
+        // Judge a sweep by the hand's motion.
         let x = if look.x.is_finite() { look.x } else { 0. };
-        let share = if share.is_finite() && share > 0. { share } else { 1. };
-        look.x = x * share;
-        look.y *= share;
+        Self::shape(look, mouse_scale, assist, share);
         if !assist {
             *self = Self::default();
-            Self::hold_to_speed(look, mouse_scale, share);
             return;
         }
         let top = Self::top(mouse_scale, share);
@@ -1131,6 +1140,23 @@ pub use battle::{BattleCommands, BattleInput, Swbf2Actions};
 mod turn_assist_tests {
     use super::*;
     use bfe_pose::slew::{ask, tick, Limits, Rule, State};
+
+    #[test]
+    fn counts_drawn_before_their_command_turn_as_far_as_the_command() {
+        for assist in [false, true] {
+            for share in [1., 1.5 / 3.8] {
+                for hand in [1., -3., 9., 400.] {
+                    let mut drawn = ClientLook { x: hand, y: -hand };
+                    let mut sent = ClientLook { x: hand, y: -hand };
+                    TurnAssist::shape(&mut drawn, 1., assist, share);
+                    TurnAssist::default().step(&mut sent, 1., Some((assist, share)));
+                    let top = TurnAssist::top(1., share);
+                    assert_eq!(drawn.y, sent.y);
+                    assert_eq!(drawn.x.clamp(-top, top), sent.x.clamp(-top, top), "{hand} at {share}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn one_short_flick_cannot_start_a_sustained_turn() {
