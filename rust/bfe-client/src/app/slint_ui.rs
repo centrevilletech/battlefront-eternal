@@ -2,6 +2,7 @@
 //! Keep the version-pinned cursor and composition hooks in this adapter so
 //! screen components never duplicate window-system or input-method plumbing.
 use glow::HasContext;
+use super::text_language::caption;
 use crate::graphics::Context;
 use i_slint_core::{
     cursor::MouseCursorInner,
@@ -416,7 +417,7 @@ impl SlintHost {
         {
             let theme = root.global::<Theme>();
             theme.on_localized_label(|text| super::text_language::caption(text.as_str()).into());
-            theme.on_format_label(|text, uppercase| bfe_ui::format_label(&text, uppercase).into());
+            theme.on_format_label(|text, uppercase| bfe_ui::format_label(&text, uppercase, super::text_language::code()).into());
             let q = actions.clone();
             theme.on_sound_requested(move |sound| {
                 let cue = match sound {
@@ -677,30 +678,34 @@ impl SlintHost {
     }
 
     pub fn sync_spectator_scores(&self, board: Option<&crate::online::lobby::Board>, can_play: bool) {
-        let first = !self.root.get_score_spectator();
+        let language = bfe_render::hud_model2::language::active().index();
+        let changed = self.battle_lists.spectator_language.replace(language) != language;
+        let first = changed || !self.root.get_score_spectator();
         if first {
             self.root.set_score_spectator(true);
             let hint = if can_play { "[F6] Play     [Esc] Leave" } else { "[Esc] Leave" };
-            self.root.set_spectator_hint(hint.into());
+            self.root.set_spectator_hint(caption(hint).into());
         }
         let Some(board) = board else {
             if first {
-                self.root.set_spectator_left_heading("Waiting for scores".into());
+                self.root.set_spectator_left_heading(caption("Waiting for scores").into());
                 self.root.set_spectator_right_heading("".into());
                 self.root.set_spectator_left_rows("".into());
                 self.root.set_spectator_right_rows("".into());
             }
             return;
         };
-        if self.root.get_spectator_board_tick() == board.tick as i32 { return; }
+        if !first && self.root.get_spectator_board_tick() == board.tick as i32 { return; }
         self.root.set_spectator_board_tick(board.tick as i32);
         let column = |index| {
             let Some(team): Option<&crate::online::lobby::Team> = board.teams.get(index) else { return (String::new(), String::new()); };
             use std::fmt::Write;
-            let heading = format!("{}    {}", team.label, team.score);
+            let heading = format!("{}    {}", caption(&team.label), team.score);
             let mut rows = String::new();
             for row in board.rows.iter().filter(|row| row.team == team.team) {
-                let _ = writeln!(rows, "{}    {} pts    {} K / {} D", row.name, row.points, row.kills, row.deaths);
+                let line = bfe_render::say!("{name}    {points} pts    {kills} K / {deaths} D",
+                    name = row.name, points = row.points, kills = row.kills, deaths = row.deaths);
+                let _ = writeln!(rows, "{line}");
             }
             (heading, rows)
         };
@@ -734,7 +739,7 @@ impl SlintHost {
             self.root.set_replay_page(page as i32);
             self.root.set_replay_pages(pages as i32);
             self.root.set_replay_recording(browser.recording);
-            self.root.set_replay_note(browser.note.as_str().into());
+            self.root.set_replay_note(super::text_language::told(&browser.note).into());
         }
         if let Some((started, last)) = &mut self.ui_trace {
             let now = ui_state(shell);
@@ -814,9 +819,10 @@ impl SlintHost {
                 + 0.7 * ((shell.app.gate_elapsed / 1.4 * std::f64::consts::TAU).cos() + 1.0) / 2.0;
             self.root.set_prompt_opacity(pulse as f32);
         }
-        if self.root.get_version_text().as_str() != shell.app.version_text {
-            self.root
-                .set_version_text(shell.app.version_text.as_str().into());
+        // Its parts stand apart with three spaces, each a text of its own.
+        let version = shell.app.version_text.split("   ").map(super::text_language::told).collect::<Vec<_>>().join("   ");
+        if self.root.get_version_text().as_str() != version {
+            self.root.set_version_text(version.into());
         }
         // The update line, else why there is no sound when the output device did not open.
         let problem;
@@ -829,6 +835,7 @@ impl SlintHost {
         } else {
             shell.update_line.as_str()
         };
+        let update_text = super::text_language::told(update_text);
         if self.root.get_update_text().as_str() != update_text {
             self.root.set_update_text(update_text.into());
         }
@@ -877,7 +884,7 @@ impl SlintHost {
         let editing = shell.app.profile.editing;
         self.root.set_profile_editing(editing);
         self.root
-            .set_profile_note(shell.app.profile.message.as_str().into());
+            .set_profile_note(super::text_language::told(&shell.app.profile.message).into());
         if editing && !self.was_profile_editing {
             self.root
                 .set_profile_draft(shell.app.profile.draft.as_str().into());
@@ -900,15 +907,15 @@ impl SlintHost {
                 .steam_offer
                 .paragraphs
                 .iter()
-                .map(|s| s.as_str().into())
+                .map(|s| super::text_language::told(s).into())
                 .collect();
             sync_rows(&self.steam_paragraphs, &paras);
             self.root
-                .set_steam_status_text(shell.steam_offer.status_text.as_str().into());
+                .set_steam_status_text(super::text_language::told(&shell.steam_offer.status_text).into());
             self.root
                 .set_steam_status_error(shell.steam_offer.status_error);
             self.root
-                .set_steam_accept_label(shell.steam_offer.accept_label.as_str().into());
+                .set_steam_accept_label(super::text_language::caption(&shell.steam_offer.accept_label).into());
             self.root.set_steam_busy(shell.steam_offer.busy);
             self.root
                 .set_steam_selected_button(shell.steam_offer.cursor as i32);
@@ -925,7 +932,7 @@ impl SlintHost {
         match &shell.app.popup {
             Some(PopupState::Notice { message }) => {
                 self.root.set_popup_open(true);
-                self.root.set_popup_message(super::text_language::caption(message.as_str()).into());
+                self.root.set_popup_message(super::text_language::told(message).into());
                 clear_popup_notes(&self.root, &self.popup_notes_new, &self.popup_notes_fixes);
                 self.was_popup_notes_key = None;
                 self.root.set_popup_accept_label("OK".into());
@@ -938,12 +945,12 @@ impl SlintHost {
                 selected_yes,
             }) => {
                 self.root.set_popup_open(true);
-                self.root.set_popup_message(super::text_language::caption(message.as_str()).into());
+                self.root.set_popup_message(super::text_language::told(message).into());
                 clear_popup_notes(&self.root, &self.popup_notes_new, &self.popup_notes_fixes);
                 self.was_popup_notes_key = None;
-                self.root.set_popup_accept_label("YES".into());
+                self.root.set_popup_accept_label(super::text_language::caption("YES").into());
                 self.root.set_popup_middle_label("".into());
-                self.root.set_popup_cancel_label("NO".into());
+                self.root.set_popup_cancel_label(super::text_language::caption("NO").into());
                 self.root
                     .set_popup_selected_button(i32::from(!*selected_yes));
             }
@@ -954,13 +961,13 @@ impl SlintHost {
                 ..
             }) => {
                 self.root.set_popup_open(true);
-                self.root.set_popup_message(super::text_language::caption(message.as_str()).into());
+                self.root.set_popup_message(super::text_language::told(message).into());
                 clear_popup_notes(&self.root, &self.popup_notes_new, &self.popup_notes_fixes);
                 self.was_popup_notes_key = None;
-                self.root.set_popup_accept_label(buttons[0].as_str().into());
-                self.root.set_popup_middle_label(buttons[1].as_str().into());
+                self.root.set_popup_accept_label(super::text_language::caption(&buttons[0]).into());
+                self.root.set_popup_middle_label(super::text_language::caption(&buttons[1]).into());
                 self.root
-                    .set_popup_cancel_label(buttons[2].as_str().into());
+                    .set_popup_cancel_label(super::text_language::caption(&buttons[2]).into());
                 self.root.set_popup_selected_button(*selected as i32);
             }
             // One to three answers in the box's own order: the first, then a middle one when
@@ -972,16 +979,16 @@ impl SlintHost {
                 selected,
                 ..
             }) => {
-                let label = |i: usize| buttons.get(i).map(String::as_str).unwrap_or("");
+                let label = |i: usize| super::text_language::caption(buttons.get(i).map_or("", String::as_str));
                 self.root.set_popup_open(true);
-                self.root.set_popup_message(super::text_language::caption(message.as_str()).into());
+                self.root.set_popup_message(super::text_language::told(message).into());
                 if let Some(notes) = notes {
                     let new_rows: Vec<slint::SharedString> = notes.new_items.iter().map(|s| s.as_str().into()).collect();
                     let fix_rows: Vec<slint::SharedString> = notes.fix_items.iter().map(|s| s.as_str().into()).collect();
-                    self.root.set_popup_notes_title(notes.title.as_str().into());
+                    self.root.set_popup_notes_title(super::text_language::told(&notes.title).into());
                     sync_rows(&self.popup_notes_new, &new_rows);
                     sync_rows(&self.popup_notes_fixes, &fix_rows);
-                    self.root.set_popup_notes_footer(notes.footer.as_str().into());
+                    self.root.set_popup_notes_footer(super::text_language::told(&notes.footer).into());
                     if self.was_popup_notes_key.as_deref() != Some(notes.title.as_str()) {
                         self.was_popup_notes_key = Some(notes.title.clone());
                         self.root.set_popup_scroll_delta(0.0);

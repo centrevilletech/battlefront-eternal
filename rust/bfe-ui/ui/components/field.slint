@@ -211,7 +211,7 @@ export component SelectField inherits Interaction {
         x: 0px; y: 0px; width: 0px; height: 0px;
         for choice in root.choices: Text {
             opacity: 0;
-            text: root.uppercase ? choice.to-uppercase() : choice;
+            text: root.uppercase ? Theme.upper(choice) : choice;
             font-family: Theme.font-family;
             font-size: root.font-size;
             font-weight: 700;
@@ -224,7 +224,7 @@ export component SelectField inherits Interaction {
         width: parent.width - root.inset - root.arrow-room;
         height: parent.height;
         text: root.current-index >= 0 && root.current-index < root.choices.length
-            ? (root.uppercase ? root.choices[root.current-index].to-uppercase() : root.choices[root.current-index])
+            ? (root.uppercase ? Theme.upper(root.choices[root.current-index]) : root.choices[root.current-index])
             : "";
         font-family: Theme.font-family;
         font-size: root.font-size;

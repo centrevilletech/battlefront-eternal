@@ -171,10 +171,10 @@ impl SitOut {
         if self.why == Why::Spectator {
             if let Some(board) = &self.client.lobby.board {
                 if let [first, second, ..] = board.teams.as_slice() {
-                    return format!("{} {}   {} {}   [F6] Play", first.label, first.score, second.label, second.score);
+                    return format!("{} {}   {} {}   {}", say(&first.label), first.score, say(&second.label), second.score, say("[F6] Play"));
                 }
             }
-            return "Spectating scores   [F6] Play".into();
+            return say("Spectating scores   [F6] Play");
         }
         let line = format_message(
             self.client.game(),
@@ -216,9 +216,7 @@ impl SitOut {
         if let Some(difference) = &self.difference {
             return difference_notice(difference);
         }
-        format!(
-            "Your copy of {game} was prepared differently from this server's. Check or repair your content below, prepare again from your game copy, or import a matching content pack."
-        )
+        bfe_render::say!("Your copy of {game} was prepared differently from this server's. Check or repair your content below, prepare again from your game copy, or import a matching content pack.", game = game)
     }
 }
 
@@ -240,7 +238,7 @@ fn mod_message(name: &str, announced: bool) -> String {
         name.to_string()
     };
     let next = if announced { "Next soon." } else { "Joining next." };
-    format!("SITTING OUT: needs mod {shown}. {next}")
+    bfe_render::say!("SITTING OUT: needs mod {shown}. {next}", shown = shown, next = say(next))
 }
 
 /// The needed mods the player does not hold ready.
@@ -315,8 +313,8 @@ fn panel_for(game: GameFamily, why: Why, reason: Option<Reason>, announced: bool
     let lacking: Vec<&NeededMod> = lacking(needs).collect();
     if matches!(why, Why::NoMap | Why::OtherData) && !lacking.is_empty() {
         let title = match lacking.as_slice() {
-            [one] => format!("This battle needs the mod {}", one.name),
-            _ => format!("This battle needs {} mods you do not have ready", lacking.len()),
+            [one] => bfe_render::say!("This battle needs the mod {name}", name = one.name),
+            _ => bfe_render::counted!("This battle needs {n} mods you do not have ready", "This battle needs {n} mod you do not have ready", lacking.len()),
         };
         let rows: Vec<String> = needs
             .iter()
@@ -327,25 +325,26 @@ fn panel_for(game: GameFamily, why: Why, reason: Option<Reason>, announced: bool
                     Held::NotPrepared => "installed, not prepared yet",
                     Held::Ready => "ready",
                 };
+                let held = say(held);
                 match needed.coming.as_deref().filter(|_| needed.held != Held::Ready) {
-                    Some(reason) => format!("{}: {held}. Coming: needs {reason}", needed.name),
+                    Some(reason) => bfe_render::say!("{name}: {held}. Coming: needs {reason}", name = needed.name, held = held, reason = say(reason)),
                     None => format!("{}: {held}", needed.name),
                 }
             })
             .collect();
-        let it = if lacking.len() == 1 { "it" } else { "them" };
+        let singular = lacking.len() == 1;
         let wait = if announced {
-            format!("The server's next battle starts soon: you join it if it does not need {it}.")
+            say(if singular { "The server's next battle starts soon: you join it if it does not need it." } else { "The server's next battle starts soon: you join it if it does not need them." })
         } else {
-            format!("Or wait here: you join the server's next battle that does not need {it}.")
+            say(if singular { "Or wait here: you join the server's next battle that does not need it." } else { "Or wait here: you join the server's next battle that does not need them." })
         };
         // Every lacking mod waits on a later client: nothing the player gets now plays it.
         let (action, key) = if lacking.iter().all(|needed| needed.coming.is_some()) {
-            (format!("Battlefront Eternal cannot load {it} yet. Press Enter for this server's mods."), "ENTER  Server's mods")
+            (say(if singular { "Battlefront Eternal cannot load it yet. Press Enter for this server's mods." } else { "Battlefront Eternal cannot load them yet. Press Enter for this server's mods." }), "ENTER  Server's mods")
         } else {
-            (format!("Press Enter for this server's mods: how to get {it}, then join."), "ENTER  Get mods")
+            (say(if singular { "Press Enter for this server's mods: how to get it, then join." } else { "Press Enter for this server's mods: how to get them, then join." }), "ENTER  Get mods")
         };
-        return Panel { title, text: format!("{}\n\n{action}\n{wait}", rows.join("\n")), keys: format!("{key}      {LEAVE}") };
+        return Panel { title, text: format!("{}\n\n{action}\n{wait}", rows.join("\n")), keys: format!("{}      {}", say(key), say(LEAVE)) };
     }
     let mismatch = matches!(why, Why::OtherData)
         || matches!((why, reason), (Why::NoMap, Some(Reason::ContentMismatch)));
@@ -354,17 +353,17 @@ fn panel_for(game: GameFamily, why: Why, reason: Option<Reason>, announced: bool
     }
     if mismatch {
         return Panel {
-            title: format!("Your {data} game data is not this server's"),
-            text: "Your copy was prepared differently from this server's. Check or repair it, prepare it again from your game copy, or import a matching content pack.".into(),
-            keys: format!("ENTER  Fix content      {LEAVE}"),
+            title: bfe_render::say!("Your {data} game data is not this server's", data = data),
+            text: say("Your copy was prepared differently from this server's. Check or repair it, prepare it again from your game copy, or import a matching content pack."),
+            keys: format!("{}      {}", say("ENTER  Fix content"), say(LEAVE)),
         };
     }
     let next = if announced { "The server's next battle starts soon." } else { "You join the server's next battle." };
     let (title, text) = match why {
-        Why::Unavailable => (format!("This version does not play {data}"), "You join the server's next battle of a game this version plays.".into()),
-        _ => (format!("You do not have this battle's {data} map"), format!("Prepare it from your game copy to play it. {next}")),
+        Why::Unavailable => (bfe_render::say!("This version does not play {data}", data = data), say("You join the server's next battle of a game this version plays.")),
+        _ => (bfe_render::say!("You do not have this battle's {data} map", data = data), bfe_render::say!("Prepare it from your game copy to play it. {next}", next = say(next))),
     };
-    Panel { title, text, keys: LEAVE.into() }
+    Panel { title, text, keys: say(LEAVE) }
 }
 
 fn format_message(
@@ -377,20 +376,20 @@ fn format_message(
     let mismatch = matches!(why, Why::OtherData)
         || matches!((why, notice_reason), (Why::NoMap, Some(Reason::ContentMismatch)));
     let why = match (why, notice_reason) {
-        (Why::Spectator, _) => return "Spectating scores   [F6] Play".into(),
-        (Why::Unavailable, _) => format!("{data} unavailable"),
-        (Why::OtherData, _) | (Why::NoMap, Some(Reason::ContentMismatch)) => format!("other {data} data"),
-        (Why::NoMap, _) => format!("no {data} map"),
+        (Why::Spectator, _) => return say("Spectating scores   [F6] Play"),
+        (Why::Unavailable, _) => bfe_render::say!("{data} unavailable", data = data),
+        (Why::OtherData, _) | (Why::NoMap, Some(Reason::ContentMismatch)) => bfe_render::say!("other {data} data", data = data),
+        (Why::NoMap, _) => bfe_render::say!("no {data} map", data = data),
     };
     if mismatch {
         let hint = match game {
             GameFamily::Swbf1 => "[C] Content",
             GameFamily::Swbf2 => "[C] Fix content",
         };
-        return format!("SITTING OUT: {why}. {hint}");
+        return bfe_render::say!("SITTING OUT: {why}. {hint}", why = why, hint = say(hint));
     }
     let next = if announced { "Next soon." } else { "Joining next." };
-    format!("SITTING OUT: {why}. {next}")
+    bfe_render::say!("SITTING OUT: {why}. {next}", why = why, next = say(next))
 }
 
 #[cfg(test)]

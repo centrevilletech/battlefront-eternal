@@ -30,6 +30,13 @@ pub(in crate::app::battle) struct Feed {
     hero: Option<(usize, String)>,
 }
 
+impl Feed {
+    pub(super) fn refresh_language(&mut self) {
+        self.admitted = false;
+        self.objectives = (0, 0);
+    }
+}
+
 /// What the hero's row did this frame, for the launcher's picked class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum HeroRow {
@@ -54,6 +61,14 @@ pub(super) fn hero_row(
 ) -> HeroRow {
     let wanted = row.as_ref().map(|(entry, _)| (side, entry.class_name.clone()));
     if *shown == wanted {
+        // A language switch rebuilds the roster from admission. Restore a continuing
+        // offer with its current label without announcing it or changing the selection.
+        if let Some((entry, id)) = row {
+            if rosters[side].last().is_none_or(|last| last.class_name != entry.class_name) {
+                rosters[side].push(SpawnClassEntry { eligible: true, ..entry });
+                ids[side].push(id);
+            }
+        }
         return HeroRow::Unchanged;
     }
     let mut out = HeroRow::Unchanged;
@@ -316,8 +331,9 @@ impl Live {
             for (side, facts) in port.teams.iter_mut().enumerate() {
                 facts.objectives.clear();
                 for o in observed.objectives.iter().filter(|o| o.team <= 0 || o.team == side as i32 + 1) {
-                    let text = self.screens.catalog.localized(&o.key).unwrap_or(&o.key);
-                    facts.objectives.push(text.trim().to_uppercase());
+                    let text = self.screens.catalog.localized(&o.key)
+                        .unwrap_or_else(|| bfe_render::hud_model2::captions::caption(&o.key));
+                    facts.objectives.push(bfe_render::hud_model2::message::uppercase(text.trim()));
                 }
             }
         }
@@ -328,12 +344,12 @@ impl Live {
     fn admit_launcher(&mut self, port: &mut LiveSpawnPort, observed: &Observation, hud: &Hud) {
         self.feed.admitted = true;
         self.prepare_team_labels(observed);
-        let text = |key, fallback| self.screens.catalog.localized(key).unwrap_or(fallback).trim().to_owned();
+        let text = |key, fallback| self.screens.catalog.preferred(key).unwrap_or_else(|| bfe_render::hud_model2::captions::caption(fallback)).trim().to_owned();
         port.mission.closed_note = text(FULL_LINE, "Too many units already!");
         port.mission.ready_note = text(READY_LINE, "Change Unit or Spawn Point");
-        port.mission.point_note = text("155ab074", "Get %d more points to unlock!");
-        port.mission.unit_note = text("ecf8496f", "Unit Count: %d");
-        port.mission.maximum_note = text("cb22a09f", "Unit Count: %d  Max: %d");
+        port.mission.point_note = text("155ab074", "");
+        port.mission.unit_note = text("ecf8496f", "");
+        port.mission.maximum_note = text("cb22a09f", "");
         let labels = self.team_labels.clone().unwrap_or_default();
         for (side, admitted) in observed.admission.teams.iter().enumerate() {
             let roster = &mut port.rosters[side];
@@ -618,6 +634,18 @@ mod tests {
         // Frame after frame while the offer is open: nothing more is added.
         assert_eq!(hero_row(&mut rosters, &mut ids, &mut shown, 0, hero()), HeroRow::Unchanged);
         assert_eq!(rosters[0].len(), 3);
+        // A language change rebuilds the listed classes, but is not another award.
+        let mut feed = Feed { admitted: true, hero: shown.take(), ..Default::default() };
+        feed.refresh_language();
+        assert!(!feed.admitted);
+        rosters[0].truncate(2);
+        ids[0].truncate(2);
+        let (mut entry, id) = hero().unwrap();
+        entry.display_name = "Gardien".into();
+        assert_eq!(hero_row(&mut rosters, &mut ids, &mut feed.hero, 0, Some((entry, id))), HeroRow::Unchanged);
+        assert_eq!(rosters[0][2].display_name, "Gardien");
+        assert_eq!(ids[0], [11, 12, 19]);
+        shown = feed.hero;
         // Taken, declined or past its 30 s: the row goes.
         assert_eq!(hero_row(&mut rosters, &mut ids, &mut shown, 0, None), HeroRow::Gone);
         assert_eq!((rosters[0].len(), ids[0].len(), shown.is_none()), (2, 2, true));

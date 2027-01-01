@@ -6,6 +6,8 @@
 //! what is only printed is lost there. The player reads what happened in plain words and where
 //! the details are; the details go to `battle-errors.log` beside the preparation's log.
 
+use bfe_render::{hud_model2::message::told, say};
+use super::text_language::caption;
 use std::io::Write;
 use std::path::Path;
 
@@ -76,7 +78,6 @@ const PREPARED_FILES: &str = "Some prepared files may be missing, damaged or out
 
 /// `opening` and the advice for unreadable files, both in the menus' language: it names their buttons.
 fn prepared_message(opening: &str, name: &str) -> String {
-    use super::text_language::caption;
     format!("{} {}", caption(opening).replace("{name}", name), caption(PREPARED_FILES))
 }
 
@@ -87,10 +88,11 @@ const GRAPHICS: &str = "the graphics driver of this computer refused part of the
 /// a battle this version really does not play.
 pub fn battle_message(fault: Fault, name: &str) -> String {
     match fault {
-        Fault::Graphics => format!("{name} could not start: {GRAPHICS}"),
+        Fault::Graphics => say!("{name} could not start: {graphics}", name = name, graphics = caption(GRAPHICS)),
         Fault::PreparedFiles => prepared_message("{name} could not start.", name),
-        Fault::Other => format!(
-            "{name} could not start. Try again. If it happens again, please report it with the latest entry in battle-errors.log from {LOGS}."
+        Fault::Other => say!(
+            "{name} could not start. Try again. If it happens again, please report it with the latest entry in battle-errors.log from {logs}.",
+            name = name, logs = caption(LOGS)
         ),
     }
 }
@@ -99,10 +101,20 @@ pub fn battle_message(fault: Fault, name: &str) -> String {
 /// refusal (it is full, the battle ended) is words already and is shown; a driver's is not.
 pub fn join_message(fault: Fault, error: &str) -> String {
     match fault {
-        Fault::Graphics => format!("The battle could not start: {GRAPHICS}"),
+        Fault::Graphics => say!("The battle could not start: {graphics}", graphics = caption(GRAPHICS)),
         Fault::PreparedFiles => prepared_message("Could not join the battle.", ""),
-        Fault::Other => format!("Could not join the battle: {error}"),
+        Fault::Other => say!("Could not join the battle: {error}", error = told(error)),
     }
+}
+
+pub(super) fn disconnected(reason: &str) -> String {
+    let shown = told(reason);
+    // A newer server can report a protocol error this build has never seen. Give
+    // the player a translated explanation, then keep the exact diagnostic.
+    if shown == reason && super::text_language::code() != "en" {
+        return format!("{}\n{reason}", caption("The connection to the server closed."));
+    }
+    say!("DISCONNECTED: {reason}", reason = shown)
 }
 
 /// The log folder as a player finds it. A Windows player asked for it had no way to it.
@@ -116,9 +128,9 @@ const LOGS: &str = if cfg!(windows) {
 /// of the driver (the error itself is in the log).
 pub fn stopped_message(fault: Fault) -> String {
     match fault {
-        Fault::Graphics => format!("The battle stopped: {GRAPHICS}"),
+        Fault::Graphics => say!("The battle stopped: {graphics}", graphics = caption(GRAPHICS)),
         Fault::PreparedFiles => prepared_message("The battle stopped.", ""),
-        Fault::Other => format!("The battle stopped because of a fault in Battlefront Eternal. The reason is saved in {LOGS}. Please report it with the files battle-errors.log and client.log."),
+        Fault::Other => say!("The battle stopped because of a fault in Battlefront Eternal. The reason is saved in {logs}. Please report it with the files battle-errors.log and client.log.", logs = caption(LOGS)),
     }
 }
 

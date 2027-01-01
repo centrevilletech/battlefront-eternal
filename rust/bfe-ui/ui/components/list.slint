@@ -57,7 +57,7 @@ export component PageListRow inherits Interaction {
             y: 0px; width: max(0px, parent.width - 2 * self.x); height: parent.height;
             Text {
                 x: 0px; y: 1px; width: parent.width; height: parent.height * 0.56;
-                text: root.uppercase ? root.cells[1].to-uppercase() : root.cells[1];
+                text: root.uppercase ? Theme.upper(root.cells[1]) : root.cells[1];
                 font-family: Theme.font-family;
                 font-size: min(Theme.list-font-size, max(9px, parent.height * 0.34));
                 font-weight: 700;
@@ -68,7 +68,7 @@ export component PageListRow inherits Interaction {
             }
             Text {
                 x: 0px; y: parent.height * 0.54; width: parent.width; height: parent.height * 0.44;
-                text: (root.cells[0] + " · " + root.cells[2] + " · " + root.cells[3] + (root.badge != "" ? " · " + root.badge : "")).to-uppercase();
+                text: Theme.upper(root.cells[0] + " · " + root.cells[2] + " · " + root.cells[3] + (root.badge != "" ? " · " + root.badge : ""));
                 font-family: Theme.font-family;
                 font-size: max(8px, parent.height * 0.28);
                 font-weight: 700;
@@ -83,7 +83,7 @@ export component PageListRow inherits Interaction {
             x: Theme.label-inset - 4px; y: 0px; width: max(0px, parent.width - (Theme.label-inset - 4px) - 4px); height: parent.height;
             Text {
                 x: 0px; y: 0px; width: parent.width; height: parent.height * 0.44;
-                text: (root.cells[0] + (root.cells.length > 1 ? "  " + root.cells[1] : "")).to-uppercase();
+                text: Theme.upper(root.cells[0] + (root.cells.length > 1 ? "  " + root.cells[1] : ""));
                 font-family: Theme.font-family;
                 font-size: min(Theme.list-font-size, max(9px, parent.height * 0.32));
                 font-weight: 700;
@@ -94,7 +94,7 @@ export component PageListRow inherits Interaction {
             }
             badge-natural := Text {
                 visible: false;
-                text: root.badge.to-uppercase();
+                text: Theme.upper(root.badge);
                 font-family: Theme.font-family;
                 font-size: 0.68 * Theme.list-font-size;
                 font-weight: 700;
@@ -132,7 +132,7 @@ export component PageListRow inherits Interaction {
                 // Column weights decide the widths, not the text's own size.
                 preferred-width: 0px;
                 horizontal-stretch: index < root.columns.length ? root.columns[index] : 1;
-                text: root.uppercase ? cell.to-uppercase() : cell;
+                text: root.uppercase ? Theme.upper(cell) : cell;
                 font-family: Theme.font-family;
                 font-size: Theme.list-font-size;
                 font-weight: 700;
@@ -156,7 +156,7 @@ export component PageListRow inherits Interaction {
                     badge1 := Text {
                         x: 0px; y: 0px; width: parent.width; height: parent.height;
                         overflow: elide;
-                        text: root.badge-first.to-uppercase();
+                        text: Theme.upper(root.badge-first);
                         font-family: Theme.font-family;
                         font-size: 0.72 * Theme.list-font-size;
                         font-weight: 700;
@@ -175,7 +175,7 @@ export component PageListRow inherits Interaction {
                     opacity: 0.85;
                     badge2 := Text {
                         x: 0px; y: 0px; width: parent.width; height: parent.height;
-                        text: root.badge-second.to-uppercase();
+                        text: Theme.upper(root.badge-second);
                         font-family: Theme.font-family;
                         font-size: 0.72 * Theme.list-font-size;
                         font-weight: 700;

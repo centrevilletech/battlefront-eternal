@@ -235,6 +235,9 @@ pub struct HudModel {
     pub batch: Batch,
     pub assets: Vec<Asset>,
     pub texts: Vec<Vec<u16>>,
+    // Only authored labels have a translation source. Player names never enter this list.
+    captions: Vec<(usize, String, bool)>,
+    language: usize,
     pub fonts: [Font; 4],
     pub time: f64,
     weapon_fader: Fader,
@@ -301,6 +304,8 @@ impl HudModel {
             batch: Batch::new(),
             assets: vec![Asset::default(); 4096],
             texts: vec![vec![]],
+            captions: Vec::new(),
+            language: crate::hud_model2::language::active().index(),
             fonts: std::array::from_fn(|_| Font::default()),
             time: 0.,
             weapon_fader: Fader::default(),
@@ -365,12 +370,33 @@ impl HudModel {
     pub fn add_text(&mut self, text: &str, uppercase: bool) -> u32 {
         let id = self.texts.len();
         self.texts.push(if uppercase {
-            text.to_uppercase().encode_utf16().collect()
+            crate::hud_model2::message::uppercase(text).encode_utf16().collect()
         } else {
             text.encode_utf16().collect()
         });
         id as u32
     }
+    pub fn add_caption(&mut self, english: &str, uppercase: bool) -> u32 {
+        let label = crate::hud_model2::captions::post_name(english);
+        let id = self.add_text(&label, uppercase);
+        self.captions.push((id as usize, english.to_owned(), uppercase));
+        id
+    }
+
+    pub fn refresh_captions(&mut self) -> bool {
+        let language = crate::hud_model2::language::active();
+        if self.language == language.index() { return false; }
+        self.language = language.index();
+        for (id, english, uppercase) in &self.captions {
+            let text = crate::hud_model2::captions::post_name(english);
+            let out = &mut self.texts[*id];
+            out.clear();
+            if *uppercase { out.extend(crate::hud_model2::message::uppercase(&text).encode_utf16()); }
+            else { out.extend(text.encode_utf16()); }
+        }
+        true
+    }
+
     pub fn asset(&self, id: u32) -> Asset {
         self.assets.get(id as usize).copied().unwrap_or_default()
     }
@@ -626,10 +652,16 @@ impl HudModel {
             let mut i = 0;
             let mut arg = 0;
             while i < text.len() && message.len < 512 {
-                if i + 1 < text.len() && text[i] == 37 && text[i + 1] == 83 {
-                    let id = if kind < 2 || arg > 0 { victim } else { killer };
+                // Accept the game's %S as well as reorderable catalogue fields.
+                let field = match text[i] {
+                    123 if text[i..].iter().copied().take(8).eq("{killer}".encode_utf16()) => Some((killer, 8)),
+                    123 if text[i..].iter().copied().take(8).eq("{victim}".encode_utf16()) => Some((victim, 8)),
+                    37 if text.get(i + 1) == Some(&83) => Some((if kind < 2 || arg > 0 { victim } else { killer }, 2)),
+                    _ => None,
+                };
+                if let Some((id, len)) = field {
                     arg += 1;
-                    i += 2;
+                    i += len;
                     if let Some(name) = self.texts.get(id) {
                         for &ch in name {
                             if message.len == 512 {
@@ -895,7 +927,7 @@ impl HudModel {
         if self.banner == 0 {
             return;
         }
-        if self.texture(self.banner_picture) != 0 {
+        if self.language == 0 && self.texture(self.banner_picture) != 0 {
             let (uv, color) = if self.banner_defeat {
                 ([0., 0.5, 1., 1.], END_DEFEAT)
             } else {

@@ -156,14 +156,7 @@ impl Stage {
         theme.set_viewport_width(w as f32);
         theme.set_viewport_height(h as f32);
         theme.set_scale_factor(1.0);
-        // Flip the language flags so localized bindings recompute even when lang == 0.
-        theme.set_german_text(false);
-        theme.set_french_text(false);
-        if lang == 1 {
-            theme.set_german_text(true);
-        } else if lang == 2 {
-            theme.set_french_text(true);
-        }
+        theme.set_text_language(["en", "de", "fr"][lang as usize].into());
         let idx = match look {
             "bf1" => 0,
             "bf2" => 1,
@@ -175,12 +168,10 @@ impl Stage {
 
     fn refresh_localized(&self) {
         let theme = self.ui.global::<Theme>();
-        let g = theme.get_german_text();
-        let f = theme.get_french_text();
-        let has_ov = self.override_key.borrow().is_some();
-        // Theme.localized() only calls localized-label when french-text || german-text.
-        theme.set_french_text(!f);
-        theme.set_french_text(f || (has_ov && !g));
+        let tag = ["en", "de", "fr"][self.lang.get() as usize];
+        let synthetic = self.override_key.borrow().is_some() && tag == "en";
+        theme.set_text_language("".into());
+        theme.set_text_language(if synthetic { "test" } else { tag }.into());
     }
 
     fn settle(&self) {

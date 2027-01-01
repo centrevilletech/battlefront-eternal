@@ -8,6 +8,8 @@
 //! is never interrupted.
 
 use super::first_run::{SetupProgress, SetupView};
+use super::text_language::told;
+use bfe_render::hud_model2::message::uppercase;
 use bfe_desktop::update::handoff::UpdaterContext;
 use bfe_desktop::update::service::{
     display_version, read_notes_beside, Phase, ReleaseNotes, Status, UpdateService, AFTER_UPDATE_ENV,
@@ -285,11 +287,11 @@ impl UpdateUi {
             Phase::Downloading if self.status.elsewhere => (0., "DOWNLOADING IN ANOTHER WINDOW OF THE GAME".to_string(), String::new()),
             Phase::Downloading => (
                 if progress.total > 0 { progress.done as f64 / progress.total as f64 } else { 0. },
-                format!("DOWNLOADING {} OF {}", megabytes(progress.done), megabytes(progress.total)),
-                progress.seconds_left.map(|s| format!("ABOUT {} LEFT", duration_words(s))).unwrap_or_default(),
+                say!("DOWNLOADING {done} OF {total}", done = megabytes(progress.done), total = megabytes(progress.total)),
+                progress.seconds_left.map(|s| say!("ABOUT {time} LEFT", time = told(&duration_words(s)))).unwrap_or_default(),
             ),
             Phase::Verifying => (0.999, "CHECKING THE FILES".to_string(), String::new()),
-            Phase::Ready if self.restarting() => (1., format!("STARTING {}", target.to_uppercase()), String::new()),
+            Phase::Ready if self.restarting() => (1., say!("STARTING {version}", version = target.to_uppercase()), String::new()),
             Phase::Ready => (1., "READY".to_string(), String::new()),
             // Paused: the bar stays where the download stopped.
             _ => (
@@ -299,11 +301,9 @@ impl UpdateUi {
             ),
         };
         let mut detail = if self.compact {
-            format!("{target} downloads now and starts by itself. Your settings and game files stay as they are.")
+            say!("{version} downloads now and starts by itself. Your settings and game files stay as they are.", version = target)
         } else {
-            format!(
-                "{target} of Battlefront Eternal is out. It downloads now and the game starts it by itself in a moment. Your settings, profiles and game files stay as they are."
-            )
+            say!("{version} of Battlefront Eternal is out. It downloads now and the game starts it by itself in a moment. Your settings, profiles and game files stay as they are.", version = target)
         };
         if self.status.refreshes_content {
             detail.push_str(" After the update the prepared game data is refreshed once; the game says when.");
@@ -314,7 +314,7 @@ impl UpdateUi {
         let notes = if self.compact { ReleaseNotes::default() } else { self.status.notes.clone() };
         SetupView {
             busy: false,
-            title: format!("UPDATING TO {}", target.to_uppercase()),
+            title: say!("UPDATING TO {version}", version = target.to_uppercase()),
             detail,
             progress: Some(SetupProgress {
                 fraction: fraction.clamp(0., 1.),
@@ -324,10 +324,10 @@ impl UpdateUi {
                 show_phases: false,
                 estimating: self.status.phase == Phase::Downloading && progress.total == 0,
             }),
-            release_notes_title: if notes.is_empty() { String::new() } else { format!("NEW IN {}", target.to_uppercase()) },
+            release_notes_title: if notes.is_empty() { String::new() } else { say!("NEW IN {version}", version = target.to_uppercase()) },
             release_notes_new: notes.new,
             release_notes_fixes: notes.fixes,
-            actions: if self.restarting() { Vec::new() } else { vec![format!("PLAY {} NOW", running.to_uppercase())] },
+            actions: if self.restarting() { Vec::new() } else { vec![say!("PLAY {version} NOW", version = running.to_uppercase())] },
             error: matches!(self.status.phase, Phase::Failed | Phase::CannotInstall),
             ..Default::default()
         }
@@ -339,7 +339,7 @@ impl UpdateUi {
     pub(super) fn menu_line(&mut self) -> &str {
         let progress = self.service.progress();
         // Whole megabytes: the line changes a few times a second at most.
-        let key = (self.seen, progress.done / (1024 * 1024), u32::from(self.offered == self.status.target));
+        let key = (self.seen, progress.done / (1024 * 1024), u32::from(self.offered == self.status.target) + 2 * bfe_render::hud_model2::language::active().index() as u32);
         if key != self.line_key {
             self.line_key = key;
             self.line = self.describe(true);
@@ -357,21 +357,17 @@ impl UpdateUi {
             Phase::Off => "AUTOMATIC UPDATES ARE OFF".to_string(),
             Phase::Checking => "CHECKING FOR UPDATES".to_string(),
             Phase::UpToDate => "UP TO DATE".to_string(),
-            Phase::Waiting => format!("{target} DOWNLOADS AFTER THE BATTLE"),
-            Phase::Downloading if s.elsewhere => format!("{target} IS DOWNLOADING IN ANOTHER WINDOW"),
-            Phase::Downloading => format!(
-                "DOWNLOADING {target}: {} OF {}",
-                megabytes(progress.done),
-                megabytes(progress.total)
-            ),
-            Phase::Verifying => format!("CHECKING {target}"),
-            Phase::Ready if self.offered == s.target && short => format!("{target} IS READY: IT STARTS NEXT TIME"),
-            Phase::Ready => format!("{target} IS READY: RESTART TO UPDATE"),
+            Phase::Waiting => say!("{version} DOWNLOADS AFTER THE BATTLE", version = target),
+            Phase::Downloading if s.elsewhere => say!("{version} IS DOWNLOADING IN ANOTHER WINDOW", version = target),
+            Phase::Downloading => say!("DOWNLOADING {version}: {done} OF {total}", version = target, done = megabytes(progress.done), total = megabytes(progress.total)),
+            Phase::Verifying => say!("CHECKING {version}", version = target),
+            Phase::Ready if self.offered == s.target && short => say!("{version} IS READY: IT STARTS NEXT TIME", version = target),
+            Phase::Ready => say!("{version} IS READY: RESTART TO UPDATE", version = target),
             Phase::Failed if short => "UPDATE PAUSED: IT IS TRIED AGAIN BY ITSELF".to_string(),
             Phase::CannotInstall if short => "UPDATES CANNOT INSTALL: SEE OPTIONS, UPDATES".to_string(),
-            Phase::PackageManaged if s.launcher_managed => format!("{target} IS OUT: UPDATE IN YOUR LAUNCHER"),
-            Phase::PackageManaged if short => format!("{target} IS OUT: USE PACKAGE MANAGER"),
-            Phase::PackageManaged => format!("{target} IS OUT: UPDATE VIA PACKAGE MANAGER"),
+            Phase::PackageManaged if s.launcher_managed => say!("{version} IS OUT: UPDATE IN YOUR LAUNCHER", version = target),
+            Phase::PackageManaged if short => say!("{version} IS OUT: USE PACKAGE MANAGER", version = target),
+            Phase::PackageManaged => say!("{version} IS OUT: UPDATE VIA PACKAGE MANAGER", version = target),
             Phase::Failed | Phase::CannotInstall => "PAUSED".to_string(),
         }
     }
@@ -385,7 +381,7 @@ impl UpdateUi {
         }
         if let Some(notes) = self.whats_new.take() {
             record_shown(&self.user_data, &self.status.running);
-            let title = format!("NEW IN {}", display_version(&self.status.running).to_uppercase());
+            let title = say!("NEW IN {version}", version = display_version(&self.status.running).to_uppercase());
             let message = plain_notes_message(&title, &notes, None);
             let structured = popup_notes(title, &notes, String::new());
             return Some(PopupState::Choice {
@@ -399,7 +395,7 @@ impl UpdateUi {
         if self.status.phase == Phase::Ready && self.asked != self.status.target && self.join_after.is_none() && self.join_offer.is_none() {
             self.asked = self.status.target.clone();
             let target = display_version(&self.status.target);
-            let title = format!("{} IS READY", target.to_uppercase());
+            let title = say!("{version} IS READY", version = target.to_uppercase());
             let mut footer = if self.compact {
                 "Restart to update (a few seconds). Or play on: it starts by itself next time.".to_string()
             } else {
@@ -620,7 +616,7 @@ impl UpdateUi {
         let checked = match s.checked {
             Some(at) => ago(at.elapsed()),
             None if s.phase == Phase::Checking => "NOW".to_string(),
-            None => "NOT YET".to_string(),
+            None => super::text_language::caption_in("LAST CHECKED", "NOT YET"),
         };
         rows.push(OptionRow::info("checked", "LAST CHECKED", &checked));
         if s.phase == Phase::Ready {
@@ -628,21 +624,15 @@ impl UpdateUi {
             if s.refreshes_content {
                 note.push_str(". THE PREPARED GAME DATA IS REFRESHED ONCE AFTERWARDS");
             }
-            rows.push(OptionRow::action("restart", "RESTART NOW", &format!("START {target}"), &note, "update-restart"));
+            rows.push(OptionRow::action("restart", "RESTART NOW", &say!("START {version}", version = target), &note, "update-restart"));
         }
         let note = match s.phase {
-            Phase::Failed | Phase::CannotInstall | Phase::PackageManaged => s.line.to_uppercase(),
-            _ if !s.set_aside.is_empty() => format!(
-                "{} DID NOT START ON THIS COMPUTER AND WAS SET ASIDE. THE NEXT VERSION INSTALLS AS USUAL",
-                display_version(&s.set_aside).to_uppercase()
-            ),
-            _ if !s.not_yet_here.is_empty() => format!(
-                "{} IS OUT; ITS BUILD FOR THIS COMPUTER IS ON ITS WAY AND INSTALLS BY ITSELF",
-                display_version(&s.not_yet_here).to_uppercase()
-            ),
+            Phase::Failed | Phase::CannotInstall | Phase::PackageManaged => uppercase(&told(&s.line)),
+            _ if !s.set_aside.is_empty() => say!("{version} DID NOT START ON THIS COMPUTER AND WAS SET ASIDE. THE NEXT VERSION INSTALLS AS USUAL", version = display_version(&s.set_aside).to_uppercase()),
+            _ if !s.not_yet_here.is_empty() => say!("{version} IS OUT; ITS BUILD FOR THIS COMPUTER IS ON ITS WAY AND INSTALLS BY ITSELF", version = display_version(&s.not_yet_here).to_uppercase()),
             _ => "LOOKS FOR A NEW VERSION NOW".to_string(),
         };
-        rows.push(OptionRow::action("check", "CHECK NOW", "CHECK", &note, "update-check"));
+        rows.push(OptionRow::action("check", "CHECK NOW", &super::text_language::caption_in("BUTTON", "CHECK"), &note, "update-check"));
         let automatic_note = if s.launcher_managed {
             if automatic {
                 "THE GAME CHECKS FOR NEW VERSIONS AT START AND EVERY HALF HOUR; INSTALL UPDATES IN THE LAUNCHER THAT STARTED THE GAME"
@@ -681,10 +671,10 @@ impl UpdateUi {
     pub(super) fn options_notes(&self) -> Option<(String, ReleaseNotes)> {
         let s = &self.status;
         if !s.target.is_empty() && !s.notes.is_empty() {
-            return Some((format!("NEW IN {}", display_version(&s.target).to_uppercase()), s.notes.clone()));
+            return Some((say!("NEW IN {version}", version = display_version(&s.target).to_uppercase()), s.notes.clone()));
         }
         if s.target.is_empty() && !s.running.is_empty() && !self.own_notes.is_empty() {
-            return Some((format!("NEW IN {}", display_version(&s.running).to_uppercase()), self.own_notes.clone()));
+            return Some((say!("NEW IN {version}", version = display_version(&s.running).to_uppercase()), self.own_notes.clone()));
         }
         None
     }
@@ -780,8 +770,8 @@ fn ago(elapsed: Duration) -> String {
     let minutes = elapsed.as_secs() / 60;
     match minutes {
         0 => "JUST NOW".to_string(),
-        1..=89 => format!("{minutes} MIN AGO"),
-        _ => format!("{} H AGO", minutes / 60),
+        1..=89 => say!("{n} MIN AGO", n = minutes),
+        _ => say!("{n} H AGO", n = minutes / 60),
     }
 }
 

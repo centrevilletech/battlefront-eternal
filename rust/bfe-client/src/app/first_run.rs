@@ -1,6 +1,7 @@
 //! First-run choices and preflight checks: whether to ask before preparing,
 //! checks of a chosen copy, and the setup screen's state text.
-use super::text_language::caption;
+use super::text_language::{caption, told};
+use bfe_render::hud_model2::message::{listed, sentences, uppercase};
 use super::settings::{
     application_resources, current_arch_str, current_platform_str, AppSettingsStore,
 };
@@ -132,13 +133,10 @@ pub fn failure_message_for(
             .collect();
         if !conflicts.is_empty() {
             let dir = bfe_content::layout::family_dir(target, family);
-            lines.push(format!("Preparation could not verify these files or folders in {} and left them in place.", dir.display()));
+            lines.push(say!("Preparation could not verify these files or folders in {folder} and left them in place.", folder = dir.display()));
             lines.extend(conflicts.iter().take(3).map(|name| name.to_string()));
             if conflicts.len() > 3 {
-                lines.push(format!(
-                    "and {} more. SHOW DETAILS lists recent files. Choose OPEN LOG FOLDER for the full list in prepare.log.",
-                    conflicts.len() - 3
-                ));
+                lines.push(say!("and {n} more. SHOW DETAILS lists recent files. Choose OPEN LOG FOLDER for the full list in prepare.log.", n = conflicts.len() - 3));
             }
             lines.push("Move the listed files or folders to a backup outside the prepared folder, then choose TRY AGAIN.".into());
         }
@@ -150,7 +148,7 @@ pub fn failure_message_for(
             .filter_map(Value::as_str)
             .collect::<Vec<_>>()
             .join(", ");
-        let missing = format!("Some of the tools preparation needs are missing ({names}). See the preparation log for details.");
+        let missing = say!("Some of the tools preparation needs are missing ({names}). See the preparation log for details.", names);
         if lines.is_empty() {
             return missing;
         }
@@ -160,7 +158,7 @@ pub fn failure_message_for(
         if !lines.is_empty() {
             return lines.join("\n");
         }
-        return snapshot.error.clone().unwrap_or_else(|| "Game data could not be fully updated. Retry preparation before playing. See the preparation log for details.".into());
+        return snapshot.error.as_deref().map(told).unwrap_or_else(|| "Game data could not be fully updated. Retry preparation before playing. See the preparation log for details.".into());
     }
     // Whose fault each failure most likely is, as the tools say it (`cause`): the copy's (a file
     // of the game is missing, cut or unreadable), this computer's (no room, a file held by
@@ -187,21 +185,21 @@ pub fn failure_message_for(
         let key = item["key"].as_str().or_else(|| item["id"].as_str()).unwrap_or("");
         let label = item["label"].as_str().filter(|label| !label.is_empty()).unwrap_or(key);
         let mut name = if label != key && !key.is_empty() {
-            format!("{label} ({key})")
+            format!("{} ({key})", told(label))
         } else if label.is_empty() {
-            "Game data".into()
+            caption("Game data").into()
         } else {
-            label.into()
+            told(label)
         };
         let reason = item["reason"].as_str().or_else(|| item["error"].as_str());
         if let Some(reason) = reason.filter(|r| !r.is_empty()) {
             name.push_str(": ");
-            name.push_str(reason);
+            name.push_str(&told(reason));
         }
         lines.push(name);
     }
     if failures.len() > 3 {
-        lines.push(format!("and {} more", failures.len() - 3));
+        lines.push(say!("and {n} more", n = failures.len() - 3));
     }
     match blame {
         Blame::Copy => {
@@ -482,11 +480,11 @@ impl Setup {
         } else {
             still_to_come(second, self.enhanced_sound)
         };
-        [
+        sentences([
             "Battlefront Eternal prepares the maps, armies and menus first. How long this takes depends on your computer: the next screen shows the time left.",
             later,
             "Your installation stays unchanged.",
-        ].map(caption).join(" ")
+        ].map(caption))
     }
     /// The bytes a preparation of `family` is expected to write.
     pub fn expected_bytes(&self, family: bfe_family::GameFamily) -> f64 {
@@ -1004,19 +1002,12 @@ impl Setup {
                 ("Everything preparation needs is there.".into(), "good")
             } else if unchecked {
                 (
-                    check["problems"][0]["message"]
-                        .as_str()
-                        .unwrap_or("The check couldn't run.")
-                        .into(),
+                    told(check["problems"][0]["message"].as_str().unwrap_or("The check couldn't run.")),
                     "unchecked",
                 )
             } else {
                 let n = check["problems"].as_array().map_or(0, Vec::len);
-                let text = if n == 1 {
-                    "A problem found.".into()
-                } else {
-                    format!("{n} problems found.")
-                };
+                let text = counted!("{n} problems found.", "A problem found.", n);
                 (text, "bad")
             }
         } else {
@@ -1037,7 +1028,7 @@ impl Setup {
                         }
                     }
                     if problems.len() > 6 {
-                        v.problems.push(format!("and {} more", problems.len() - 6));
+                        v.problems.push(say!("and {n} more", n = problems.len() - 6));
                     }
                 }
                 v.help = if self.copies.len() > 1 {
@@ -1105,26 +1096,16 @@ impl Setup {
                 v.title = "NOT ENOUGH DISK SPACE".into();
                 v.error = true;
                 let need = match (needed, free) {
-                    (Some(needed), Some(free)) if *started => format!(
-                        "The drive that holds the folder below filled up while {} was being prepared. It needs about {} in all, and {} is free now.",
-                        game_name(*game),
-                        size_text(*needed),
-                        size_text(*free)
-                    ),
-                    (Some(needed), Some(free)) => format!(
-                        "Preparing {} needs about {} free on the drive that holds the folder below, and {} is free.",
-                        game_name(*game),
-                        size_text(*needed),
-                        size_text(*free)
-                    ),
-                    _ => format!("The drive that holds the folder below filled up while {} was being prepared.", game_name(*game)),
+                    (Some(needed), Some(free)) if *started => say!("The drive that holds the folder below filled up while {game} was being prepared. It needs about {needed} in all, and {free} is free now.", game = game_name(*game), needed = size_text(*needed), free = size_text(*free)),
+                    (Some(needed), Some(free)) => say!("Preparing {game} needs about {needed} free on the drive that holds the folder below, and {free} is free.", game = game_name(*game), needed = size_text(*needed), free = size_text(*free)),
+                    _ => say!("The drive that holds the folder below filled up while {game} was being prepared.", game = game_name(*game)),
                 };
                 let kept = if *started {
                     "The work done so far is kept."
                 } else {
                     "Nothing was changed."
                 };
-                v.detail = format!("{need} {kept}");
+                v.detail = sentences([need.as_str(), caption(kept)]);
                 v.code = Some(folder.to_string_lossy().into_owned());
                 v.help = "Free some space on that drive (empty the trash, or remove files or programs you no longer need), then choose TRY AGAIN. Preparation continues where it stopped.".into();
             }
@@ -1136,15 +1117,10 @@ impl Setup {
                 v.help = "Check that the folder is not read-only and that it belongs to your user account, then choose TRY AGAIN. Your game folder is not the problem: it is only ever read.".into();
             }
             StopKind::Partial { ready, failed } => {
-                v.title = format!("{} IS READY", game_name(*ready).to_uppercase());
+                v.title = say!("{game} IS READY", game = game_name(*ready).to_uppercase());
                 v.warning = true;
                 let why = self.message.as_deref().filter(|m| !m.is_empty()).unwrap_or("it stopped before it finished");
-                v.detail = format!(
-                    "{} could not be prepared: {why}\nYou can play {} now, and prepare {} later from the main menu.",
-                    game_name(*failed),
-                    game_name(*ready),
-                    game_name(*failed)
-                );
+                v.detail = say!("{game} could not be prepared: {reason}\nYou can play {ready} now, and prepare {game} later from the main menu.", game = game_name(*failed), reason = told(why), ready = game_name(*ready));
             }
             StopKind::General => {}
         }
@@ -1185,7 +1161,7 @@ impl Setup {
             if one.is_some() && two.is_some() { "CHECKING YOUR GAMES" } else { "CHECKING YOUR COPY" }.into()
         } else if failed && !preparing.is_empty() {
             let broken = if s1 == Some("bad") { Swbf1 } else { Swbf2 };
-            format!("{} NEEDS A REPAIR", game_name(broken).to_uppercase())
+            say!("{game} NEEDS A REPAIR", game = game_name(broken).to_uppercase())
         } else if failed {
             "THIS COPY CAN'T BE PREPARED".into()
         } else if unchecked {
@@ -1200,12 +1176,12 @@ impl Setup {
         let mut found = Vec::new();
         match (one, two) {
             (Some(a), Some(b)) if found_where(a) == found_where(b) => {
-                found.push(format!("{} and {} found {}.", game_name(Swbf1), game_name(Swbf2), found_where(a)))
+                found.push(say!("{first} and {second} found {where}.", first = game_name(Swbf1), second = game_name(Swbf2), where = told(&found_where(a))))
             }
             _ => {
                 for (family, copy) in [(Swbf1, one), (Swbf2, two)] {
                     if let Some(copy) = copy {
-                        found.push(format!("{} found {}.", game_name(family), found_where(copy)));
+                        found.push(say!("{game} found {where}.", game = game_name(family), where = told(&found_where(copy))));
                     }
                 }
                 // When one game is added or continued, the other is the one already prepared.
@@ -1213,7 +1189,7 @@ impl Setup {
                     if copy.is_none() && self.only.is_none_or(|only| only == family)
                         && !self.steam.as_ref().is_some_and(|flow| flow.expects(family))
                     {
-                        found.push(format!("{} not found: that is fine, you can add it later from the main menu.", game_name(family)));
+                        found.push(say!("{game} not found: that is fine, you can add it later from the main menu.", game = game_name(family)));
                     }
                 }
             }
@@ -1227,11 +1203,7 @@ impl Setup {
             "Battlefront Eternal looked at the game before converting anything, and found what would stop it. Nothing was changed.".into()
         } else {
             let mut text = if update {
-                format!(
-                    "This version of Battlefront Eternal prepares some of {} files anew. This happens once, now. The rest of your prepared files is kept, and nothing is changed in your game folder{}.",
-                    if plural { "the games'" } else { "the game's" },
-                    if plural { "s" } else { "" }
-                )
+                caption(if plural { UPDATING_BOTH_DETAIL } else { UPDATING_DETAIL }).into()
             } else if self.resume {
                 caption("Battlefront Eternal keeps the files already prepared. Nothing is changed in your game folder.").into()
             } else {
@@ -1239,19 +1211,14 @@ impl Setup {
             };
             if failed {
                 let broken = if s1 == Some("bad") { Swbf1 } else { Swbf2 };
-                text = format!(
-                    "{} has missing or damaged files (below). PREPARE prepares {} now; {} can be added later from the main menu once it is repaired.",
-                    game_name(broken),
-                    game_name(preparing[0].0),
-                    game_name(broken)
-                );
+                text = say!("{broken} has missing or damaged files (below). PREPARE prepares {ready} now; {broken} can be added later from the main menu once it is repaired.", broken = game_name(broken), ready = game_name(preparing[0].0));
             }
             text
         };
         if self.resume && checked && !failed && !update {
-            found.insert(0, "Preparation stopped before it finished last time. The work done is kept, and it continues now where it stopped.".into());
+            found.insert(0, caption("Preparation stopped before it finished last time. The work done is kept, and it continues now where it stopped.").into());
         }
-        v.detail = format!("{}\n{next}", found.join(" "));
+        v.detail = format!("{}\n{}", sentences(found), told(&next));
         for (family, copy, check, status) in [(Swbf1, one, &self.check, s1), (Swbf2, two, &self.check2, s2)] {
             let Some(copy) = copy else {
                 let ready = self.only.is_some_and(|only| only != family);
@@ -1265,17 +1232,17 @@ impl Setup {
             };
             // One row per game: where it was found and what its check says, then its folder.
             let text = match (check, status) {
-                (None, _) => "checking what preparation needs.".to_string(),
-                (Some(_), Some("good")) => "everything preparation needs is there.".into(),
-                (Some(c), Some("unchecked")) => c["problems"][0]["message"].as_str().unwrap_or("The check couldn't run.").into(),
+                (None, _) => caption("checking what preparation needs.").to_string(),
+                (Some(_), Some("good")) => caption("everything preparation needs is there.").into(),
+                (Some(c), Some("unchecked")) => told(c["problems"][0]["message"].as_str().unwrap_or("The check couldn't run.")),
                 (Some(c), _) => {
                     let n = c["problems"].as_array().map_or(0, Vec::len);
-                    if n == 1 { "a problem found.".into() } else { format!("{n} problems found.") }
+                    counted!("{n} problems found.", "a problem found.", n)
                 }
             };
             v.facts.push(SetupFact {
                 name: game_name(family).to_uppercase(),
-                value: capital(format!("found {}: {text}", found_where(copy))),
+                value: capital(say!("found {where}: {text}", where = told(&found_where(copy)), text)),
                 monospace: false,
                 status: status.unwrap_or("busy"),
             });
@@ -1292,7 +1259,7 @@ impl Setup {
                     let prefix = if one.is_some() && two.is_some() { format!("{}: ", game_name(family)) } else { String::new() };
                     for p in c["problems"].as_array().into_iter().flatten().take(6) {
                         if let Some(text) = p["message"].as_str() {
-                            v.problems.push(format!("{prefix}{text}"));
+                            v.problems.push(format!("{prefix}{}", told(text)));
                         }
                     }
                 }
@@ -1341,8 +1308,8 @@ fn missing_games_view(mut v: SetupView, only: Option<bfe_family::GameFamily>) ->
             bfe_family::GameFamily::Swbf1 => "Star Wars: Battlefront (2004)",
             bfe_family::GameFamily::Swbf2 => "Star Wars: Battlefront II (2005)",
         };
-        v.title = format!("{} NOT FOUND", super::games::game_name(family).to_uppercase());
-        v.detail = format!("Battlefront Eternal looked in your Steam, GOG, EA / Origin, Amazon, and retail folders for {full} and did not find it. The game you have keeps working as it is.");
+        v.title = say!("{game} NOT FOUND", game = super::games::game_name(family).to_uppercase());
+        v.detail = say!("Battlefront Eternal looked in your Steam, GOG, EA / Origin, Amazon, and retail folders for {game} and did not find it. The game you have keeps working as it is.", game = full);
     }
     let fact = |name: &str, value: &str| SetupFact { name: name.into(), value: value.into(), monospace: false, status: "" };
     v.facts.push(fact("INSTALLED ELSEWHERE?", "Choose CHOOSE GAME FOLDER and pick the game's folder (holding GameData, or a mounted disc with Data/_LVL_PC)."));
@@ -1668,7 +1635,7 @@ pub fn preparing_actions(snapshot: &PrepareSnapshot, queue: &PrepQueue) -> Vec<(
 pub fn starting_view(snapshot: &PrepareSnapshot, queue: &PrepQueue) -> SetupView {
     use super::games::game_name;
     SetupView {
-        title: format!("STARTING {}", game_name(queue.running).to_uppercase()),
+        title: say!("STARTING {game}", game = game_name(queue.running).to_uppercase()),
         detail: "Saving what is prepared. The game starts in a moment; the rest is added later.".into(),
         progress: Some(SetupProgress {
             fraction: queue.shown_fraction.max(snapshot.percent.min(0.999)),
@@ -1692,6 +1659,7 @@ const READY_SLOW: &str = "PLAY NOW starts the game now with what is ready; the r
 const STILL_WORKING: &str = "It keeps going. COPY DETAILS copies what this computer did, to send with a bug report.";
 
 /// The preparing screen of a library that was whole before this version: why it is at work again.
+pub const UPDATING_BOTH_DETAIL: &str = "This version of Battlefront Eternal prepares some of the games' files anew. This happens once, now. The rest of your prepared files is kept, and nothing is changed in your game folders.";
 pub const UPDATING_DETAIL: &str = "This version of Battlefront Eternal prepares some of the game's files anew. This happens once, now. The rest of your prepared files is kept, and nothing is changed in your game folder.";
 
 /// Whether the library of `family` in the content folder `root` is recorded as whole.
@@ -1832,27 +1800,17 @@ pub fn preparing_view(snapshot: &PrepareSnapshot, queue: &PrepQueue) -> SetupVie
     if ready {
         v.help = READY_HELP.into();
     } else if earlier_game_ready(queue) {
-        let ready_now = queue.done.iter().map(|f| game_name(*f)).collect::<Vec<_>>().join(" and ");
-        v.help = format!(
-            "{ready_now} is ready. PLAY NOW starts it; {} keeps preparing in the background while you are in the menus.",
-            game_name(queue.running)
-        );
+        let ready_now = listed(queue.done.iter().map(|f| game_name(*f)));
+        v.help = say!("{game} is ready. PLAY NOW starts it; {others} keeps preparing in the background while you are in the menus.", game = ready_now, others = game_name(queue.running));
     }
     let playable = ready || earlier_game_ready(queue);
     match queue.slow {
         Slow::No => {}
         Slow::Overrun => {
-            v.help = format!(
-                "This is taking longer than expected on this computer. {}",
-                if playable { READY_SLOW } else { STILL_WORKING }
-            );
+            v.help = say!("This is taking longer than expected on this computer. {advice}", advice = caption(if playable { READY_SLOW } else { STILL_WORKING }));
         }
         Slow::Stalled => {
-            v.help = format!(
-                "Nothing has reported progress for {}. {}",
-                clock(STALL_SECONDS),
-                if playable { READY_SLOW } else { STILL_WORKING }
-            );
+            v.help = say!("Nothing has reported progress for {time}. {advice}", time = told(&clock(STALL_SECONDS)), advice = caption(if playable { READY_SLOW } else { STILL_WORKING }));
         }
     }
     if queue.core_first {
@@ -1863,17 +1821,17 @@ pub fn preparing_view(snapshot: &PrepareSnapshot, queue: &PrepQueue) -> SetupVie
                 progress.phases[4] = 3;
             }
         }
-        v.title = caption(if queue.updating { UPDATING_TITLE } else { PREPARING_TITLE })
-            .replace("{game}", &game_name(queue.running).to_uppercase());
+        let game = game_name(queue.running).to_uppercase();
+        v.title = if queue.updating { say!("UPDATING {game}", game) } else { say!("PREPARING {game}", game) };
         v.detail = if queue.updating {
             UPDATING_DETAIL.into()
         } else {
             let second = queue.next.iter().any(|(family, ..)| !queue.here.contains(family));
-            [
+            sentences([
                 "The game opens as soon as the maps, armies and menus are ready.",
                 still_to_come(second, snapshot.enhanced_sound),
                 if snapshot.enhanced_sound { "You hear the Classic Sound until the Enhanced Sound is ready." } else { "Enhanced Sound is off." },
-            ].map(caption).join(" ")
+            ].map(caption))
         };
         v.facts.push(fact(queue.running, running_now, ""));
         for (family, _, _) in &queue.next {
@@ -1890,7 +1848,7 @@ pub fn preparing_view(snapshot: &PrepareSnapshot, queue: &PrepQueue) -> SetupVie
         return v;
     }
     if !snapshot.playable {
-        v.title = format!("PREPARING {}", game_name(queue.running).to_uppercase());
+        v.title = say!("PREPARING {game}", game = game_name(queue.running).to_uppercase());
         v.detail = if snapshot.enhanced_sound {
             "Preparing the game's own files for this engine: maps, armies, sound and movies. This happens once. Nothing is changed in your game folder."
         } else {
@@ -1899,17 +1857,17 @@ pub fn preparing_view(snapshot: &PrepareSnapshot, queue: &PrepQueue) -> SetupVie
         .into();
         if queue.updating {
             // Nothing stopped: the library was whole, and this version makes some of its files anew.
-            v.title = format!("UPDATING {}", game_name(queue.running).to_uppercase());
+            v.title = say!("UPDATING {game}", game = game_name(queue.running).to_uppercase());
             v.detail = UPDATING_DETAIL.into();
         } else if queue.resumed {
-            v.detail = format!("Continuing where the last preparation stopped: the work done before is kept. {}", v.detail);
+            v.detail = say!("Continuing where the last preparation stopped: the work done before is kept. {detail}", detail = caption(&v.detail));
         }
     }
     if queue.sound_left_out {
         v.detail = if queue.sound_too_slow { super::sound_stage::LEFT_OUT_SLOW } else { super::sound_stage::LEFT_OUT }.into();
     }
     if ready {
-        v.title = format!("{} IS READY TO PLAY", game_name(queue.running).to_uppercase());
+        v.title = say!("{game} IS READY TO PLAY", game = game_name(queue.running).to_uppercase());
         v.detail = if snapshot.enhanced_sound { READY_DETAIL } else { "The battlefields, armies and menus are prepared. Only optional work is left." }.into();
     }
     for family in &queue.done {
@@ -1918,7 +1876,7 @@ pub fn preparing_view(snapshot: &PrepareSnapshot, queue: &PrepQueue) -> SetupVie
     v.facts.push(fact(queue.running, running_now, ""));
     // The running game's row is the bright one: how long it takes is asked first.
     for (family, _, seconds) in &queue.next {
-        let after = if *seconds > 0. { format!("Next, about {}", clock(*seconds)) } else { "Next".into() };
+        let after = if *seconds > 0. { format!("Next, about {}", clock(*seconds)) } else { super::text_language::caption_in("STEP", "Next") };
         v.facts.push(fact(*family, after, "busy"));
     }
     v
@@ -2078,9 +2036,9 @@ fn progress_view_with(
         |s| {
             format!(
                 "{}{}",
-                step_label(s).to_uppercase(),
+                uppercase(&told(&step_label(s))),
                 if running.len() > 1 {
-                    format!("  +{} MORE", running.len() - 1)
+                    format!("  {}", say!("+{n} MORE", n = running.len() - 1))
                 } else {
                     String::new()
                 }
@@ -2135,11 +2093,7 @@ fn progress_view_with(
         .filter(|s| s.status == "left-out")
         .collect();
     if !left_out_steps.is_empty() {
-        v.left_out_title = if left_out_steps.len() == 1 {
-            "AN ADD-ON MAP WAS LEFT OUT".into()
-        } else {
-            format!("{} ADD-ON MAPS WERE LEFT OUT", left_out_steps.len())
-        };
+        v.left_out_title = counted!("{n} ADD-ON MAPS WERE LEFT OUT", "AN ADD-ON MAP WAS LEFT OUT", left_out_steps.len());
         for item in left_out_steps.iter().take(4) {
             let short = item.id.strip_prefix("map:").unwrap_or(&item.id);
             let mut text = if !item.label.is_empty() && item.label != short {
@@ -2149,13 +2103,13 @@ fn progress_view_with(
             };
             if let Some(reason) = item.detail.as_deref().filter(|r| !r.is_empty()) {
                 text.push_str(": ");
-                text.push_str(reason);
+                text.push_str(&told(reason));
             }
             v.left_out_items.push(text);
         }
         if left_out_steps.len() > 4 {
             v.left_out_items
-                .push(format!("and {} more", left_out_steps.len() - 4));
+                .push(say!("and {n} more", n = left_out_steps.len() - 4));
         }
         v.left_out_help = "The original battlefields are unaffected.".into();
     }
@@ -2205,9 +2159,6 @@ fn phase(key: &str) -> &str {
         key
     }
 }
-
-const PREPARING_TITLE: &str = "PREPARING {game}";
-const UPDATING_TITLE: &str = "UPDATING {game}";
 
 /// What the menus still make after the core, and when.
 fn still_to_come(second_game: bool, sound: bool) -> &'static str {
@@ -2410,7 +2361,7 @@ impl TransferWork {
         let progress = &self.current;
         let phase = match (progress.phase.as_str(), progress.game) {
             ("", _) => "Starting…".to_string(),
-            (phase, Some(game)) if phase != "Starting…" => format!("{phase}: {}", game.title()),
+            (phase, Some(game)) if phase != "Starting…" => format!("{}: {}", caption(phase), game.title()),
             (phase, _) => phase.to_string(),
         };
         let mut view = SetupView {
@@ -2462,14 +2413,14 @@ impl TransferWork {
                         ("Saved".to_string(), "good")
                     }
                     (true, _, TransferKind::Export) => ("Checked".to_string(), "good"),
-                    (false, true, TransferKind::Import) => (format!("Copying now \u{00b7} {share}%"), ""),
+                    (false, true, TransferKind::Import) => (say!("Copying now · {percent}%", percent = share), ""),
                     (false, true, TransferKind::Export) if progress.phase == "Exporting content" => {
-                        (format!("Saving now \u{00b7} {share}%"), "")
+                        (say!("Saving now · {percent}%", percent = share), "")
                     }
-                    (false, true, TransferKind::Export) => (format!("Checking now \u{00b7} {share}%"), ""),
-                    (false, false, _) => ("Next".to_string(), "busy"),
+                    (false, true, TransferKind::Export) => (say!("Checking now · {percent}%", percent = share), ""),
+                    (false, false, _) => (super::text_language::caption_in("STEP", "Next"), "busy"),
                 };
-                let value = if game.kept { format!("{value}, kept from this computer") } else { value };
+                let value = if game.kept { say!("{value}, kept from this computer", value = caption(&value)) } else { value };
                 view.facts.push(SetupFact {
                     name: game.family.title().to_uppercase(),
                     value,
@@ -2500,15 +2451,14 @@ impl Drop for TransferWork {
 /// then how many more, or "None".
 fn add_ons_text(add_ons: &serde_json::Value) -> String {
     let Some(add_ons) = add_ons.as_array().filter(|a| !a.is_empty()) else {
-        return "None".into();
+        return caption("None").into();
     };
     let names: Vec<String> = add_ons.iter().take(4).map(add_on_name).collect();
-    let more = if add_ons.len() > 4 {
-        format!(" and {} more", add_ons.len() - 4)
-    } else {
-        String::new()
-    };
-    format!("{}{more}, included automatically", names.join(", "))
+    let names = names.join(", ");
+    match add_ons.len() {
+        0..=4 => say!("{names}, included automatically", names),
+        n => say!("{names} and {n} more, included automatically", names, n = n - 4),
+    }
 }
 
 /// An add-on as a player knows it: the official one (Jabba's Palace, the
@@ -2522,7 +2472,7 @@ fn add_on_name(add_on: &serde_json::Value) -> String {
         .chain(maps.iter().map(|m| text(&m["id"])).collect::<Vec<_>>().iter())
         .any(|id| id.eq_ignore_ascii_case("tat3"));
     if official {
-        return "Jabba's Palace".into();
+        return caption("Jabba's Palace").into();
     }
     let map_names: Vec<String> = maps.iter().map(|m| text(&m["name"])).filter(|n| !n.is_empty()).collect();
     if !map_names.is_empty() {
@@ -2531,7 +2481,7 @@ fn add_on_name(add_on: &serde_json::Value) -> String {
     [text(&add_on["folder"]), text(&add_on["name"])]
         .into_iter()
         .find(|n| !n.is_empty())
-        .unwrap_or_else(|| "an add-on".into())
+        .unwrap_or_else(|| caption("an add-on").into())
 }
 
 #[cfg(test)]
@@ -2760,7 +2710,7 @@ mod tests {
     fn the_first_starts_sentences_are_in_both_other_languages() {
         let tables = [include_str!("catalogue-fr.json"), include_str!("catalogue-de.json")]
             .map(|text| serde_json::from_str::<Value>(text).unwrap());
-        let mut said = vec![UPDATING_TITLE, PREPARING_TITLE, super::super::sound_stage::LEFT_OUT, super::super::sound_stage::LEFT_OUT_SLOW];
+        let mut said = vec!["UPDATING {game}", "PREPARING {game}", super::super::sound_stage::LEFT_OUT, super::super::sound_stage::LEFT_OUT_SLOW];
         said.extend([(true, true), (true, false), (false, true), (false, false)].map(|(second, sound)| still_to_come(second, sound)));
         let mut setup = Setup::missing(false);
         for (first, sound, resume) in [(true, true, false), (false, true, false), (false, false, false), (false, true, true)] {

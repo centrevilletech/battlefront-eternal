@@ -352,7 +352,7 @@ pub(super) fn caption<'a>(
     if catalog.localized(&label.key).is_some() {
         Caption::Key(&label.key)
     } else {
-        Caption::Literal(&label.fallback)
+        Caption::Literal(bfe_render::hud_model2::captions::caption(&label.fallback))
     }
 }
 

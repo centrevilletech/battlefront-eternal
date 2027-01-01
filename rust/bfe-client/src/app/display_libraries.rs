@@ -64,12 +64,7 @@ pub fn decide(
             }
             let files: Vec<&str> = missing.iter().map(|(file, _)| *file).collect();
             let packages: Vec<&str> = missing.iter().map(|(_, package)| *package).collect();
-            Err(format!(
-                "Battlefront Eternal cannot open its window: the system is missing {}.\n\
-                 Install what is missing with your package manager (on Debian and Ubuntu: sudo apt install {}) and start the game again.",
-                files.join(", "),
-                packages.join(" ")
-            ))
+            Err(say!("Battlefront Eternal cannot open its window: the system is missing {names}.\nInstall what is missing with your package manager (on Debian and Ubuntu: sudo apt install {packages}) and start the game again.", names = files.join(", "), packages = packages.join(" ")))
         }
     }
 }

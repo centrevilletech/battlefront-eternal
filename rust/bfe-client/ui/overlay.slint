@@ -152,7 +152,7 @@ export component GameUi inherits Window {
     in property <string> spectator-right-rows;
     in property <string> pad-hint;
     in property <string> pad-settings;
-    in property <string> pad-panel-title: "Controller settings";
+    in property <string> pad-panel-title;
     in property <bool> pad-cursor;
     in property <length> pad-x;
     in property <length> pad-y;
@@ -168,7 +168,7 @@ export component GameUi inherits Window {
     in property <string> active-screen: "gate";
     in property <string> prompt-text: Theme.localized("PRESS ANY KEY OR CLICK TO BEGIN");
     in property <float> prompt-opacity: 1.0;
-    in property <string> screen-title: Theme.french-text ? "GESTION DES PROFILS" : "PROFILE MANAGEMENT";
+    in property <string> screen-title: "PROFILE MANAGEMENT";
     in property <[MenuRowItem]> rows: [];
     in property <int> selected-row: 0;
     in property <string> version-text: "";
@@ -396,7 +396,7 @@ export component GameUi inherits Window {
             }
             frame := ScreenFrame {
                 width: parent.width; height: parent.height;
-                title: root.active-screen == "mods" ? "MODS" : root.active-screen == "host" ? "HOST SERVER"
+                title: root.active-screen == "mods" ? "MODS" : root.active-screen == "host" ? "HOST A SERVER"
                     : root.active-screen == "ia" ? "INSTANT ACTION" : "MULTIPLAYER";
                 layout: ScreenLayout.wide;
                 left-highlighted: true;

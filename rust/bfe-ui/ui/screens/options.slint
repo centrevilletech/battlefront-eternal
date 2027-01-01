@@ -29,7 +29,7 @@ export struct OptionsTabItem {
 
 export global OptionsModel {
     in property <string> subscreen: "";
-    in property <string> title: "OPTIONS";
+    in property <string> title: Theme.localized("OPTIONS");
     in property <bool> dim-behind: false;
     in property <[MenuRowItem]> hub-rows;
     in property <int> selected-hub-row: 0;
@@ -68,7 +68,7 @@ export global OptionsModel {
     in property <string> active-tab: "infantry";
     in property <int> selected-tab: 0;
     in property <bool> tabs-focused: false;
-    in property <string> controls-heading: "CONFIG BINDINGS";
+    in property <string> controls-heading: Theme.localized("CONFIG BINDINGS");
     in property <[ListEntry]> binding-entries;
     in-out property <int> selected-binding: 0;
     in property <bool> bindings-focused: false;
@@ -81,7 +81,7 @@ export global OptionsModel {
     in property <bool> modal-open: false;
     in property <bool> key-capture-open: false;
     in property <string> modal-message: "";
-    in property <string> modal-accept-label: "OK";
+    in property <string> modal-accept-label: Theme.localized("OK");
     in property <string> modal-cancel-label: "";
     in property <int> modal-selected-button: 0;
 

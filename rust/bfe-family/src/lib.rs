@@ -12,6 +12,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+pub mod casing;
 pub mod owner;
 pub mod swbf1;
 pub mod swbf2;

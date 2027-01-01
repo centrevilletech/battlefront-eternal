@@ -61,7 +61,23 @@ impl Target {
     }
 }
 
+/// Every replay clock displays whole seconds. Keep its text through
+/// intermediate frames, including when paused or seeking.
+#[derive(Default)]
+struct ClockLabel {
+    stamp: Option<(usize, u32, u32, bool, bool, bool)>,
+    text: String,
+}
+
+impl ClockLabel {
+    fn changed(&mut self, tick: u32, speed: u32, paused: bool, seeking: bool, finished: bool) -> bool {
+        let stamp = (bfe_render::hud_model2::language::active().index(), tick / 60, speed, paused, seeking, finished);
+        self.stamp.replace(stamp) != Some(stamp)
+    }
+}
+
 pub struct Playback {
+    label: ClockLabel,
     target: Target,
     pub duration: u32,
     keys: Vec<u32>,
@@ -107,6 +123,7 @@ fn playback_pause_freezes_the_display_and_eof_drains_the_last_snapshot() {
 impl Playback {
     fn new(tape: &Tape, target: &Target) -> Self {
         Self {
+            label: ClockLabel::default(),
             target: target.clone(),
             duration: tape.duration,
             keys: tape
@@ -141,24 +158,24 @@ impl Playback {
         }
         Ok(false)
     }
-    pub fn label(&self, tick: u32) -> String {
+    pub fn label(&mut self, tick: u32) -> &str {
         let clock = |ticks: u32| format!("{}:{:02}", ticks / 3600, ticks / 60 % 60);
         let tick = self.seek.as_ref().map_or(tick, |s| s.tick);
+        if !self.label.changed(tick, self.quarters, self.paused, self.seek.is_some(), tick >= self.duration) {
+            return &self.label.text;
+        }
         let rate = if self.seek.is_some() {
-            "Seeking".into()
+            super::text_language::caption("Seeking").to_owned()
         } else if tick >= self.duration {
-            "Finished".into()
+            super::text_language::caption("Finished").to_owned()
         } else if self.paused {
-            "Paused".into()
+            super::text_language::caption("Paused").to_owned()
         } else {
             format!("{}x", self.quarters as f32 / 4.)
         };
-        format!(
-            "Replay   {} / {}    {}",
-            clock(tick.min(self.duration)),
-            clock(self.duration),
-            rate
-        )
+        self.label.text = bfe_render::say!("Replay   {time} / {duration}    {status}",
+            time = clock(tick.min(self.duration)), duration = clock(self.duration), status = rate);
+        &self.label.text
     }
     pub(super) fn owns_key(key: &str) -> bool {
         matches!(
@@ -292,11 +309,7 @@ pub fn open(
         return open_stream(root, target, tape, textures, audio_language, scene_ready);
     }
     if tape.header.simulation != network_contract::SIMULATION {
-        return Err(format!(
-            "This battle was recorded with {}. This build runs {}.",
-            tape.header.simulation,
-            network_contract::SIMULATION
-        ));
+        return Err(say!("This battle was recorded with {recorded}. This build runs {running}.", recorded = tape.header.simulation, running = network_contract::SIMULATION));
     }
     if tape.header.protocol != network_contract::PROTOCOL as u32 {
         return Err("Unsupported replay publication format.".into());
@@ -445,6 +458,7 @@ fn open_stream(
 }
 
 pub struct ScorePlayback {
+    label: ClockLabel,
     rows: Records,
     tick: f64,
     speed: u32,
@@ -461,6 +475,7 @@ impl ScorePlayback {
             return Err("Unsupported score table format.".into());
         }
         Ok(Some(Self {
+            label: ClockLabel::default(),
             rows: Records::new(tape),
             tick: 0.,
             speed: 4,
@@ -517,21 +532,38 @@ impl ScorePlayback {
         }
         false
     }
-    pub fn label(&self) -> String {
+    pub fn label(&mut self) -> &str {
         let tick = self.tick as u32;
+        if !self.label.changed(tick, self.speed, self.paused, false, false) {
+            return &self.label.text;
+        }
         let duration = self.rows.tape.duration;
         let status = if self.paused {
-            "Paused".into()
+            super::text_language::caption("Paused").to_owned()
         } else {
             format!("{}x", f64::from(self.speed) / 4.)
         };
-        format!("Replay  {}:{:02} / {}:{:02}   {status}     P: pause    [ / ]: speed    Page Up / Down: seek    Esc: leave",tick/3600,tick/60%60,duration/3600,duration/60%60)
+        let clock = |ticks: u32| format!("{}:{:02}", ticks / 3600, ticks / 60 % 60);
+        self.label.text = bfe_render::say!("Replay  {time} / {duration}   {status}     P: pause    [ / ]: speed    Page Up / Down: seek    Esc: leave",
+            time = clock(tick), duration = clock(duration), status = status);
+        &self.label.text
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_clock_reuses_text_until_the_display_changes() {
+        let mut label = ClockLabel::default();
+        assert!(label.changed(0, 4, false, false, false));
+        assert!(!label.changed(59, 4, false, false, false));
+        assert!(label.changed(60, 4, false, false, false));
+        assert!(label.changed(61, 4, true, false, false));
+        assert!(label.changed(61, 4, true, true, false));
+        assert!(label.changed(61, 4, true, false, true));
+    }
 
     #[test]
     fn a_recording_plays_only_with_the_craft_it_was_made_with() {

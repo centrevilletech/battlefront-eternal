@@ -275,29 +275,30 @@ impl SpawnAnswer {
         self.render();
     }
 
-    fn render(&mut self) {
-        let hero = self.hero.as_deref().unwrap_or("The hero");
+    pub(super) fn render(&mut self) {
+        use bfe_render::hud_model2::captions::{caption, message};
+        let hero = caption(self.hero.as_deref().unwrap_or("The hero"));
         let Some(why) = self.why else {
             self.note = None;
             return;
         };
         let line = match why {
-            Why::NoReinforcements => NO_REINFORCEMENTS.to_owned(),
-            Why::NoAnswer => NO_ANSWER.to_owned(),
-            Why::Hero(HeroEnd::RanOut) => format!("The offer of {hero} ran out"),
-            Why::Hero(HeroEnd::Teammate) => format!("{hero} was offered to a teammate"),
-            Why::Hero(HeroEnd::Fielded) => format!("A teammate is {hero} now"),
-            Why::Hero(HeroEnd::Ended) => format!("{hero} is no longer offered to you"),
-            Why::Hero(HeroEnd::NoAnswer) => format!("No answer about {hero}"),
-            Why::Full => FULL.to_owned(),
-            Why::Points => NO_POINTS.to_owned(),
-            Why::PostLost => "Your command post was lost".to_owned(),
-            Why::NoPost => NO_POST.to_owned(),
-            Why::Team => NO_TEAM.to_owned(),
+            Why::NoReinforcements => caption(NO_REINFORCEMENTS).to_owned(),
+            Why::NoAnswer => caption(NO_ANSWER).to_owned(),
+            Why::Hero(HeroEnd::RanOut) => message("The offer of {hero} ran out", &[("hero", &hero)]),
+            Why::Hero(HeroEnd::Teammate) => message("{hero} was offered to a teammate", &[("hero", &hero)]),
+            Why::Hero(HeroEnd::Fielded) => message("A teammate is {hero} now", &[("hero", &hero)]),
+            Why::Hero(HeroEnd::Ended) => message("{hero} is no longer offered to you", &[("hero", &hero)]),
+            Why::Hero(HeroEnd::NoAnswer) => message("No answer about {hero}", &[("hero", &hero)]),
+            Why::Full => caption(FULL).to_owned(),
+            Why::Points => caption(NO_POINTS).to_owned(),
+            Why::PostLost => caption("Your command post was lost").to_owned(),
+            Why::NoPost => caption(NO_POST).to_owned(),
+            Why::Team => caption(NO_TEAM).to_owned(),
         };
         self.note = Some(match (&self.instead, why) {
-            (Some(post), Why::PostLost) => format!("{line}: you deploy at {post}"),
-            (Some(class), _) => format!("{line}: you deploy as {class}"),
+            (Some(post), Why::PostLost) => message("{line}: you deploy at {post}", &[("line", &line), ("post", &bfe_render::hud_model2::captions::post_name(post))]),
+            (Some(class), _) => message("{line}: you deploy as {class}", &[("line", &line), ("class", &caption(class))]),
             (None, _) => line,
         });
     }

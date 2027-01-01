@@ -57,7 +57,7 @@ component TickRow inherits Interaction {
         y: root.playable ? 0px : 0.06 * root.height;
         width: root.width - self.x - 0.4 * Theme.list-font-size;
         height: root.playable ? root.height : 0.52 * root.height;
-        text: root.label.to-uppercase();
+        text: Theme.upper(root.label);
         font-family: Theme.font-family;
         font-size: root.compact ? max(11px, 0.92 * Theme.list-font-size) : Theme.list-font-size;
         font-weight: 700;
@@ -297,7 +297,7 @@ export component MatchSetup inherits Rectangle {
         x: 0px; y: 0px; width: root.left-w;
         min-btn-width: 0px;
         variant: ButtonVariant.small;
-        label: "SESSION";
+        label: Theme.localized("SESSION");
         focus-on-hover: false;
         highlighted: root.page-index < 0;
         activated => { root.page-chosen(-1); }
@@ -316,7 +316,7 @@ export component MatchSetup inherits Rectangle {
         height: root.page-h;
         min-btn-width: 0px;
         variant: ButtonVariant.small;
-        label: Theme.french-text && (page.to-uppercase() == "CAPTURE DU DRAPEAU" || page.to-uppercase() == "CAPTURE THE FLAG" || page.to-uppercase() == "CTF") ? "DRAPEAU" : page;
+        label: page;
         focus-on-hover: false;
         highlighted: root.page-index == i;
         activated => { root.page-chosen(i); }
@@ -646,8 +646,8 @@ export component MatchSetup inherits Rectangle {
             width: parent.width - self.x - 1.0 * Theme.list-font-size;
             horizontal-alignment: left;
             overflow: elide;
-            text: root.setting-help ? root.settings[root.hover-setting].label.to-uppercase()
-                : root.page-index >= 0 ? root.pages[root.page-index] : root.desc-title.to-uppercase();
+            text: root.setting-help ? Theme.upper(root.settings[root.hover-setting].label)
+                : root.page-index >= 0 ? root.pages[root.page-index] : Theme.upper(root.desc-title);
         }
         // The same map can have several mission warnings. Keep the title in view
         // and let the player read every line, even in the smaller host panel.

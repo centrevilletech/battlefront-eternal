@@ -344,6 +344,8 @@ pub fn run(with_audio: bool) {
             let player = opts.script.is_none() && opts.bake_icon.is_none() && std::env::var_os("BFE_BENCH").is_none();
             let handed_off = std::env::var_os("BFE_LAUNCH_TOKEN").is_some();
             let attended = player && !handed_off;
+            // Before the first dialog a start can show.
+            bfe_render::hud_model2::catalog::init_language_preference(&bfe_desktop::paths::user_data_dir());
             // One game at a time per player's data folder: a second start would prepare into the
             // same library as the one already running.
             if attended && !instance::claim(&bfe_desktop::paths::user_data_dir()) {
@@ -354,7 +356,7 @@ pub fn run(with_audio: bool) {
                     std::process::exit(0);
                 }
                 eprintln!("{}", instance::ALREADY_RUNNING);
-                folder_dialog::fatal_message(instance::ALREADY_RUNNING);
+                folder_dialog::fatal_message(&text_language::told(instance::ALREADY_RUNNING));
                 std::process::exit(0);
             }
             if player && handed_off {
@@ -362,7 +364,7 @@ pub fn run(with_audio: bool) {
             }
             if let Err(err) = run_standalone_game(opts, with_audio) {
                 eprintln!("{err}");
-                if attended { folder_dialog::fatal_message(&err); }
+                if attended { folder_dialog::fatal_message(&text_language::told(&err)); }
                 std::process::exit(1);
             }
         }
@@ -1206,10 +1208,10 @@ impl StandaloneWindowApp {
             let _ = self.settings.save_desktop();
             self.state = AppState::StartupLoader(StartupContentState::begin(None, &self.settings));
         } else {
-            let reason = bfe_desktop::discover::diagnose_unrecognized_folder(
+            let reason = text_language::told(&bfe_desktop::discover::diagnose_unrecognized_folder(
                 &folder,
                 bfe_family::GameFamily::Swbf2.is_available(),
-            );
+            ));
             if !self.choose_with_pad(gamepad::Purpose::Folder, Some(folder.clone()), reason.clone()) {
                 self.folder_dialog = Some(folder_dialog::warning(reason, folder));
             }
@@ -1805,8 +1807,10 @@ impl StandaloneWindowApp {
                                 mgr.confirm = None;
                                 mgr.start_verify();
                                 mgr.notice = Some(if changed > 0 {
-                                    format!(
-                                        "Updated {changed} Battlefront II file(s) in place to match the current format. No game copy was needed."
+                                    counted!(
+                                        "Updated {n} Battlefront II files in place to match the current format. No game copy was needed.",
+                                        "Updated {n} Battlefront II file in place to match the current format. No game copy was needed.",
+                                        changed
                                     )
                                 } else {
                                     "Battlefront II files already match the current format.".into()
@@ -2169,7 +2173,7 @@ impl StandaloneWindowApp {
         if let Some(shell) = &mut self.shell {
             shell.app.return_to_battle_menu(ScreenId::Multiplayer);
             if let Some(message) = reason {
-                shell.app.popup = Some(PopupState::Notice { message: format!("DISCONNECTED: {message}") });
+                shell.app.popup = Some(PopupState::Notice { message: battle_fault::disconnected(&message) });
             }
         }
         release_freed_memory();
@@ -4146,7 +4150,13 @@ impl StandaloneWindowApp {
                             ui.sync_shell_frame(shell, true);
                             if let Some(board)=&mut self.score_replay {
                                 match board.advance(dt) {
-                                    Ok(())=>{ui.sync_spectator_scores(board.board.as_ref(), false);ui.root.set_spectator_hint(board.label().into());}
+                                    Ok(()) => {
+                                        ui.sync_spectator_scores(board.board.as_ref(), false);
+                                        let hint = board.label();
+                                        if ui.root.get_spectator_hint().as_str() != hint {
+                                            ui.root.set_spectator_hint(hint.into());
+                                        }
+                                    }
                                     Err(error)=>{self.score_replay=None;ui.root.set_score_spectator(false);shell.app.popup=Some(bfe_shell::screens::PopupState::Notice{message:error});}
                                 }
                                 score_tape = true;
@@ -4898,7 +4908,7 @@ impl StandaloneWindowApp {
                                         let asked = joined.as_ref().is_some_and(|launch| shell.app.password_refused(launch, &msg));
                                         if !asked {
                                             shell.app.popup = Some(PopupState::Notice {
-                                                message: format!("DISCONNECTED: {msg}"),
+                                                message: battle_fault::disconnected(&msg),
                                             });
                                         }
                                     }

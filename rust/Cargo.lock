@@ -666,6 +666,7 @@ dependencies = [
 name = "bfe-render"
 version = "0.1.0"
 dependencies = [
+ "bfe-family",
  "bfe-test-alloc",
  "glow 0.18.0",
  "image-webp",
@@ -787,6 +788,7 @@ dependencies = [
 name = "bfe-ui"
 version = "0.1.0"
 dependencies = [
+ "bfe-family",
  "i-slint-renderer-software",
  "slint",
  "slint-build",
