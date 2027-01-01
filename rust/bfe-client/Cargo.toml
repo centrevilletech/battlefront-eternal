@@ -94,6 +94,8 @@ bfe-server = { path = "../bfe-server" }
 # The stand-in directory a join through a closed port is asked through.
 tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }
 bfe-test-gate = { path = "../bfe-test-gate" }
+# A fast search of the client's own executable for text (loading_isolation).
+memchr = "2"
 # The simulation's test-only readers, for the headless probes (characters::heronet::jedi).
 sim = { path = "../sim", features = ["test-support"] }
 
