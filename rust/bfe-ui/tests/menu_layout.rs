@@ -277,8 +277,7 @@ fn stats2_plan(w: f32, h: f32) -> BoardPlan {
     }
 }
 
-#[test]
-fn pause_menu_clears_theme_picker_and_back_at_640x360() {
+fn pause_menu_clears_theme_picker_and_back(look: &str) {
     let stage = Stage::new();
     stage.ui.set_gameplay(true);
     let battle = stage.ui.global::<BattleModel>();
@@ -327,121 +326,119 @@ fn pause_menu_clears_theme_picker_and_back_at_640x360() {
     };
 
     for &(w, h) in sizes {
-        for look in ["eternal", "bf1", "bf2"] {
-            for lang in [0u8, 1, 2] {
-                let modes: &[(&str, &[&str])] = if w == 640 {
-                    &[("ia", ia_rows), ("host", host_rows), ("host9", host9_rows)]
-                } else {
-                    &[("host", host_rows)]
+        for lang in [0u8, 1, 2] {
+            let modes: &[(&str, &[&str])] = if w == 640 {
+                &[("ia", ia_rows), ("host", host_rows), ("host9", host9_rows)]
+            } else {
+                &[("host", host_rows)]
+            };
+            stage.set_env(w, h, look, lang);
+            stage.settle();
+            // Measure ThemePicker left edge once per (w, h, look, lang).
+            let picker_h = (0.05 * h as f32).clamp(32., 39.);
+            let picker_y = (0.07 * h as f32 - picker_h - 6.).clamp(4., 18.);
+            let picker_top = picker_y.floor() as u32;
+            let picker_bottom = (picker_y + picker_h).ceil() as u32;
+            let mut picker_left = w;
+
+            for (mi, &(mode_name, labels)) in modes.iter().enumerate() {
+                let set_rows = |selected: Option<usize>| {
+                    battle.set_pause_main_rows(ModelRc::new(VecModel::from(
+                        labels
+                            .iter()
+                            .enumerate()
+                            .map(|(i, l)| BattlePauseActionModel {
+                                label: (*l).into(),
+                                enabled: true,
+                                highlighted: Some(i) == selected,
+                                ..Default::default()
+                            })
+                            .collect::<Vec<_>>(),
+                    )));
                 };
-                stage.set_env(w, h, look, lang);
-                stage.settle();
-                // Measure ThemePicker left edge once per (w, h, look, lang).
-                let picker_h = (0.05 * h as f32).clamp(32., 39.);
-                let picker_y = (0.07 * h as f32 - picker_h - 6.).clamp(4., 18.);
-                let picker_top = picker_y.floor() as u32;
-                let picker_bottom = (picker_y + picker_h).ceil() as u32;
-                let mut picker_left = w;
+                set_rows(Some(1));
+                let frame = stage.render(w, h);
+                save_ppm(
+                    &format!("pause_{mode_name}_{look}_{}_{w}x{h}", lang_tag(lang)),
+                    w,
+                    h,
+                    &frame,
+                );
 
-                for (mi, &(mode_name, labels)) in modes.iter().enumerate() {
-                    let set_rows = |selected: Option<usize>| {
-                        battle.set_pause_main_rows(ModelRc::new(VecModel::from(
-                            labels
-                                .iter()
-                                .enumerate()
-                                .map(|(i, l)| BattlePauseActionModel {
-                                    label: (*l).into(),
-                                    enabled: true,
-                                    highlighted: Some(i) == selected,
-                                    ..Default::default()
-                                })
-                                .collect::<Vec<_>>(),
-                        )));
-                    };
-                    set_rows(Some(1));
-                    let frame = stage.render(w, h);
-                    save_ppm(
-                        &format!("pause_{mode_name}_{look}_{}_{w}x{h}", lang_tag(lang)),
-                        w,
-                        h,
-                        &frame,
-                    );
-
-                    if mi == 0 {
-                        *stage.override_key.borrow_mut() = Some(("THEME", " ".into()));
-                        stage.refresh_localized();
-                        let no_theme_lbl = stage.render(w, h);
-                        let picker_lbl = diff_bounds(&frame, &no_theme_lbl, w)
-                            .expect("THEME label not visible");
-                        *stage.override_key.borrow_mut() = None;
-                        stage.refresh_localized();
-                        picker_left = picker_lbl.min_x;
-                    }
-
-                    // Measure visible GAME PAUSED title bounds.
-                    *stage.override_key.borrow_mut() = Some(("GAME PAUSED", " ".into()));
+                if mi == 0 {
+                    *stage.override_key.borrow_mut() = Some(("THEME", " ".into()));
                     stage.refresh_localized();
-                    let no_title = stage.render(w, h);
-                    let title_rect = diff_bounds(&frame, &no_title, w)
-                        .expect("GAME PAUSED title not visible");
-
-                    // Mutate ONLY the last letter of the localized title to confirm it is not covered.
-                    let base_title = match lang {
-                        1 => "SPIEL PAUSIERT",
-                        2 => "PARTIE EN PAUSE",
-                        _ => "GAME PAUSED",
-                    };
-                    let mut mutated = base_title.to_string();
-                    mutated.pop();
-                    mutated.push('Q');
-                    *stage.override_key.borrow_mut() = Some(("GAME PAUSED", mutated));
-                    stage.refresh_localized();
-                    let mutated_frame = stage.render(w, h);
-                    let last_letter = diff_bounds(&frame, &mutated_frame, w);
+                    let no_theme_lbl = stage.render(w, h);
+                    let picker_lbl = diff_bounds(&frame, &no_theme_lbl, w)
+                        .expect("THEME label not visible");
                     *stage.override_key.borrow_mut() = None;
                     stage.refresh_localized();
+                    picker_left = picker_lbl.min_x;
+                }
 
-                    let case = format!("pause {mode_name} {look} {} {w}x{h}", lang_tag(lang));
-                    let overlaps_x = title_rect.max_x + 4 >= picker_left;
-                    let overlaps_y = title_rect.min_y < picker_bottom + 2 && title_rect.max_y >= picker_top;
-                    if overlaps_x && overlaps_y {
-                        failures.push(format!(
-                            "{case}: title {title_rect:?} overlaps ThemePicker x>={picker_left} y={picker_top}..={picker_bottom}"
-                        ));
-                    }
-                    if last_letter.is_none() {
-                        failures.push(format!(
-                            "{case}: last letter of title '{base_title}' is completely covered"
-                        ));
-                    }
+                // Measure visible GAME PAUSED title bounds.
+                *stage.override_key.borrow_mut() = Some(("GAME PAUSED", " ".into()));
+                stage.refresh_localized();
+                let no_title = stage.render(w, h);
+                let title_rect = diff_bounds(&frame, &no_title, w)
+                    .expect("GAME PAUSED title not visible");
 
-                    // Check first and last pause rows stay below title and above BACK.
-                    set_rows(None);
-                    let plain = stage.render(w, h);
-                    set_rows(Some(0));
-                    let row0 = diff_bounds(&plain, &stage.render(w, h), w)
-                        .expect("row 0 highlight not visible");
-                    set_rows(Some(labels.len() - 1));
-                    let row_last = diff_bounds(&plain, &stage.render(w, h), w)
-                        .expect("last row highlight not visible");
+                // Mutate ONLY the last letter of the localized title to confirm it is not covered.
+                let base_title = match lang {
+                    1 => "SPIEL PAUSIERT",
+                    2 => "PARTIE EN PAUSE",
+                    _ => "GAME PAUSED",
+                };
+                let mut mutated = base_title.to_string();
+                mutated.pop();
+                mutated.push('Q');
+                *stage.override_key.borrow_mut() = Some(("GAME PAUSED", mutated));
+                stage.refresh_localized();
+                let mutated_frame = stage.render(w, h);
+                let last_letter = diff_bounds(&frame, &mutated_frame, w);
+                *stage.override_key.borrow_mut() = None;
+                stage.refresh_localized();
 
-                    let pad_hint_h = (0.025 * h as f32).max(16.);
-                    let footer_bottom = (0.03 * h as f32).max(pad_hint_h + 3.);
-                    let small_btn_h = (0.046 * h as f32).clamp(34., 46.);
-                    let back_top = (h as f32 - footer_bottom - small_btn_h).floor() as u32;
+                let case = format!("pause {mode_name} {look} {} {w}x{h}", lang_tag(lang));
+                let overlaps_x = title_rect.max_x + 4 >= picker_left;
+                let overlaps_y = title_rect.min_y < picker_bottom + 2 && title_rect.max_y >= picker_top;
+                if overlaps_x && overlaps_y {
+                    failures.push(format!(
+                        "{case}: title {title_rect:?} overlaps ThemePicker x>={picker_left} y={picker_top}..={picker_bottom}"
+                    ));
+                }
+                if last_letter.is_none() {
+                    failures.push(format!(
+                        "{case}: last letter of title '{base_title}' is completely covered"
+                    ));
+                }
 
-                    if row0.min_y <= title_rect.max_y {
-                        failures.push(format!(
-                            "{case}: row 0 top {} overlaps title bottom {}",
-                            row0.min_y, title_rect.max_y
-                        ));
-                    }
-                    if row_last.max_y >= back_top {
-                        failures.push(format!(
-                            "{case}: last row bottom {} overlaps BACK top {}",
-                            row_last.max_y, back_top
-                        ));
-                    }
+                // Check first and last pause rows stay below title and above BACK.
+                set_rows(None);
+                let plain = stage.render(w, h);
+                set_rows(Some(0));
+                let row0 = diff_bounds(&plain, &stage.render(w, h), w)
+                    .expect("row 0 highlight not visible");
+                set_rows(Some(labels.len() - 1));
+                let row_last = diff_bounds(&plain, &stage.render(w, h), w)
+                    .expect("last row highlight not visible");
+
+                let pad_hint_h = (0.025 * h as f32).max(16.);
+                let footer_bottom = (0.03 * h as f32).max(pad_hint_h + 3.);
+                let small_btn_h = (0.046 * h as f32).clamp(34., 46.);
+                let back_top = (h as f32 - footer_bottom - small_btn_h).floor() as u32;
+
+                if row0.min_y <= title_rect.max_y {
+                    failures.push(format!(
+                        "{case}: row 0 top {} overlaps title bottom {}",
+                        row0.min_y, title_rect.max_y
+                    ));
+                }
+                if row_last.max_y >= back_top {
+                    failures.push(format!(
+                        "{case}: last row bottom {} overlaps BACK top {}",
+                        row_last.max_y, back_top
+                    ));
                 }
             }
         }
@@ -450,8 +447,21 @@ fn pause_menu_clears_theme_picker_and_back_at_640x360() {
     assert!(failures.is_empty(), "Pause menu layout failures:\n{}", failures.join("\n"));
 }
 
+// One test per look, so the three run side by side.
 #[test]
-fn host_playlist_shows_full_name_of_named_entry() {
+fn pause_menu_clears_theme_picker_and_back_at_640x360_eternal() {
+    pause_menu_clears_theme_picker_and_back("eternal");
+}
+#[test]
+fn pause_menu_clears_theme_picker_and_back_at_640x360_bf1() {
+    pause_menu_clears_theme_picker_and_back("bf1");
+}
+#[test]
+fn pause_menu_clears_theme_picker_and_back_at_640x360_bf2() {
+    pause_menu_clears_theme_picker_and_back("bf2");
+}
+
+fn host_playlist_shows_full_name(look: &str) {
     let stage = Stage::new();
     stage.ui.set_shell_visible(true);
     stage.ui.set_gameplay(false);
@@ -496,53 +506,51 @@ fn host_playlist_shows_full_name_of_named_entry() {
     };
 
     for &(w, h) in sizes {
-        for look in ["eternal", "bf1", "bf2"] {
-            for lang in [0u8, 1, 2] {
-                stage.set_env(w, h, look, lang);
-                let (mode_con, mode_ctf, rule_heroes) = match lang {
-                    1 => ("Eroberung", "2-Flaggen-CTF", "Helden aus"),
-                    2 => ("Conquête", "Capture de drapeau (2 drapeaux)", "Héros désactivés"),
-                    _ => ("Conquest", "2-Flag CTF", "Heroes off"),
-                };
-                // Row 0: a named scenario entry (display name first, followed by rule and label)
-                // Row 1: a custom-named entry with a 23-character display name
-                // Row 2: a plain map entry
-                let make_list = |s0: &str, s1: &str| {
-                    let named_with_meta = format!("Night Assault {s0} · {rule_heroes} · Evening");
-                    let named_plain = format!("Mos Eisley Night Raid {s1}");
-                    ModelRc::new(VecModel::from(vec![
-                        cells(&["BFII", &named_with_meta, mode_con, "GCW"]),
-                        cells(&["BFII", &named_plain, mode_ctf, "CW"]),
-                        cells(&["BF", "Bespin: Platforms", mode_con, "GCW"]),
-                    ]))
-                };
-                mp.set_host_playlist(make_list("A", "A"));
-                mp.set_host_playlist_index(0);
-                stage.settle();
-                let frame_a = stage.render(w, h);
-                save_ppm(
-                    &format!("playlist_{look}_{}_{w}x{h}", lang_tag(lang)),
-                    w,
-                    h,
-                    &frame_a,
-                );
+        for lang in [0u8, 1, 2] {
+            stage.set_env(w, h, look, lang);
+            let (mode_con, mode_ctf, rule_heroes) = match lang {
+                1 => ("Eroberung", "2-Flaggen-CTF", "Helden aus"),
+                2 => ("Conquête", "Capture de drapeau (2 drapeaux)", "Héros désactivés"),
+                _ => ("Conquest", "2-Flag CTF", "Heroes off"),
+            };
+            // Row 0: a named scenario entry (display name first, followed by rule and label)
+            // Row 1: a custom-named entry with a 23-character display name
+            // Row 2: a plain map entry
+            let make_list = |s0: &str, s1: &str| {
+                let named_with_meta = format!("Night Assault {s0} · {rule_heroes} · Evening");
+                let named_plain = format!("Mos Eisley Night Raid {s1}");
+                ModelRc::new(VecModel::from(vec![
+                    cells(&["BFII", &named_with_meta, mode_con, "GCW"]),
+                    cells(&["BFII", &named_plain, mode_ctf, "CW"]),
+                    cells(&["BF", "Bespin: Platforms", mode_con, "GCW"]),
+                ]))
+            };
+            mp.set_host_playlist(make_list("A", "A"));
+            mp.set_host_playlist_index(0);
+            stage.settle();
+            let frame_a = stage.render(w, h);
+            save_ppm(
+                &format!("playlist_{look}_{}_{w}x{h}", lang_tag(lang)),
+                w,
+                h,
+                &frame_a,
+            );
 
-                let case = format!("playlist {look} {} {w}x{h}", lang_tag(lang));
-                mp.set_host_playlist(make_list("Q", "A"));
-                let frame_r0 = stage.render(w, h);
-                if diff_bounds(&frame_a, &frame_r0, w).is_none() {
-                    failures.push(format!("{case}: row 0 named scenario cut off its name"));
-                }
+            let case = format!("playlist {look} {} {w}x{h}", lang_tag(lang));
+            mp.set_host_playlist(make_list("Q", "A"));
+            let frame_r0 = stage.render(w, h);
+            if diff_bounds(&frame_a, &frame_r0, w).is_none() {
+                failures.push(format!("{case}: row 0 named scenario cut off its name"));
+            }
 
-                mp.set_host_playlist(make_list("A", "A"));
-                mp.set_host_playlist_index(1);
-                stage.settle();
-                let frame_r1_a = stage.render(w, h);
-                mp.set_host_playlist(make_list("A", "Q"));
-                let frame_r1_q = stage.render(w, h);
-                if diff_bounds(&frame_r1_a, &frame_r1_q, w).is_none() {
-                    failures.push(format!("{case}: row 1 custom-named entry cut off its name"));
-                }
+            mp.set_host_playlist(make_list("A", "A"));
+            mp.set_host_playlist_index(1);
+            stage.settle();
+            let frame_r1_a = stage.render(w, h);
+            mp.set_host_playlist(make_list("A", "Q"));
+            let frame_r1_q = stage.render(w, h);
+            if diff_bounds(&frame_r1_a, &frame_r1_q, w).is_none() {
+                failures.push(format!("{case}: row 1 custom-named entry cut off its name"));
             }
         }
     }
@@ -550,8 +558,21 @@ fn host_playlist_shows_full_name_of_named_entry() {
     assert!(failures.is_empty(), "Host playlist layout failures:\n{}", failures.join("\n"));
 }
 
+// One test per look, so the three run side by side.
 #[test]
-fn results_next_battle_clears_stats_heading_and_aligns_lines() {
+fn host_playlist_shows_full_name_of_named_entry_eternal() {
+    host_playlist_shows_full_name("eternal");
+}
+#[test]
+fn host_playlist_shows_full_name_of_named_entry_bf1() {
+    host_playlist_shows_full_name("bf1");
+}
+#[test]
+fn host_playlist_shows_full_name_of_named_entry_bf2() {
+    host_playlist_shows_full_name("bf2");
+}
+
+fn results_next_battle_clears_stats_heading(look: &str) {
     let stage = Stage::new();
     stage.ui.set_gameplay(true);
     let battle = stage.ui.global::<BattleModel>();
@@ -595,101 +616,99 @@ fn results_next_battle_clears_stats_heading_and_aligns_lines() {
     };
 
     for &(w, h) in sizes {
-        for look in ["eternal", "bf1", "bf2"] {
-            for second in [false, true] {
-                stats2.set_active(second);
-                stats2.set_plan(stats2_plan(w as f32, h as f32));
-                // Measure the bare next-battle banner rect without STATS present, so
-                // shifting the STATS heading down when the banner is visible does not
-                // pollute banner_rect.
-                stage.set_env(w, h, look, 0);
-                stage.settle();
-                *stage.override_key.borrow_mut() = Some(("STATS", " ".into()));
-                stage.refresh_localized();
-                battle.set_next_scenario("".into());
-                battle.set_next_scenario_label("".into());
-                battle.set_next_scenario_detail("".into());
-                let no_banner_no_stats = stage.render(w, h);
+        for second in [false, true] {
+            stats2.set_active(second);
+            stats2.set_plan(stats2_plan(w as f32, h as f32));
+            // Measure the bare next-battle banner rect without STATS present, so
+            // shifting the STATS heading down when the banner is visible does not
+            // pollute banner_rect.
+            stage.set_env(w, h, look, 0);
+            stage.settle();
+            *stage.override_key.borrow_mut() = Some(("STATS", " ".into()));
+            stage.refresh_localized();
+            battle.set_next_scenario("".into());
+            battle.set_next_scenario_label("".into());
+            battle.set_next_scenario_detail("".into());
+            let no_banner_no_stats = stage.render(w, h);
 
-                battle.set_next_scenario(" ".into());
-                let bare_bg_no_stats = stage.render(w, h);
-                let banner_rect = diff_bounds_edge(&no_banner_no_stats, &bare_bg_no_stats, w, 16)
-                    .expect("next-battle banner not visible");
+            battle.set_next_scenario(" ".into());
+            let bare_bg_no_stats = stage.render(w, h);
+            let banner_rect = diff_bounds_edge(&no_banner_no_stats, &bare_bg_no_stats, w, 16)
+                .expect("next-battle banner not visible");
 
-                // Bare banner background with STATS visible (only scanned inside banner_rect).
-                *stage.override_key.borrow_mut() = Some(("NEXT BATTLE", " ".into()));
-                stage.refresh_localized();
-                let bare_bg = stage.render(w, h);
-                *stage.override_key.borrow_mut() = None;
-                stage.refresh_localized();
+            // Bare banner background with STATS visible (only scanned inside banner_rect).
+            *stage.override_key.borrow_mut() = Some(("NEXT BATTLE", " ".into()));
+            stage.refresh_localized();
+            let bare_bg = stage.render(w, h);
+            *stage.override_key.borrow_mut() = None;
+            stage.refresh_localized();
 
-                for lang in [0u8, 1, 2] {
-                    stage.set_env(w, h, look, lang);
-                    let detail = match lang {
-                        1 => "BFII · GCW · EROBERUNG · Helden aus",
-                        2 => "BFII · GCW · CONQUÊTE · Héros désactivés",
-                        _ => "BFII · GCW · CONQUEST · Heroes off",
-                    };
+            for lang in [0u8, 1, 2] {
+                stage.set_env(w, h, look, lang);
+                let detail = match lang {
+                    1 => "BFII · GCW · EROBERUNG · Helden aus",
+                    2 => "BFII · GCW · CONQUÊTE · Héros désactivés",
+                    _ => "BFII · GCW · CONQUEST · Heroes off",
+                };
 
-                    let mut stats_rect = None;
-                    for (tag, label) in [("labeled", "Evening Skirmish"), ("plain", "")] {
-                        battle.set_next_scenario("Mos Eisley Night".into());
-                        battle.set_next_scenario_label(label.into());
-                        battle.set_next_scenario_detail("".into());
-                        let line1_only = stage.render(w, h);
+                let mut stats_rect = None;
+                for (tag, label) in [("labeled", "Evening Skirmish"), ("plain", "")] {
+                    battle.set_next_scenario("Mos Eisley Night".into());
+                    battle.set_next_scenario_label(label.into());
+                    battle.set_next_scenario_detail("".into());
+                    let line1_only = stage.render(w, h);
 
-                        battle.set_next_scenario_detail(detail.into());
-                        let with_banner = stage.render(w, h);
-                        if tag == "labeled" {
-                            let board = if second { "bf2board" } else { "bf1board" };
-                            save_ppm(
-                                &format!("results_{board}_{look}_{}_{w}x{h}", lang_tag(lang)),
-                                w,
-                                h,
-                                &with_banner,
-                            );
-                            // Measure the STATS heading once per lang while the banner is active.
-                            *stage.override_key.borrow_mut() = Some(("STATS", " ".into()));
-                            stage.refresh_localized();
-                            let with_banner_no_stats = stage.render(w, h);
-                            stats_rect = Some(
-                                diff_bounds(&with_banner_no_stats, &with_banner, w)
-                                    .expect("STATS heading not visible"),
-                            );
-                            *stage.override_key.borrow_mut() = None;
-                            stage.refresh_localized();
-                        }
-                        let stats_rect = stats_rect.unwrap();
-
-                        let case = format!(
-                            "results {} {tag} {look} {} {w}x{h}",
-                            if second { "bf2board" } else { "bf1board" },
-                            lang_tag(lang)
+                    battle.set_next_scenario_detail(detail.into());
+                    let with_banner = stage.render(w, h);
+                    if tag == "labeled" {
+                        let board = if second { "bf2board" } else { "bf1board" };
+                        save_ppm(
+                            &format!("results_{board}_{look}_{}_{w}x{h}", lang_tag(lang)),
+                            w,
+                            h,
+                            &with_banner,
                         );
+                        // Measure the STATS heading once per lang while the banner is active.
+                        *stage.override_key.borrow_mut() = Some(("STATS", " ".into()));
+                        stage.refresh_localized();
+                        let with_banner_no_stats = stage.render(w, h);
+                        stats_rect = Some(
+                            diff_bounds(&with_banner_no_stats, &with_banner, w)
+                                .expect("STATS heading not visible"),
+                        );
+                        *stage.override_key.borrow_mut() = None;
+                        stage.refresh_localized();
+                    }
+                    let stats_rect = stats_rect.unwrap();
 
-                        // Check vertical separation between banner and STATS heading.
-                        let min_gap = (0.01 * h as f32).round() as u32;
-                        if banner_rect.max_y + min_gap > stats_rect.min_y {
-                            failures.push(format!(
-                                "{case}: banner bottom {} sits tight on STATS top {} (need >={min_gap}px gap)",
-                                banner_rect.max_y, stats_rect.min_y
-                            ));
-                        }
+                    let case = format!(
+                        "results {} {tag} {look} {} {w}x{h}",
+                        if second { "bf2board" } else { "bf1board" },
+                        lang_tag(lang)
+                    );
 
-                        let l1 = diff_bounds_in(&bare_bg, &line1_only, w, banner_rect.min_y, banner_rect.max_y)
-                            .expect("next-battle line 1 text not visible");
-                        let l2 = diff_bounds_in(&line1_only, &with_banner, w, banner_rect.min_y, banner_rect.max_y)
-                            .expect("next-battle line 2 text not visible");
+                    // Check vertical separation between banner and STATS heading.
+                    let min_gap = (0.01 * h as f32).round() as u32;
+                    if banner_rect.max_y + min_gap > stats_rect.min_y {
+                        failures.push(format!(
+                            "{case}: banner bottom {} sits tight on STATS top {} (need >={min_gap}px gap)",
+                            banner_rect.max_y, stats_rect.min_y
+                        ));
+                    }
 
-                        let c1 = (l1.min_x + l1.max_x) as f32 * 0.5;
-                        let c2 = (l2.min_x + l2.max_x) as f32 * 0.5;
-                        let center_diff = (c1 - c2).abs();
-                        if center_diff > 6.0 {
-                            failures.push(format!(
-                                "{case}: line 1 center {c1:.1} ({}..={}) != line 2 center {c2:.1} ({}..={}), diff {center_diff:.1}px",
-                                l1.min_x, l1.max_x, l2.min_x, l2.max_x
-                            ));
-                        }
+                    let l1 = diff_bounds_in(&bare_bg, &line1_only, w, banner_rect.min_y, banner_rect.max_y)
+                        .expect("next-battle line 1 text not visible");
+                    let l2 = diff_bounds_in(&line1_only, &with_banner, w, banner_rect.min_y, banner_rect.max_y)
+                        .expect("next-battle line 2 text not visible");
+
+                    let c1 = (l1.min_x + l1.max_x) as f32 * 0.5;
+                    let c2 = (l2.min_x + l2.max_x) as f32 * 0.5;
+                    let center_diff = (c1 - c2).abs();
+                    if center_diff > 6.0 {
+                        failures.push(format!(
+                            "{case}: line 1 center {c1:.1} ({}..={}) != line 2 center {c2:.1} ({}..={}), diff {center_diff:.1}px",
+                            l1.min_x, l1.max_x, l2.min_x, l2.max_x
+                        ));
                     }
                 }
             }
@@ -697,6 +716,20 @@ fn results_next_battle_clears_stats_heading_and_aligns_lines() {
     }
 
     assert!(failures.is_empty(), "Results screen layout failures:\n{}", failures.join("\n"));
+}
+
+// One test per look, so the three run side by side.
+#[test]
+fn results_next_battle_clears_stats_heading_and_aligns_lines_eternal() {
+    results_next_battle_clears_stats_heading("eternal");
+}
+#[test]
+fn results_next_battle_clears_stats_heading_and_aligns_lines_bf1() {
+    results_next_battle_clears_stats_heading("bf1");
+}
+#[test]
+fn results_next_battle_clears_stats_heading_and_aligns_lines_bf2() {
+    results_next_battle_clears_stats_heading("bf2");
 }
 
 #[test]
