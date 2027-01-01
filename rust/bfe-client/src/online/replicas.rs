@@ -1907,7 +1907,7 @@ impl Replicas {
                 .filter_map(|(_, shape)| bfe_sim::units::shapes::segment_shape(&from, &direction, length, shape))
                 .fold(None, |nearest: Option<f64>, distance| Some(nearest.map_or(distance, |n| n.min(distance))))
         };
-        self.combat.draw(dt, own, scoped, &mut muzzle, &strike, &mut self.lights, bridge);
+        self.combat.draw(dt, own, scoped, &mut muzzle, &strike, &self.hulls, &mut self.lights, bridge);
     }
     /// Lightning.update, once the frame's bodies are posed. A bolt held to
     /// its shooter starts at his gun origin as he is drawn now

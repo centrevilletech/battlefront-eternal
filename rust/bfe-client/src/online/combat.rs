@@ -391,6 +391,21 @@ impl Rocket {
         self.eased = now;
     }
 }
+// The fuse starts at rest or in water. Once it runs the server owns the
+// motion, including release from a wreck. Sweeping a predicted throw any
+// farther can repeatedly hit the very hull carrying it.
+fn finish_throw(rockets: &mut Vec<Rocket>, at: usize, life: f64, key: (u32, u32), bound: &mut Index, net: &mut [Net]) -> Option<usize> {
+    if !rockets[at].launcher.grenade || life <= 0. {
+        return None;
+    }
+    let r = rockets.swap_remove(at);
+    bound.remove(&r.key);
+    bound.insert(key, r.slot);
+    net[r.slot].id = key.0;
+    net[r.slot].generation = key.1;
+    Some(r.slot)
+}
+
 const ROCKETS: usize = 8;
 // How long a drawn rocket waits for the world's copy before it is let go.
 const ROCKET_WAIT: f64 = 1.;
@@ -2386,8 +2401,18 @@ impl Combat {
                             })
                             .flatten()
                     });
-                    if let Some(at) = mine {
-                        let scalar = |at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as f64;
+                    let scalar = |at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as f64;
+                    if let Some(slot) = mine.and_then(|at| {
+                        finish_throw(&mut self.rockets, at, scalar(77), key, &mut self.net_bound, &mut self.net)
+                    }) {
+                        // Discard the prediction's samples before changing clocks.
+                        self.ordnance.net_flush(net_count);
+                        let x = &mut self.ordnance.net_input[..n::STRIDE];
+                        x[n::KIND] = nk::REMOVE as f64;
+                        x[n::SLOT] = slot as f64;
+                        net_count = 1;
+                        slot
+                    } else if let Some(at) = mine {
                         let position: [f64; 3] = std::array::from_fn(|i| scalar(25 + i * 4));
                         let velocity: [f64; 3] = std::array::from_fn(|i| scalar(37 + i * 4));
                         if self.rockets[at].launcher.grenade {
@@ -2700,11 +2725,12 @@ impl Combat {
         scoped_eye: bool,
         muzzle: &mut dyn FnMut((u32, u32), usize) -> Option<[f64; 3]>,
         strike: &dyn Fn([f64; 3], [f64; 3], f64) -> Option<f64>,
+        hulls: &super::hulls::Hulls,
         lights: &mut super::lights::SceneLights,
         bridge: &mut Bridge,
     ) {
         let Some(mission) = &mut self.mission_effects else {
-            return self.draw_shared(dt, own, scoped_eye, muzzle, strike, lights, bridge);
+            return self.draw_shared(dt, own, scoped_eye, muzzle, strike, hulls, lights, bridge);
         };
         // These observed bolts occupy unused draw slots only while the view is submitted.
         let top = self.top;
@@ -2727,7 +2753,7 @@ impl Combat {
                 }
             }
         }
-        self.draw_shared_with_beams(dt, own, scoped_eye, muzzle, strike, lights, bridge, &beams);
+        self.draw_shared_with_beams(dt, own, scoped_eye, muzzle, strike, hulls, lights, bridge, &beams);
         if let Some(mission) = &mut self.mission_effects {
             swbf2::fade::restore(&mission.fades, &mut self.bolts[..self.top], &mut self.cosmetics);
             mission.rounds.return_beams(beams);
@@ -2744,10 +2770,11 @@ impl Combat {
         scoped_eye: bool,
         muzzle: &mut dyn FnMut((u32, u32), usize) -> Option<[f64; 3]>,
         strike: &dyn Fn([f64; 3], [f64; 3], f64) -> Option<f64>,
+        hulls: &super::hulls::Hulls,
         lights: &mut super::lights::SceneLights,
         bridge: &mut Bridge,
     ) {
-        self.draw_shared_with_beams(dt, own, scoped_eye, muzzle, strike, lights, bridge, &[]);
+        self.draw_shared_with_beams(dt, own, scoped_eye, muzzle, strike, hulls, lights, bridge, &[]);
     }
     #[allow(clippy::too_many_arguments)]
     fn draw_shared_with_beams(
@@ -2757,6 +2784,7 @@ impl Combat {
         scoped_eye: bool,
         muzzle: &mut dyn FnMut((u32, u32), usize) -> Option<[f64; 3]>,
         strike: &dyn Fn([f64; 3], [f64; 3], f64) -> Option<f64>,
+        hulls: &super::hulls::Hulls,
         lights: &mut super::lights::SceneLights,
         bridge: &mut Bridge,
         beams: &[swbf2::BeamDraw],
@@ -2898,7 +2926,12 @@ impl Combat {
         // "classic"`; the owner draws either look from this one flag.
         self.ordnance.input[f::ENHANCED_BOLTS] = self.enhanced_bolts as u8 as f64;
         self.ordnance.input[f::ENHANCED_SNIPER] = self.enhanced_sniper as u8 as f64;
-        self.ordnance.present();
+        self.ordnance.present_with_grenades(&|end| {
+            let (key, [x, y, z]) = bfe_sim::wire::store_projectiles::grenade_contact([end.x, end.y, end.z])?;
+            let mut at = Vector3::new(x, y, z);
+            at.apply_matrix4(&hulls.drawn(key)?);
+            Some(at)
+        });
         self.clock += dt;
         self.rail_touches.clear();
         for call in self.ordnance.calls().chunks_exact(call::STRIDE).take(self.ordnance.header[h::CALLS] as usize) {
@@ -3773,6 +3806,28 @@ mod tests {
             last_pos: [0., 1.5, 0.],
         };
         (floor, grenade)
+    }
+
+    #[test]
+    fn a_fused_throw_leaves_prediction_even_when_the_sweep_stopped_it() {
+        let (face, mut grenade) = grenade_above_floor();
+        grenade.direction = [0., -1., 0.];
+        let (at, speed, _, _) = grenade.sample_at(10.12, &face);
+        assert_eq!(speed, [0.; 3]);
+        grenade.last_pos = at;
+        let mut bound = Index::new(1);
+        bound.insert(grenade.key, grenade.slot);
+        let mut net = [Net { active: true, trail: Some(7), ..Default::default() }];
+        let mut rockets = vec![grenade];
+        let key = (19, 3);
+        // A predicted stop alone can still be a bounce.
+        assert_eq!(finish_throw(&mut rockets, 0, 0., key, &mut bound, &mut net), None);
+        assert_eq!(finish_throw(&mut rockets, 0, 0.58, key, &mut bound, &mut net), Some(0));
+        assert!(rockets.is_empty());
+        assert_eq!(bound.get(&grenade.key), None);
+        assert_eq!(bound.get(&key), Some(&0));
+        assert_eq!((net[0].id, net[0].generation), key);
+        assert_eq!(net[0].trail, Some(7));
     }
 
     #[test]
