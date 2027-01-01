@@ -146,6 +146,8 @@ jobs:
         uses: ./.github/actions/restore-cargo-deps
         with:
           name: linux-x64-determinism
+          # The lint job's cache before the split held all of this job's dependencies too.
+          fallback: linux-x64-lint
 
       - name: Run Linux native determinism budget, server start and Python tests
         run: bash build/ci/linux.sh determinism

@@ -5,6 +5,12 @@ inputs:
   name:
     description: The cache of one job, such as linux-x64
     required: true
+  fallback:
+    description: >-
+      The cache of another job whose dependencies include this one's, to start from while this job
+      has none of its own (a new job, until a run on main saves it)
+    required: false
+    default: ""
 
 outputs:
   key:
@@ -31,3 +37,4 @@ runs:
         key: deps-${{ inputs.name }}-${{ hashFiles('rust/rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock') }}
         restore-keys: |
           deps-${{ inputs.name }}-${{ hashFiles('rust/rust-toolchain.toml') }}-
+          ${{ inputs.fallback != '' && format('deps-{0}-{1}-', inputs.fallback, hashFiles('rust/rust-toolchain.toml')) || '' }}
