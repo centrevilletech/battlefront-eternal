@@ -38,6 +38,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zlib
 
@@ -1266,41 +1267,64 @@ def main() -> int:
             content_dir = tmp_path / "content"
             work_dir = tmp_path / "work"
             work_dir.mkdir(parents=True, exist_ok=True)
+            # The strict shader check needs no display and reads its own dump: it runs beside the
+            # drawing below (which compiles on software OpenGL), and its record still comes first.
+            strict_records: list[dict] = []
+            strict_error: list[BaseException] = []
+            strict = None
+            drawing_error = None
             if not args.units_only:
-                run_strict_shader_checks(render_smoke_bin, work_dir, records, args.glslang, args.require_glslang)
-            if args.unit_library and not args.shaders_only:
-                library = Path(args.unit_library)
-                client_bin = resolve_binary(args.client_bin, [render_smoke_bin.parent / "bfe-client"])
-                if not client_bin:
-                    raise RuntimeError("missing bfe-client binary for --unit-library; name it with --client-bin")
-                battles = unit_battles(library)
-                if args.unit_battles:
-                    battles = [(name, side) for name, _, side in
-                               (entry.partition("/") if not entry.startswith("swbf2/") else (entry, "", "")
-                                for entry in args.unit_battles.split(",") if entry)]
-                if not battles:
-                    raise RuntimeError(f"{library} holds no battle to walk")
-                run_unit_parade(client_bin, library, battles, args.unit_tick, args.unit_jobs, work_dir,
-                                output_path.parent / "unit-parade", env, records)
-            if not args.shaders_only and not args.units_only:
-                write_synthetic_content(content_dir)
-                digests = run_render_smoke(
-                    repo_root,
-                    render_smoke_bin,
-                    content_dir,
-                    work_dir,
-                    args.width,
-                    args.height,
-                    args.backend,
-                    env,
-                    stream_lines,
-                    records,
-                )
-                if not args.no_driver_cases:
-                    run_driver_cases(render_smoke_bin, content_dir, work_dir, args.width, args.height,
-                                     args.backend, env, records, digests)
-                png_path.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(work_dir / "render-smoke-families.png", png_path)
+                def strict_check() -> None:
+                    try:
+                        run_strict_shader_checks(render_smoke_bin, work_dir, strict_records, args.glslang,
+                                                 args.require_glslang)
+                    except BaseException as error:  # raised below, after the drawing ends
+                        strict_error.append(error)
+                strict = threading.Thread(target=strict_check)
+                strict.start()
+            try:
+                if args.unit_library and not args.shaders_only:
+                    library = Path(args.unit_library)
+                    client_bin = resolve_binary(args.client_bin, [render_smoke_bin.parent / "bfe-client"])
+                    if not client_bin:
+                        raise RuntimeError("missing bfe-client binary for --unit-library; name it with --client-bin")
+                    battles = unit_battles(library)
+                    if args.unit_battles:
+                        battles = [(name, side) for name, _, side in
+                                   (entry.partition("/") if not entry.startswith("swbf2/") else (entry, "", "")
+                                    for entry in args.unit_battles.split(",") if entry)]
+                    if not battles:
+                        raise RuntimeError(f"{library} holds no battle to walk")
+                    run_unit_parade(client_bin, library, battles, args.unit_tick, args.unit_jobs, work_dir,
+                                    output_path.parent / "unit-parade", env, records)
+                if not args.shaders_only and not args.units_only:
+                    write_synthetic_content(content_dir)
+                    digests = run_render_smoke(
+                        repo_root,
+                        render_smoke_bin,
+                        content_dir,
+                        work_dir,
+                        args.width,
+                        args.height,
+                        args.backend,
+                        env,
+                        stream_lines,
+                        records,
+                    )
+                    if not args.no_driver_cases:
+                        run_driver_cases(render_smoke_bin, content_dir, work_dir, args.width, args.height,
+                                         args.backend, env, records, digests)
+                    png_path.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(work_dir / "render-smoke-families.png", png_path)
+            except Exception as error:  # the strict check's failure, when there is one, is told first
+                drawing_error = error
+            if strict is not None:
+                strict.join()
+                records[:0] = strict_records
+            if strict_error:
+                raise strict_error[0]
+            if drawing_error is not None:
+                raise drawing_error
     except Exception as exc:
         records.append({"step": "error", "ok": False, "error": str(exc)})
         all_lines = stream_lines + [json.dumps(r) for r in records]
