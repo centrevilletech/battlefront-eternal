@@ -35,6 +35,17 @@ pub(crate) fn told(text: &str) -> String {
     if known == text { bfe_render::hud_model2::message::told(text) } else { known.to_owned() }
 }
 
+/// A button's or a tab's label in its look's casing: capitals, or for the look of the 2005 game
+/// each English word raised as that game does, and in other languages a sentence.
+pub(crate) fn label(text: &str, uppercase: bool) -> String {
+    label_in(language::active(), text, uppercase)
+}
+
+fn label_in(lang: language::Language, text: &str, uppercase: bool) -> String {
+    if uppercase || lang.code() == "en" { return bfe_ui::format_label(text, uppercase, lang.code()); }
+    bfe_render::hud_model2::sentence::sentence(lang, text)
+}
+
 /// The code of the text language on screen, for letters that change case by language.
 pub(crate) fn code() -> &'static str { language::active().code() }
 
@@ -108,9 +119,98 @@ fn binding_keys_in(lang: language::Language, keys: &str) -> String {
 #[cfg(test)]
 mod coverage;
 
+/// Runs `check` with `code` as the chosen language, in a process of its own: the choice is the whole
+/// program's, and other tests read it. `test` is the calling test's own path.
+#[cfg(test)]
+pub(in crate::app) fn in_language(code: &str, test: &str, check: impl FnOnce()) {
+    const CHILD: &str = "BFE_TEST_TEXT_LANGUAGE";
+    if std::env::var(CHILD).is_ok_and(|asked| asked == code) {
+        language::preview(language::available().find(|lang| lang.code() == code).unwrap());
+        return check();
+    }
+    if std::env::var_os(CHILD).is_some() { return; }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([test.split_once("::").unwrap().1, "--exact", "--test-threads=1"]).env(CHILD, code).output().unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && said.contains("1 passed"), "{code}: {said}{}", String::from_utf8_lossy(&output.stderr));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The names of the 2005 tables' seats, weapons, items and vehicles as they stand there, line breaks and all.
+    #[test]
+    fn hud_names_are_found_however_the_tables_write_them() {
+        for lang in language::available().filter(|lang| lang.code() != "en") {
+            for (written, key) in [
+                ("Pilot\r\n", "Pilot"), ("Blaster Cannon\r\n", "Blaster Cannon"), ("Alliance AAC-1 ", "Alliance AAC-1"),
+                ("Concussion Missile \r\n", "Concussion Missile"),
+            ] {
+                assert!(lang.lookup(key).is_some(), "{} {key}", lang.code());
+                assert_eq!(lang.lookup(written), lang.lookup(key), "{} {key}", lang.code());
+            }
+        }
+    }
+
+    /// Lists every seat, weapon, item, unit and vehicle name of prepared data that a catalogue lacks.
+    /// `BFE_CONTENT_DIR` is the 2004 root or the 2005 one.
+    #[test]
+    #[ignore = "requires BFE_CONTENT_DIR"]
+    fn every_hud_name_of_prepared_data_is_in_each_catalogue() {
+        fn strings(value: &serde_json::Value, out: &mut std::collections::BTreeSet<String>) {
+            match value {
+                serde_json::Value::String(text) if text.len() < 90 => { out.insert(text.clone()); }
+                serde_json::Value::Array(all) => all.iter().for_each(|v| strings(v, out)),
+                serde_json::Value::Object(all) => all.iter().for_each(|(key, v)| { out.insert(key.clone()); strings(v, out); }),
+                _ => {}
+            }
+        }
+        let root = PathBuf::from(std::env::var_os("BFE_CONTENT_DIR").unwrap());
+        let read = |path: &Path| std::fs::read(path).ok().and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok());
+        let mut names = std::collections::BTreeMap::new();
+        if let Ok(tables) = Catalog::open_languages(&root, "english") {
+            let mut ids = std::collections::BTreeSet::new();
+            for group in ["sides", "maps"] {
+                for folder in std::fs::read_dir(root.join(group)).unwrap().flatten() {
+                    for file in ["units.json", "vehicles.json", "props.json"] {
+                        if let Some(value) = read(&folder.path().join(file)) { strings(&value, &mut ids); }
+                    }
+                }
+            }
+            let keys = ids.iter().filter(|id| id.starts_with("common.vehiclepositions.")).cloned()
+                .chain(ids.iter().filter(|id| id.contains('_')).flat_map(|id| {
+                    [format!("entity.{}", id.replacen('_', ".", 1)), format!("weapons.{}", id.replacen('_', ".", 2))]
+                }));
+            for key in keys {
+                if let Some(name) = tables.localized(&key) { names.insert(name.to_owned(), key); }
+            }
+        } else {
+            let common = read(&root.join("common/common.json")).unwrap();
+            for (key, name) in common["strings"].as_object().unwrap() {
+                let hud = ["entity.", "weapons.", "common.vehiclepositions."].iter().any(|start| key.starts_with(start));
+                if let Some(name) = name.as_str().filter(|_| hud) { names.insert(name.to_owned(), key.clone()); }
+            }
+        }
+        // A note of the game's makers on a class no battle places.
+        names.retain(|name, _| name.chars().any(char::is_alphabetic) && !name.contains("THIS IS A BUG"));
+        assert!(names.len() > 50, "{} names", names.len());
+        let missing: Vec<_> = language::available().filter(|lang| lang.code() != "en").flat_map(|lang| {
+            names.iter().filter(move |(name, _)| lang.lookup(name).is_none()).map(move |(name, key)| format!("{}: {name:?} ({key})", lang.code()))
+        }).collect();
+        assert!(missing.is_empty(), "{} of {} names stay English:\n{}", missing.len(), names.len(), missing.join("\n"));
+    }
+
+    /// "Rebels" are many and "the Empire" is one: no verb after a team's name may have to agree with it.
+    #[test]
+    fn a_post_line_suits_every_teams_name() {
+        for lang in language::available().filter(|lang| ["de", "fr", "es", "it", "pt", "pl", "ru", "uk"].contains(&lang.code())) {
+            for key in ["{team} captured the {post}", "{team} lost the {post}"] {
+                let line = lang.lookup(key).unwrap();
+                assert!(line.strip_prefix("{team}").is_some_and(|rest| rest.trim_start().starts_with(':')), "{}: {line}", lang.code());
+            }
+        }
+    }
 
     #[test]
     fn the_flag_carriers_instruction_is_translated_in_both_catalogues() {
@@ -225,6 +325,46 @@ mod tests {
         assert_eq!(found, ["battle.rs", "control_capture.rs", "control_strings.rs", "hud.rs", "screens.rs", "text_language.rs"]);
     }
 
+    /// What both games and their menus call their maps, planets, modes and eras, in the case of
+    /// every page that shows them.
+    #[test]
+    fn every_map_planet_mode_and_era_has_its_name_in_each_language() {
+        use bfe_family::{swbf1, swbf2};
+        let old = ["bes1", "bes2", "end1", "geo1", "hot1", "kam1", "kas1", "kas2", "nab1", "nab2", "rhn1", "rhn2", "tat1", "tat2", "tat3", "yav1", "yav2"];
+        let new = ["cor1", "dag1", "dea1", "end1", "fel1", "geo1", "hot1", "kam1", "kas2", "mus1", "myg1", "nab2", "pol1", "spa1", "spa2",
+            "spa3", "spa4", "spa6", "spa7", "spa8", "spa9", "tan1", "tat2", "tat3", "uta1", "yav1"];
+        let modes = ["con", "ctf", "1flag", "eli", "hunt", "xl", "c", "obj", "siege", "uber", "ord66", "dm", "tdm", "bf1", "holo", "space",
+            "hctf", "lms", "race", "koh", "surv", "rpg", "wav", "ctrl"];
+        let mut names: Vec<String> = old.iter().map(|map| swbf1::map_title(map).unwrap())
+            .chain(new.iter().map(|map| swbf2::map_title(map).unwrap()))
+            .chain(modes.iter().map(|mode| swbf2::mode_name(mode).unwrap())).map(str::to_owned).collect();
+        names.extend(old.iter().map(|map| bfe_shell::loading::planet_name(map, &Default::default(), None)));
+        for era in ["cw", "gcw"] {
+            names.push(bfe_shell::screens::host::era_name(era).into_owned());
+            names.push(bfe_desktop::presence::activity::era_name(era).unwrap().to_owned());
+        }
+        for lang in language::ALL.iter().copied().filter(|lang| lang.code() != "en" && lang.complete()) {
+            for name in &names {
+                for shown in [name.clone(), name.to_uppercase()] {
+                    assert!(lang.lookup(&shown).is_some(), "{} shows {shown:?} in English", lang.name());
+                }
+            }
+            if ["ko", "ja", "zh-Hans", "zh-Hant", "ru", "uk"].contains(&lang.code()) {
+                for planet in ["CORUSCANT", "DAGOBAH", "FELUCIA", "HOTH"] { assert_ne!(translated_for(lang, planet), planet, "{}", lang.code()); }
+            }
+        }
+    }
+
+    #[test]
+    fn labels_of_the_2005_look_are_sentences_and_english_keeps_its_titles() {
+        assert_eq!(label_in(language::ALL[0], "EXIT GAME", false), "Exit Game");
+        for (code, text, shown) in [("fr", "RETOUR AU MENU", "Retour au menu"), ("pt", "GERENCIAMENTO DE PERFIS", "Gerenciamento de perfis"), ("pt", "CAB", "CAB")] {
+            let lang = language::ALL.iter().copied().find(|lang| lang.code() == code).unwrap();
+            if lang.complete() { assert_eq!(label_in(lang, text, false), shown); }
+            assert_eq!(label_in(lang, text, true), text);
+        }
+    }
+
     #[test]
     fn the_foot_camera_row_and_its_help_are_translated_in_both_catalogues() {
         let mut settings = bfe_interface::Settings::new();
@@ -316,8 +456,8 @@ mod tests {
             for (look, face, tracking) in [("eternal", &bold, 0.2), ("bf1", &bold, 0.16), ("bf2", &heavy, 0.02)] {
                 let bf2 = look == "bf2";
                 let size = if bf2 { (1.9 * vh).clamp(14., 19.) } else { (1.7 * vh).clamp(13., 18.) };
-                let button = |label: &str| {
-                    let text = bfe_ui::format_label(label, !bf2, code());
+                let button = |lang: usize, label: &str| {
+                    let text = label_in(language::ALL[lang], label, !bf2);
                     let ems: f64 = text
                         .chars()
                         .map(|c| {
@@ -327,14 +467,14 @@ mod tests {
                         .sum();
                     ((ems + 2.8) * size).max((11. * vw).clamp(120., 200.))
                 };
-                let row = |labels: [&str; 3]| labels.map(button).iter().sum::<f64>();
+                let row = |lang: usize, labels: [&str; 3]| labels.map(|label| button(lang, label)).iter().sum::<f64>();
                 for index in [0, 1] {
                     let labels = english.map(|label| translated(index, label));
                     for label in labels {
-                        let drawn = button(label);
+                        let drawn = button(index + 1, label);
                         assert!(drawn <= inner, "{label}: {drawn} in {inner} ({look}, {width}x{height})");
                     }
-                    let (drawn, room) = (row(labels), row(english));
+                    let (drawn, room) = (row(index + 1, labels), row(0, english));
                     assert!(drawn <= room * 1.03, "{labels:?}: {drawn}, English {room} ({look}, {width}x{height})");
                 }
             }

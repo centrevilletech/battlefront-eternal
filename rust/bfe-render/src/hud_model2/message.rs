@@ -39,13 +39,14 @@ fn counted_in(lang: Language, plural: &str, singular: &str, n: usize, values: &[
     fill(text, &all)
 }
 
-/// The CLDR cardinal category of the whole number `n` in the language `code`.
+/// The CLDR cardinal category (but for a Portuguese zero) of the whole number `n` in the language `code`.
 pub fn category(code: &str, n: usize) -> &'static str {
     let (tens, units) = (n % 100, n % 10);
     let few = (2..=4).contains(&units) && !(12..=14).contains(&tens);
     match code {
         "ja" | "ko" | "th" | "zh-Hans" | "zh-Hant" => "other",
-        "fr" | "pt" if n < 2 => "one",
+        // Portuguese counts nothing in the plural on a page: "0 servidores".
+        "fr" if n < 2 => "one",
         "pl" if n == 1 => "one",
         "ru" | "uk" if units == 1 && tens != 11 => "one",
         "pl" | "ru" | "uk" if few => "few",
@@ -351,10 +352,10 @@ mod tests {
         for lang in language::ALL {
             let expected: [&str; 11] = match lang.code() {
                 "ja" | "ko" | "th" | "zh-Hans" | "zh-Hant" => ["other"; 11],
-                "fr" | "pt" => std::array::from_fn(|i| if COUNTS[i] < 2 { "one" } else { "other" }),
+                "fr" => std::array::from_fn(|i| if COUNTS[i] < 2 { "one" } else { "other" }),
                 "ru" | "uk" => slavic,
                 "pl" => std::array::from_fn(|i| match COUNTS[i] { 1 => "one", 2 | 22 => "few", _ => "many" }),
-                "en" | "de" | "es" | "it" | "tr" => std::array::from_fn(|i| if COUNTS[i] == 1 { "one" } else { "other" }),
+                "en" | "de" | "es" | "it" | "pt" | "tr" => std::array::from_fn(|i| if COUNTS[i] == 1 { "one" } else { "other" }),
                 other => panic!("no plural rule is tested for {other}"),
             };
             for (n, category) in COUNTS.into_iter().zip(expected) {

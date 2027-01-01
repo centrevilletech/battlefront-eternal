@@ -3992,5 +3992,22 @@
   "a Battlefront II record of another revision than the match's": "この対戦と更新番号が異なるバトルフロント IIのデータです",
   "a Battlefront II correction that changes its life's class": "出撃中の兵士の兵科を変えてしまうバトルフロント IIの補正データです",
   "a class this Battlefront II match does not have": "このバトルフロント IIの対戦にない兵科です",
-  "a 2004 soldier body in a Battlefront II match": "バトルフロント IIの対戦に2004年版の兵士データが含まれています"
+  "a 2004 soldier body in a Battlefront II match": "バトルフロント IIの対戦に2004年版の兵士データが含まれています",
+  "Capture the enemy flag": "敵のフラッグを奪え",
+  "Eliminate all enemy forces": "敵の全部隊を撃破せよ",
+  "Avoid elimination": "全滅を避けよ",
+  "Destroy the enemy's critical systems": "敵の重要システムを破壊せよ",
+  "Destroy the enemy frigates": "敵のフリゲートを破壊せよ",
+  "Tips and Tricks:": "ヒントとコツ：",
+  "Concussion Missile": "衝撃ミサイル",
+  "Beam Cannons": "ビーム砲",
+  "Homing Laser": "追尾レーザー",
+  "Projectile Cannon": "実体弾砲",
+  "Alliance Commander AAC-2": "同盟軍指揮官用AAC-2",
+  "Interior Auto-Turret": "屋内自動タレット",
+  "LA-AT/i Gunship": "LA-AT/iガンシップ",
+  "LAAT Gunship": "LAATガンシップ",
+  "Machinery Repair Droid": "機械修理ドロイド",
+  "Naboo Guard": "ナブー衛兵",
+  "Republic Assault Ship": "共和国軍強襲艦"
 }

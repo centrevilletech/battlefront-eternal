@@ -66,7 +66,7 @@ impl SlintHost {
     pub(super) fn register_setup_callbacks(&self) {
         let theme = self.root.global::<Theme>();
         theme.on_format_label(|text, uppercase| {
-            let formatted = bfe_ui::format_label(super::text_language::caption(text.as_str()), uppercase, super::text_language::code());
+            let formatted = super::text_language::label(super::text_language::caption(text.as_str()), uppercase);
             if uppercase {
                 formatted.into()
             } else {
@@ -622,7 +622,7 @@ fn sync_view_to_model(
         }
         let label = super::text_language::caption(label);
         let shown = if look == 1 {
-            replace_whole_word_gog(&bfe_ui::format_label(label, false, text_language::code()))
+            replace_whole_word_gog(&text_language::label(label, false))
         } else {
             uppercase(label)
         };
@@ -780,7 +780,7 @@ mod tests {
 
     #[test]
     fn preserves_uppercase_gog_in_title_case() {
-        let formatted = bfe_ui::format_label("GET IT ON GOG", false, text_language::code());
+        let formatted = text_language::label("GET IT ON GOG", false);
         assert_eq!(replace_whole_word_gog(&formatted), "Get It On GOG");
     }
 
@@ -836,7 +836,7 @@ mod tests {
                         .iter()
                         .map(|label| {
                             let shown = if look == 1 {
-                                replace_whole_word_gog(&bfe_ui::format_label(label, false, text_language::code()))
+                                replace_whole_word_gog(&text_language::label(label, false))
                             } else {
                                 uppercase(label)
                             };

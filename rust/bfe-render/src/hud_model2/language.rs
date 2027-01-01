@@ -27,9 +27,42 @@ impl Language {
     pub fn picker_labels(self) -> [&'static str; 2] { PICKER[self.index] }
 
     /// Parse only a selected dictionary. Returned references survive language changes.
+    /// A text the catalogue has in the other case ("CORUSCANT" for "Coruscant", "Tank Buster"
+    /// for "TANK BUSTER") is found too, and comes in the case asked for.
     pub fn lookup(self, key: &str) -> Option<&'static str> {
         if self.code == "en" { return None; }
-        self.table().get(key).filter(|v| !v.trim().is_empty()).map(String::as_str)
+        let exact = |key: &str| self.table().get(key).filter(|v| !v.trim().is_empty()).map(String::as_str);
+        // The 2005 tables end many a name with a line break: "Pilot\r\n".
+        let name = key.trim();
+        exact(key).or_else(|| exact(name).filter(|_| name.len() < key.len())).or_else(|| self.respelled(name))
+    }
+
+    fn respelled(self, key: &str) -> Option<&'static str> {
+        static LISTS: [OnceLock<Vec<Respelled>>; ALL.len()] = [const { OnceLock::new() }; ALL.len()];
+        fn capitals(text: &str) -> impl Iterator<Item = char> + '_ { text.chars().flat_map(char::to_uppercase) }
+        if key.len() > LONGEST_LABEL || !key.contains(char::is_alphabetic) { return None; }
+        let list = LISTS[self.index].get_or_init(|| {
+            let mut list: Vec<_> = self.entries()
+                .filter(|(key, text)| key.len() <= LONGEST_LABEL && !key.contains(['{', '|']) && !text.trim().is_empty())
+                .map(|(key, text)| Respelled { key, text, raised: OnceLock::new() }).collect();
+            // Of two spellings the one in capitals comes first.
+            list.sort_unstable_by(|a, b| capitals(a.key).cmp(capitals(b.key)).then(a.key.cmp(b.key)));
+            list
+        });
+        let at = list.partition_point(|entry| capitals(entry.key).lt(capitals(key)));
+        let entry = list.get(at).filter(|entry| capitals(entry.key).eq(capitals(key)))?;
+        let [wanted, held] = [key, entry.key].map(|text| !text.contains(char::is_lowercase));
+        if wanted == held { return Some(entry.text); }
+        Some(entry.raised.get_or_init(|| if wanted {
+            bfe_family::casing::uppercase(entry.text, self.code)
+        } else {
+            super::sentence::sentence(self, entry.text)
+        }))
+    }
+
+    /// The English texts of this catalogue with their translations.
+    pub fn entries(self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        self.table().iter().map(|(key, text)| (key.as_str(), text.as_str()))
     }
 
     /// The English texts this catalogue translates.
@@ -44,6 +77,12 @@ impl Language {
 }
 
 type Dictionary = HashMap<String, String>;
+
+/// Longer texts are sentences, which are written one way.
+const LONGEST_LABEL: usize = 64;
+
+/// An entry by its capitals, with its text in the other case once somebody asked for it.
+struct Respelled { key: &'static str, text: &'static str, raised: OnceLock<String> }
 
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 static PREFERENCE: OnceLock<PathBuf> = OnceLock::new();
@@ -198,6 +237,21 @@ mod tests {
         }
         assert!(ALL[..3].iter().all(|lang| lang.complete));
         assert!(ALL.iter().skip(1).all(|lang| lang.raw != "{}" || !lang.complete));
+    }
+
+    #[test]
+    fn a_label_is_found_in_either_case_and_comes_as_asked() {
+        let french = ALL[1];
+        assert_eq!(french.code, "fr");
+        for (only, other) in [("TANK BUSTER", "Tank Buster"), ("Dagobah", "DAGOBAH"), ("Death Star", "DEATH STAR")] {
+            assert!(french.lookup(only).is_some() && french.lookup(other).is_some(), "{other}");
+        }
+        assert!(!french.table().contains_key("DAGOBAH") && !french.table().contains_key("Tank Buster"));
+        assert_eq!(french.lookup("DAGOBAH"), Some("DAGOBAH"));
+        let [raised, held] = ["Tank Buster", "TANK BUSTER"].map(|key| french.lookup(key).unwrap());
+        assert!(raised != held && raised.to_uppercase() == held, "{raised}");
+        assert!(french.lookup("No such label").is_none() && french.lookup("0:07").is_none());
+        assert!(ALL[0].lookup("DAGOBAH").is_none());
     }
 
     #[test]

@@ -4121,5 +4121,22 @@
   "{victim} DIED": "{victim} ПОГИБАЕТ",
   "{victim} KILLED HIMSELF": "{victim} ПОГИБАЕТ ПО СВОЕЙ ВИНЕ",
   "{wanted} UNAVAILABLE. USING {renderer} FOR THIS SESSION": "{wanted}: НЕДОСТУПНО. В ЭТОМ СЕАНСЕ РАБОТАЕТ {renderer}",
-  "◀ {letter} ▶    ↑↓ Group    {a} Type    {x} Delete    {actions}": "◀ {letter} ▶    ↑↓ Группа    {a} Ввести    {x} Удалить    {actions}"
+  "◀ {letter} ▶    ↑↓ Group    {a} Type    {x} Delete    {actions}": "◀ {letter} ▶    ↑↓ Группа    {a} Ввести    {x} Удалить    {actions}",
+  "Capture the enemy flag": "Захватите вражеский флаг",
+  "Eliminate all enemy forces": "Уничтожьте все силы противника",
+  "Avoid elimination": "Не дайте себя уничтожить",
+  "Destroy the enemy's critical systems": "Уничтожьте важнейшие системы противника",
+  "Destroy the enemy frigates": "Уничтожьте вражеские фрегаты",
+  "Tips and Tricks:": "Советы и хитрости:",
+  "Concussion Missile": "Ударная ракета",
+  "Beam Cannons": "Лучевые пушки",
+  "Homing Laser": "Самонаводящийся лазер",
+  "Projectile Cannon": "Снарядная пушка",
+  "Alliance Commander AAC-2": "Командирский AAC-2 Альянса",
+  "Interior Auto-Turret": "Внутренняя автотурель",
+  "LA-AT/i Gunship": "Канонерка LAAT/i",
+  "LAAT Gunship": "Канонерка LAAT",
+  "Machinery Repair Droid": "Дроид для ремонта техники",
+  "Naboo Guard": "Гвардеец Набу",
+  "Republic Assault Ship": "Десантный корабль Республики"
 }

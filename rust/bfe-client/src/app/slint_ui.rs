@@ -418,7 +418,7 @@ impl SlintHost {
         {
             let theme = root.global::<Theme>();
             theme.on_localized_label(|text| super::text_language::caption(text.as_str()).into());
-            theme.on_format_label(|text, uppercase| bfe_ui::format_label(&text, uppercase, super::text_language::code()).into());
+            theme.on_format_label(|text, uppercase| super::text_language::label(&text, uppercase).into());
             let q = actions.clone();
             theme.on_sound_requested(move |sound| {
                 let cue = match sound {

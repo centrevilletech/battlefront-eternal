@@ -4121,5 +4121,22 @@
   "{victim} DIED": "{victim} GINIE",
   "{victim} KILLED HIMSELF": "{victim} GINIE Z WŁASNEJ WINY",
   "{wanted} UNAVAILABLE. USING {renderer} FOR THIS SESSION": "NIEDOSTĘPNY SILNIK: {wanted}. W TEJ SESJI UŻYWANY: {renderer}",
-  "◀ {letter} ▶    ↑↓ Group    {a} Type    {x} Delete    {actions}": "◀ {letter} ▶    ↑↓ Grupa    {a} Wpisz    {x} Usuń    {actions}"
+  "◀ {letter} ▶    ↑↓ Group    {a} Type    {x} Delete    {actions}": "◀ {letter} ▶    ↑↓ Grupa    {a} Wpisz    {x} Usuń    {actions}",
+  "Capture the enemy flag": "Zdobądź flagę wroga",
+  "Eliminate all enemy forces": "Zniszcz wszystkie siły wroga",
+  "Avoid elimination": "Nie daj się wyeliminować",
+  "Destroy the enemy's critical systems": "Zniszcz kluczowe systemy wroga",
+  "Destroy the enemy frigates": "Zniszcz fregaty wroga",
+  "Tips and Tricks:": "Porady i wskazówki:",
+  "Concussion Missile": "Pocisk wstrząsowy",
+  "Beam Cannons": "Działa promieniowe",
+  "Homing Laser": "Laser samonaprowadzający",
+  "Projectile Cannon": "Działo pociskowe",
+  "Alliance Commander AAC-2": "Dowódczy AAC-2 Sojuszu",
+  "Interior Auto-Turret": "Wewnętrzna automatyczna wieżyczka",
+  "LA-AT/i Gunship": "Kanonierka LAAT/i",
+  "LAAT Gunship": "Kanonierka LAAT",
+  "Machinery Repair Droid": "Droid naprawczy maszyn",
+  "Naboo Guard": "Strażnik Naboo",
+  "Republic Assault Ship": "Okręt desantowy Republiki"
 }
