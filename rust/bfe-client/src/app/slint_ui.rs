@@ -739,7 +739,7 @@ impl SlintHost {
             self.root.set_replay_page(page as i32);
             self.root.set_replay_pages(pages as i32);
             self.root.set_replay_recording(browser.recording);
-            self.root.set_replay_note(browser.note.as_str().into());
+            self.root.set_replay_note(super::text_language::told(&browser.note).into());
         }
         if let Some((started, last)) = &mut self.ui_trace {
             let now = ui_state(shell);
@@ -819,9 +819,10 @@ impl SlintHost {
                 + 0.7 * ((shell.app.gate_elapsed / 1.4 * std::f64::consts::TAU).cos() + 1.0) / 2.0;
             self.root.set_prompt_opacity(pulse as f32);
         }
-        if self.root.get_version_text().as_str() != shell.app.version_text {
-            self.root
-                .set_version_text(shell.app.version_text.as_str().into());
+        // Its parts stand apart with three spaces, each a text of its own.
+        let version = shell.app.version_text.split("   ").map(super::text_language::told).collect::<Vec<_>>().join("   ");
+        if self.root.get_version_text().as_str() != version {
+            self.root.set_version_text(version.into());
         }
         // The update line, else why there is no sound when the output device did not open.
         let problem;
@@ -834,6 +835,7 @@ impl SlintHost {
         } else {
             shell.update_line.as_str()
         };
+        let update_text = super::text_language::told(update_text);
         if self.root.get_update_text().as_str() != update_text {
             self.root.set_update_text(update_text.into());
         }

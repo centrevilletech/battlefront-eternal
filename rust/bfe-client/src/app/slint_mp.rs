@@ -944,7 +944,7 @@ impl SlintHost {
             mp.set_password_draft("".into());
         }
         let (server, note) = prompt.map_or((String::new(), String::new()), |p| {
-            (bfe_online::text::display_text(&p.server_name, 80), p.message.clone().unwrap_or_default())
+            (bfe_online::text::display_text(&p.server_name, 80), p.message.as_deref().map(told).unwrap_or_default())
         });
         // Each ask (also a refused password asked again after a battle that never drew this page)
         // starts with an empty field.
