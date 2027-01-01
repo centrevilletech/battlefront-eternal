@@ -89,19 +89,12 @@ pub(crate) fn withdraw_turrets_in(w: &mut crate::world::owner::World, character:
 }
 
 pub(crate) fn items_update_in(w: &mut crate::world::owner::World, dt: f64, targets: u32) -> u32 {
-    if let Some(space) = w.space.as_mut() {
-        space.carry_items(&mut w.sim.store, dt);
-    }
     if crate::units::f3::active_in(&w.units) { crate::units::f3_items::targets_in(w, targets); }
-    let active = with_cx(w, |cx| {
+    with_cx(w, |cx| {
         cx.items_update(dt, targets as usize);
         let s = cx.s();
         u32::from(!s.items.items.is_empty() || !s.item.retired.is_empty() || !s.items.owned.is_empty())
-    });
-    if let Some(space) = w.space.as_mut() {
-        space.release_items(&w.sim.store);
-    }
-    active
+    })
 }
 
 pub(crate) fn items_spawn_in(w: &mut crate::world::owner::World) -> Option<&[f64]> {

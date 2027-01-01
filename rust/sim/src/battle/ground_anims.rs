@@ -477,7 +477,7 @@ fn item_turn(up: [f64; 3], yaw: f64) -> [f64; 4] {
     [q.x, q.y, q.z, q.w]
 }
 
-pub(crate) fn body_active(world: &World, kernel: u32) -> bool {
+fn body_active(world: &World, kernel: u32) -> bool {
     let w_idx = crate::units::f3::try_collision_world_in(&world.units).unwrap_or(0);
     if let Some(scene) = world.collision.state.worlds.get(w_idx) {
         // Admission normally installs these in kernel order. Reserved
@@ -889,71 +889,6 @@ pub(crate) fn put_out_in(world: &mut World) {
                 item.position = out;
                 item.previous = out;
                 item.velocity = [0.0; 3];
-            }
-        }
-
-        // 4. Unattached grenades (e.g. a non-sticky grenade caught by a jumping
-        //    platform): lift onto the deck or put out of a closed prop.
-        for slot in 0..world.sim.store.grenade.slots() {
-            let Some((r, g)) = world.sim.store.grenade.at_mut(slot) else { continue };
-            if g.gone == Some(true) || world.ordnance.is_grenade_attached(r) {
-                continue;
-            }
-            let pad = 1.0;
-            if outside_x(g.position, min_x - pad, max_x + pad) { continue; }
-            let was_local = local(&was, g.position);
-            let now_local = local(&now_inverse, g.position);
-            let near = |p: [f64; 3]| {
-                p[0] > min_x - pad
-                    && p[0] < max_x + pad
-                    && p[2] > min_z - pad
-                    && p[2] < max_z + pad
-                    && p[1] > min_y - pad
-                    && p[1] < max_y + pad
-            };
-            if !near(was_local) && !near(now_local) {
-                continue;
-            }
-            let margin = 0.1;
-            let mut placed: Option<[f64; 3]> = None;
-            if prop_closed
-                && point_inside_closed(
-                    &world.collision.state,
-                    tree,
-                    &bounds,
-                    now_local,
-                    diag,
-                    bfe_content::collision::mask::ORDNANCE,
-                )
-                && moved_onto(&world.collision.state, tree, &bounds, was_local, 0.1,
-                    diag, bfe_content::collision::mask::ORDNANCE)
-            {
-                let (out_local, _) = exit_closed(
-                    &world.collision.state,
-                    tree,
-                    &bounds,
-                    now_local,
-                    now_local,
-                    0.1,
-                    true,
-                    margin,
-                    diag,
-                    bfe_content::collision::mask::ORDNANCE,
-                );
-                placed = Some(local(&now, out_local));
-            } else if let Some(hit) = swept_floor_rescue(
-                &world.collision.state,
-                tree,
-                was_local,
-                now_local,
-                bfe_content::collision::mask::ORDNANCE,
-            ) {
-                placed = Some(local(&now, [hit[0], hit[1] + margin, hit[2]]));
-            }
-            if let Some(out) = placed {
-                g.position = out;
-                g.previous = out;
-                g.velocity = [0.0; 3];
             }
         }
     }

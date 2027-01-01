@@ -357,7 +357,6 @@ pub struct SpaceBattlefield {
     blast_queue: Vec<PendingBlast>,
     pending_hits: Vec<PendingHit>,
     attached: Vec<AttachedGrenade>,
-    attached_items: Vec<AttachedItem>,
     /// Bot pilots, reserved at admission.
     pub pilots: pilots::PilotBots,
     /// This tick's impacts (see `SpaceImpact`), and how many did not fit.
@@ -1360,7 +1359,6 @@ impl SpaceBattlefield {
             blast_queue: Vec::with_capacity(blast_capacity),
             pending_hits: Vec::with_capacity(MAX_PENDING_HITS),
             attached: Vec::with_capacity(1024),
-            attached_items: Vec::with_capacity(256),
             pilots,
             impacts: Vec::with_capacity(SPACE_IMPACT_CAPACITY),
             impacts_dropped: 0,
@@ -1462,7 +1460,6 @@ impl SpaceBattlefield {
             blast_queue: Vec::with_capacity(blast_capacity),
             pending_hits: Vec::with_capacity(MAX_PENDING_HITS),
             attached: Vec::with_capacity(1024),
-            attached_items: Vec::with_capacity(256),
             pilots: pilots::PilotBots::default(),
             impacts: Vec::with_capacity(SPACE_IMPACT_CAPACITY),
             impacts_dropped: 0,
@@ -3576,15 +3573,6 @@ impl SpaceBattlefield {
             for n in a.point.into_iter().chain(a.rotation) { m.bits(n); }
             hash = m.finish();
         }
-        for a in &self.attached_items {
-            let mut m = Fnv::new(hash);
-            m.small(a.item.slot);
-            m.small(a.item.gen);
-            m.count(a.fighter);
-            m.small(a.generation);
-            for n in a.point.into_iter().chain(a.up).chain(a.forward) { m.bits(n); }
-            hash = m.finish();
-        }
         for hit in &self.pending_hits {
             let mut m = Fnv::new(hash);
             m.count(hit.fighter);
@@ -3705,15 +3693,6 @@ struct AttachedGrenade {
     rotation: [f64; 4],
 }
 
-struct AttachedItem {
-    item: crate::store::Ref<crate::gen::Item>,
-    fighter: usize,
-    generation: u32,
-    point: [f64; 3],
-    up: [f64; 3],
-    forward: [f64; 3],
-}
-
 pub(crate) fn attach_grenade(world: &mut World, grenade: crate::store::Ref<crate::gen::Grenade>, body: crate::store::Ref<crate::gen::Body>) {
     let Some(space) = world.space.as_mut() else { return };
     let Some(kernel) = world.fleet.collision.as_ref().and_then(|c| c.kernel_of(body)) else { return };
@@ -3725,21 +3704,6 @@ pub(crate) fn attach_grenade(world: &mut World, grenade: crate::store::Ref<crate
         grenade, fighter, generation: f.generation,
         point: crate::collision::apply_matrix4(&f.inverse, g.position),
         rotation: crate::ordnance::math::multiply([-x, -y, -z, w], g.quaternion),
-    });
-}
-
-pub(crate) fn attach_item(world: &mut World, item: crate::store::Ref<crate::gen::Item>, body: crate::store::Ref<crate::gen::Body>) {
-    let Some(space) = world.space.as_mut() else { return };
-    let Some(kernel) = world.fleet.collision.as_ref().and_then(|c| c.kernel_of(body)) else { return };
-    let SpaceBodyOwner::Fighter(fighter) = space.body_owner(kernel as i32) else { return };
-    let f = &space.fighters[fighter];
-    let Some(i) = world.sim.store.item.get(item) else { return };
-    let forward = [crate::ordnance::math::sin(i.yaw), 0.0, crate::ordnance::math::cos(i.yaw)];
-    space.attached_items.push(AttachedItem {
-        item, fighter, generation: f.generation,
-        point: crate::collision::apply_matrix4(&f.inverse, i.position),
-        up: crate::collision::transform_direction(&f.inverse, i.up),
-        forward: crate::collision::transform_direction(&f.inverse, forward),
     });
 }
 
@@ -3764,44 +3728,6 @@ impl SpaceBattlefield {
 
     pub(crate) fn release_grenades(&mut self, store: &crate::gen::Store) {
         self.attached.retain(|a| store.grenade.get(a.grenade).is_some());
-    }
-
-    /// After flight, before mine expiry/watch: a mine stuck to a spacecraft
-    /// moves and turns with it, detaching with its last carried velocity if the
-    /// craft is destroyed or replaced.
-    pub(crate) fn carry_items(&mut self, store: &mut crate::gen::Store, dt: f64) {
-        use crate::ordnance::math::{add_scaled, cos, cross, divide, dot, from_basis, length_sq, normalize, sin, sub};
-        self.attached_items.retain(|a| {
-            let Some(i) = store.item.get_mut(a.item).filter(|i| i.gone != Some(true)) else { return false };
-            let Some(f) = self.fighters.get(a.fighter).filter(|f| f.alive && f.generation == a.generation) else {
-                i.landed = false;
-                if dt > 0.0 {
-                    i.velocity = divide(sub(i.position, i.previous), dt);
-                }
-                return false;
-            };
-            let forward = crate::collision::transform_direction(&f.matrix, a.forward);
-            i.previous = i.position;
-            i.position = crate::collision::apply_matrix4(&f.matrix, a.point);
-            i.up = crate::collision::transform_direction(&f.matrix, a.up);
-            i.yaw = v8math::atan2(forward[0], forward[2]);
-            if i.turn.is_some() {
-                let up = i.up;
-                let mut fwd = [sin(i.yaw), 0.0, cos(i.yaw)];
-                fwd = add_scaled(fwd, up, -dot(fwd, up));
-                if length_sq(fwd) < 1e-8 {
-                    fwd = add_scaled([0.0, 0.0, 1.0], up, -up[2]);
-                }
-                let fwd = normalize(fwd);
-                let right = normalize(cross(up, fwd));
-                i.turn = Some(from_basis(right, up, fwd));
-            }
-            true
-        });
-    }
-
-    pub(crate) fn release_items(&mut self, store: &crate::gen::Store) {
-        self.attached_items.retain(|a| store.item.get(a.item).is_some_and(|i| i.gone != Some(true)));
     }
 }
 
@@ -6247,97 +6173,6 @@ pub(crate) mod tests {
                 assert!(w.space().unwrap().blast_queue.is_empty());
                 if w.space().unwrap().fighters[0].alive {
                     assert_eq!(health - w.space().unwrap().fighters[0].health, hurt, "{state:?} StickVehicle {sticks}");
-                }
-            }
-        }
-    }
-
-    /// A mine / detpack / time bomb holds to a spacecraft's hull as to a ground
-    /// vehicle's, rides along when the craft takes off and turns, explodes on
-    /// the craft, and detaches to fall with the craft's velocity if destroyed or replaced.
-    #[test]
-    fn a_mine_or_timebomb_rides_a_spacecraft_and_detaches_when_craft_is_lost() {
-        use crate::gen::{F3BlastBinding, ItemOwner};
-        use crate::items::module as items_module;
-        use crate::ordnance::{self, defs::{Field, ItemDef}, module as ordnance_module};
-        for state in [SpaceFlightState::Landed, SpaceFlightState::Flying] {
-            for lost in [false, true] {
-                let mut w = round_scene(SpaceFlightProfile::default(), &[(2, [0.0, 0.0, 20.0])], true, |_| vec![]);
-                name_craft(&mut w);
-                w.movement.select_family(bfe_family::GameFamily::Swbf2).unwrap();
-                let shooter = add_synthetic_soldier(&mut w, 1.0, [0.0, 0.0, -20.0]);
-                prepare_synthetic_tail(&mut w);
-                let fields = ["Damage", "DamageRadiusInner", "DamageRadiusOuter"].map(|name| w.sim.strings.intern_str(name));
-                let words = [7., 3., fields[0].0 as f64, 4., 200., fields[1].0 as f64, 4., 4., fields[2].0 as f64, 4., 5.];
-                w.sim.calls.result(words.len(), |r, _| r.copy_from_slice(&words));
-                crate::combat::module::cmb_explosion_in(&mut w, 0);
-                w.sim.calls.result(F3BlastBinding::WORDS, |r, h| F3BlastBinding::default().put(r, h));
-                f3::f3_blast_binding_in(&mut w);
-                let defs = ordnance_module::defs_in(&mut w.ordnance);
-                let bomb = crate::store::DefId(defs.item.len() as u32);
-                defs.item.push(ItemDef::read(|field| match field {
-                    "base" => Field::Str("mine".into()),
-                    "Gravity" => Field::Num(1.0),
-                    "LifeSpan" => Field::Num(0.8),
-                    "ExplosionExpire" => Field::Explosion(crate::store::DefId(0)),
-                    _ => Field::Undefined,
-                }));
-                let item_class = crate::gen::F3ItemClass {
-                    def: bomb,
-                    pool: 8.0,
-                    mine: true,
-                    life: 0.8,
-                    health: 50.0,
-                    ..Default::default()
-                };
-                f3::items_in(&mut w.units).prepare(ordnance_module::defs_in(&mut w.ordnance), item_class);
-                assert!(w.space_step_tick(SPACE_FIXED_DT));
-                w.space_mut().unwrap().fighters[0].state = state;
-                let health = w.space().unwrap().fighters[0].health;
-                let item = f3::with_services_in(&mut w, |w, services| {
-                    let mut world = ordnance_module::JsWorld::with_services(w, services);
-                    let mut cx = ordnance::Cx::new(&mut world);
-                    let made = cx.spawn(bomb, [0.0, 0.0, 12.0], [0.0, 0.0, 25.0], 0.0, ItemOwner::Unit(shooter), 1.0);
-                    world.finish();
-                    made.expect("spawned time bomb")
-                });
-                for _ in 0..20 {
-                    items_module::items_update_in(&mut w, SPACE_FIXED_DT, 0);
-                }
-                let i = w.sim.store.item.get(item).unwrap();
-                assert!(i.landed, "{state:?}: time bomb must land on craft");
-                assert_eq!(w.space().unwrap().attached_items.len(), 1);
-                let contact = i.position;
-                if lost {
-                    let craft = &mut w.space_mut().unwrap().fighters[0];
-                    if state == SpaceFlightState::Flying { craft.alive = false; } else { craft.generation += 1; }
-                    craft.position[0] += 30.0;
-                    craft.recompute_matrix();
-                    w.space.as_mut().unwrap().sync_craft_bodies(&mut w.collision, w.movement.flags_mut());
-                    items_module::items_update_in(&mut w, SPACE_FIXED_DT, 0);
-                    let i = w.sim.store.item.get(item).unwrap();
-                    assert!(!i.landed && i.position[1] < contact[1], "time bomb must detach and fall when craft is lost");
-                    assert!(w.space().unwrap().attached_items.is_empty());
-                } else {
-                    for step in 1..=10 {
-                        let craft = &mut w.space_mut().unwrap().fighters[0];
-                        craft.state = SpaceFlightState::Flying;
-                        craft.position[0] += 3.0;
-                        craft.quaternion = [0.0, 0.0, 1.0, 0.0];
-                        craft.recompute_matrix();
-                        items_module::items_update_in(&mut w, SPACE_FIXED_DT, 0);
-                        let i = w.sim.store.item.get(item).unwrap();
-                        let expected = [3.0 * f64::from(step) - contact[0], -contact[1], contact[2]];
-                        assert!(dist_sq(i.position, expected) < 1e-12, "mine must follow spacecraft pose");
-                    }
-                }
-                for _ in 0..45 {
-                    items_module::items_update_in(&mut w, SPACE_FIXED_DT, 0);
-                }
-                assert!(w.space().unwrap().attached_items.is_empty());
-                assert!(w.space_step_tick(SPACE_FIXED_DT));
-                if !lost {
-                    assert_eq!(health - w.space().unwrap().fighters[0].health, 200.0, "{state:?}: time bomb must damage moving craft");
                 }
             }
         }

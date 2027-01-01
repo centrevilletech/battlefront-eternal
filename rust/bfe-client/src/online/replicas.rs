@@ -1908,7 +1908,6 @@ impl Replicas {
                 .fold(None, |nearest: Option<f64>, distance| Some(nearest.map_or(distance, |n| n.min(distance))))
         };
         self.combat.draw(dt, own, scoped, &mut muzzle, &strike, &mut self.lights, bridge);
-        self.combat.ride(receiver, &self.hulls, dt);
     }
     /// Lightning.update, once the frame's bodies are posed. A bolt held to
     /// its shooter starts at his gun origin as he is drawn now
