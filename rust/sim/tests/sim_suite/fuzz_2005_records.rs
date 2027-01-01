@@ -76,13 +76,14 @@ fn mutate(r: &mut Rng, bytes: &mut Vec<u8>) {
 fn soldier_suffix_reader() {
     let mut r = Rng::new(0x5eed_0001);
     let (mut accepted, mut cases) = (0, 0);
+    let mut bytes = Vec::with_capacity(96);
     for _ in 0..50_000 {
         let t = tuning(&mut r);
         let b = body::Body { grounded: r.chance(4) || r.chance(2), air: if r.chance(3) { r.below(5) as u8 } else { 0 },
             posture: r.below(4) as u8, lock: if r.chance(3) { r.number() } else { 0.0 }, diving: r.chance(8) };
         // A suffix near a valid one: energy, moves, the timers its moves name,
         // the landing lock and jump count, and the parts its flags name.
-        let mut bytes = Vec::new();
+        bytes.clear();
         let energy = if r.chance(3) { r.number() } else { t.energy_floor + (t.energy_capacity - t.energy_floor) * r.below(1001) as f64 / 1000.0 };
         bytes.extend(energy.to_le_bytes());
         let moves = if r.chance(4) { r.byte() } else { [0, 1, 2, 4, 6, 0x20, 0x22, 0x21, 0x40, 0x80, 0xc3, 0x08, 0x19][r.below(13) as usize] };
@@ -381,9 +382,11 @@ fn mission_field_readers() {
     let long = "m".repeat(mission::MAX_TEXT);
     let pair = |r: &mut Rng| r.chance(2).then(|| [r.below(90_000) as f32 / 7.0, r.below(90_000) as f32 / 7.0]);
     let (mut kept, mut cases, mut whole) = ([0; 2], 0, 0);
+    let (mut bytes, mut again, mut noise) = (Vec::with_capacity(128), Vec::with_capacity(128), Vec::with_capacity(80));
     for _ in 0..60_000 {
         cases += 1;
-        let (valid_state, mut bytes) = (state(&mut r, &long), Vec::new());
+        let valid_state = state(&mut r, &long);
+        bytes.clear();
         mission::write_state(&valid_state, &mut bytes);
         assert_eq!(mission::read_state(&bytes), Ok(valid_state));
         let most = match valid_state {
@@ -397,7 +400,7 @@ fn mission_field_readers() {
         mutate(&mut r, &mut bytes);
         if let Ok(read) = mission::read_state(&bytes) {
             kept[0] += 1;
-            let mut again = Vec::new();
+            again.clear();
             mission::write_state(&read, &mut again);
             assert_eq!(again, bytes);
             assert!(mission::cleared(read.id()).is_some(), "{:#x}", read.id());
@@ -414,12 +417,13 @@ fn mission_field_readers() {
         mutate(&mut r, &mut bytes);
         if let Ok(read) = mission::read_system(&bytes) {
             kept[1] += 1;
-            let mut again = Vec::new();
+            again.clear();
             mission::write_system(&read, &mut again);
             assert_eq!(again, bytes);
         }
         // Bytes that are nothing at all.
-        let noise: Vec<u8> = (0..r.below(80)).map(|_| r.byte()).collect();
+        noise.clear();
+        noise.extend((0..r.below(80)).map(|_| r.byte()));
         whole += usize::from(mission::read_state(&noise).is_ok()) + usize::from(mission::read_system(&noise).is_ok());
     }
     println!("mission fields: {kept:?} of {cases} damaged accepted, {whole} of noise");
@@ -660,12 +664,14 @@ fn skipped_snapshot_fields() {
         if r.chance(3) { let n = parts[at].len() as u32; parts[at].truncate(r.below(n) as usize); } else { mutate(r, &mut parts[at]); }
     };
     let (mut acknowledged, mut cases) = (0, 0);
+    let refused = Rc::new(Cell::new(false));
+    let mut receiver = Session::new();
+    receiver.reserve_receive();
+    receiver.check_records(Box::new(Watched { checks: Checks::new(plan.clone(), vec![]), refused: refused.clone() }));
+    let mut encoder = Encoder::new(8);
     for _ in 0..4_000 {
-        let refused = Rc::new(Cell::new(false));
-        let mut receiver = Session::new();
-        receiver.reserve_receive();
-        receiver.check_records(Box::new(Watched { checks: Checks::new(plan.clone(), vec![]), refused: refused.clone() }));
-        let mut encoder = Encoder::new(8);
+        receiver.reset(0.);
+        refused.set(false);
         let len = r.below(48) as usize;
         let first = payload(&mut r, len);
         let base = WireSnapshot { tick: 3., epoch: 1., slots: vec![], world: world(Some(&first)) };
@@ -723,14 +729,17 @@ fn space_wire_readers_and_checks() {
     // 1. PILOT rev 1 reader (30,000 cases: valid, mutated, random).
     let (mut ok_pilot, mut pilot_cases) = (0usize, 0usize);
     let mut scratch = [PilotEntry::default(); MAX_PILOT_ENTRIES];
+    let mut bytes = Vec::with_capacity(256);
+    let mut entries = Vec::with_capacity(MAX_PILOT_ENTRIES);
     for _ in 0..30_000 {
-        let mut bytes = Vec::new();
+        bytes.clear();
         if r.chance(4) {
             let len = r.below(240) as usize;
             bytes.extend((0..len).map(|_| r.byte()));
         } else {
             let n = 1 + r.below(MAX_PILOT_ENTRIES as u32) as usize;
-            let entries: Vec<PilotEntry> = (0..n)
+            entries.clear();
+            entries.extend((0..n)
                 .map(|i| PilotEntry {
                     sequence: (i as u32 + 1) * 3,
                     controls: PilotControls {
@@ -763,8 +772,7 @@ fn space_wire_readers_and_checks() {
                             ..Default::default()
                         },
                     },
-                })
-                .collect();
+                }));
             write_pilot_entries(&entries, &mut bytes).unwrap();
             if r.chance(2) {
                 mutate(&mut r, &mut bytes);
@@ -813,8 +821,9 @@ fn space_wire_readers_and_checks() {
         .collect();
 
     let (mut ok_fields, mut field_cases) = (0usize, 0usize);
+    let mut raw = Vec::with_capacity(256);
     for _ in 0..40_000 {
-        let mut raw = Vec::new();
+        raw.clear();
         let (schema, id) = match r.below(7) {
             0 => {
                 raw.extend(REVISION.to_le_bytes());
@@ -932,8 +941,10 @@ fn space_wire_readers_and_checks() {
 
     // 3. Own Space body (0x91) via both read_own_body and Checks::correction (20,000 cases).
     let (mut ok_own, mut own_cases) = (0usize, 0usize);
+    let mut body_with_rev = Vec::with_capacity(128);
+    let mut correction = Vec::with_capacity(256);
     for _ in 0..20_000 {
-        let mut body_with_rev = Vec::new();
+        body_with_rev.clear();
         if r.chance(2) {
             let f = &fighters[0];
             write_own_pilot(
@@ -969,7 +980,7 @@ fn space_wire_readers_and_checks() {
             mutate(&mut r, &mut body_with_rev);
         }
         // Build a complete own-player envelope carrying body_schema = 0x91.
-        let mut correction = Vec::with_capacity(body_with_rev.len() + 128);
+        correction.clear();
         correction.extend(1u32.to_le_bytes()); // epoch
         correction.extend(1u32.to_le_bytes()); // content_epoch
         correction.extend(1u16.to_le_bytes()); // class_id (present in checks.classes)
