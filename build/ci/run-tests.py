@@ -842,7 +842,9 @@ def main():
     doc = dict.fromkeys(COUNTS, 0)
     for program in done:
         for key in COUNTS:
-            (doc if program.doc else totals)[key] += program.counts[key]
+            # A part's filtered out tests are its program's other parts': not counted twice.
+            if not (key == "filtered" and program.part is not None):
+                (doc if program.doc else totals)[key] += program.counts[key]
     print("\n==> Slowest programs")
     for program in sorted(done, key=lambda program: -program.seconds)[:12]:
         print(f"  {program.seconds:7.1f}s  {program.label}")

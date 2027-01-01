@@ -240,6 +240,7 @@ class RunnerTests(unittest.TestCase):
         code, output, ran, listed = self.run_case("parts", times=self.PARTS)
         self.assertEqual(code, 0, output)
         self.assertIn("==> p test b: 4 tests in 2 parts, played 2, rest 2", output)
+        self.assertIn("==> All: 5 passed, 0 failed, 2 ignored, 0 measured, 0 filtered", output)
         self.assertIn("p test b [played]: ok", output)
         self.assertIn("p test b [rest]: ok", output)
         self.assertIn("::played::", " ".join(ran))
