@@ -179,7 +179,7 @@ impl Replicas {
             .try_into()
             .unwrap();
         let mut records = 0;
-        let lighting = |part: &Appearance| crate::app::page_battle::appearance::body_look(part.look, theme, build);
+        let lighting = |part: &Appearance| crate::appearance::body_look(part.look, theme, build);
         let parts = match self.skins.get(class).and_then(Option::as_ref) {
             Some((_, parts)) => parts,
             None => &data.preview_parts,

@@ -630,7 +630,7 @@ pub fn check_password(address:&str,path:&Path,server:&Server,hello:&[u8])->Resul
 /// holds it: a sit-out the server gives a join whose files differ names those the player does
 /// not hold ready, not the player's copy of the game (docs/mods-internals.md "Online").
 pub fn needed_mods(server:&Server,selection:&super::selection::Selection)->Vec<super::sitout::NeededMod>{
-    let mods=crate::app::settings::current_desktop_paths().user_data.join("mods");
+    let mods=crate::desktop_paths::current_desktop_paths().user_data.join("mods");
     needed_mods_in(&mods,&server.mods,selection.family,&selection.map,&selection.query)
 }
 
@@ -683,7 +683,7 @@ pub fn session_root(root:&Path,server:&Server,selection:&super::selection::Selec
 pub fn session_root_held(root:&Path,server:&Server,selection:&super::selection::Selection)->bfe_content::mods::HeldRoot{
     let unheld=|root:&Path|bfe_content::mods::HeldRoot{root:root.to_path_buf(),hold:None};
     if selection.map.is_empty(){return unheld(root);}
-    let mods=crate::app::settings::current_desktop_paths().user_data.join("mods");
+    let mods=crate::desktop_paths::current_desktop_paths().user_data.join("mods");
     let allow_client=server.allow_client_mods!=Some(false);
     if server.mods.is_empty()&&(!allow_client||!mods.join(bfe_content::mods::MOD_STATE_FILE).is_file()){
         return unheld(root);

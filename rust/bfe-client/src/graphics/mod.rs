@@ -12,6 +12,7 @@ mod device;
 mod upscalers;
 mod hud;
 pub(crate) mod eye_hud;
+pub(crate) mod gl_window;
 mod glyphs;
 pub(crate) mod hud_images;
 mod resolve;
@@ -127,8 +128,8 @@ pub(crate) fn open(
                 .with_active(false)
                 .with_inner_size(window.inner_size())
                 .with_title("Interface");
-            let frame = crate::app::open_gl_window(events, ui, false)?;
-            let gl = crate::app::gl_context(&frame.display);
+            let frame = gl_window::open_gl_window(events, ui, false)?;
+            let gl = gl_window::gl_context(&frame.display);
             let context = Rc::new(frame.context);
             crate::scene::set_particle_loading_context(&context);
             MAX_EDGE.store(desktop.max_texture_size(), Ordering::Relaxed);
@@ -154,7 +155,7 @@ pub(crate) fn open(
             }
         }
     }
-    let frame = crate::app::open_gl_window(events, attrs, desktop_gl)?;
+    let frame = gl_window::open_gl_window(events, attrs, desktop_gl)?;
     let context = Rc::new(frame.context);
     crate::scene::set_particle_loading_context(&context);
     let context = Rc::new(Context {
@@ -278,7 +279,7 @@ impl Context {
     }
 
     pub fn gl(&self) -> glow::Context {
-        crate::app::gl_context(&self.context.display())
+        gl_window::gl_context(&self.context.display())
     }
 
     pub fn get_proc_address(&self, name: &CStr) -> *const c_void {

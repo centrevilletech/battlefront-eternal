@@ -3603,7 +3603,7 @@ impl Scene {
         let timer=self.bridge.r.core.profile.clock();
         if let Some(resources)=&mut self.online {
             camera.drop_lift();
-            crate::app::bench::apply_camera(camera);
+            crate::bench_trace::apply_camera(camera);
             let mut world=Matrix4::default();
             world.elements.copy_from_slice(&camera.snapshot().values[16..32]);world.invert();
             resources.items.hide_piloted_remote = receiver.own.remote.is_some()
@@ -3688,7 +3688,7 @@ impl Scene {
                 observer.present(receiver, resources, replay, camera, camera_dt);
                 true
             } else {
-                crate::app::bench::apply_camera(camera)
+                crate::bench_trace::apply_camera(camera)
             };
             if fixed || piloting {
                 resources.hulls.hidden = None;
@@ -4031,7 +4031,7 @@ impl Scene {
         }
         if let Some(online) = &self.online {
             (records, bones) = online.append_asteroids(bridge, records, bones, self.shadows_enabled);
-            crate::app::bench::drawn(bridge, &view.values, 0, records, self.characters.as_ref());
+            crate::bench_trace::drawn(bridge, &view.values, 0, records, self.characters.as_ref());
         }
         let online = &self.online;
         let mut lamp_visible = |from, to| online.as_ref().is_none_or(|o| o.lamp_visible(from, to));
@@ -4063,7 +4063,7 @@ impl Scene {
         }
         if let Some(online) = &self.online {
             let (count, _) = (self.infantry.append)(&self.infantry, online, bridge);
-            crate::app::bench::drawn_arms(bridge, count);
+            crate::bench_trace::drawn_arms(bridge, count);
             if use_lamps {
                 self.lamps.instances(&mut bridge.r.core, count, true, &mut |from, to| online.lamp_visible(from, to));
             }
@@ -4378,7 +4378,7 @@ impl Scene {
             self.bridge.r.core.profile.cpu("replica instance append", online_timer);
             if let Some(online) = &self.online {
                 (records, bones) = online.append_asteroids(&mut self.bridge, records, bones, self.shadows_enabled);
-                crate::app::bench::drawn(&self.bridge, &view.values, first, records, self.characters.as_ref());
+                crate::bench_trace::drawn(&self.bridge, &view.values, first, records, self.characters.as_ref());
             }
         }
         self.bridge.r.core.profile.cpu("actor instance append",append_timer);
@@ -4428,7 +4428,7 @@ impl Scene {
                 online.hulls.draw_tethers(&view.values, &mut self.bridge)?;
             }
         }
-        if let Some(online)=&self.online{let (view_records,view_bones)=(self.infantry.append)(&self.infantry,online,&mut self.bridge);if component==Component::All{crate::app::bench::drawn_arms(&self.bridge,view_records);}if view_records!=0{
+        if let Some(online)=&self.online{let (view_records,view_bones)=(self.infantry.append)(&self.infantry,online,&mut self.bridge);if component==Component::All{crate::bench_trace::drawn_arms(&self.bridge,view_records);}if view_records!=0{
                 // Graphics.render gives the view camera the drawn camera's own
                 // field of view and aspect each frame (far 10), so the
                 // arms narrow with the first-person lens instead of keeping 60 degrees.
@@ -6033,7 +6033,7 @@ mod camera_tests {
             store.fresh = true;
             let gpu = bfe_interface::settings::classify_gpu(renderer, "");
             store.adopt_hardware_defaults(Some(&gpu), None);
-            if let Some(preset) = fill.and_then(crate::app::settings::measured_preset) {
+            if let Some(preset) = fill.and_then(crate::desktop_paths::measured_preset) {
                 store.set("performancePreset", preset);
             }
             assert_eq!(store.get_bool("bloom"), bloom_2004, "{renderer}");

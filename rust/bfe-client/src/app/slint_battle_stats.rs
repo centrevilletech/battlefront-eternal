@@ -862,7 +862,7 @@ mod tests {
             include_str!("battle.rs"),
             include_str!("battle/screens.rs"),
             include_str!("battle/screens/launcher.rs"),
-            include_str!("battle/spawn_answer.rs"),
+            include_str!("../spawn_answer.rs"),
             include_str!("battle_fault.rs"),
             include_str!("replay_seek.rs"),
             include_str!("spawn_count.rs"),

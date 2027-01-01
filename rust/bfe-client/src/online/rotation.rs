@@ -130,7 +130,7 @@ impl NextMatch {
         era: &str,
         scenario: &bfe_online::scenario::Labels,
     ) -> CardText {
-        use crate::app::text_language::{caption, gameplay_rules, scenario_rule};
+        use crate::captions::{caption, gameplay_rules, scenario_rule};
         use bfe_online::{scenario::{LABEL_LENGTH, TITLE_LENGTH}, text::display_text};
         let fields = bfe_content::mission::Query::parse(query);
         let second = family == bfe_family::GameFamily::Swbf2;
@@ -189,7 +189,7 @@ impl NextMatch {
 
     /// The battle's name: the host's for it, or its map's.
     pub fn title(&self) -> String {
-        use crate::app::text_language::caption;
+        use crate::captions::caption;
         if let Some(scenario) = &self.scenario { return scenario.title.clone(); }
         let title = if self.family == bfe_family::GameFamily::Swbf2 { bfe_family::swbf2::map_title(&self.map) } else { bfe_family::swbf1::map_title(&self.map) };
         title.map_or_else(|| self.map.clone(), |title| {

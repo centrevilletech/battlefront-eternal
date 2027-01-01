@@ -528,7 +528,7 @@ impl World for Client {
         self.sender.note_replayed_melee(self.replay.body.as_ref().and_then(|_| self.replay.swbf2_melee()).map(|m| m.turn_factor));
         self.sender.note_replayed_zoom(self.replay.predicted_zoom());
         self.replay.present(alpha, self.dt, &self.sender.history.loose, &self.receiver.own);
-        crate::app::trace_own_aim(&self.receiver, &self.sender, &self.replay);
+        trace_own_aim(&self.receiver, &self.sender, &self.replay);
         let mut own = self.receiver.own;
         own.zoom = self.replay.display_zoom(&self.receiver.own);
         if let Some(position) = self.replay.fleet.shown_position() {
@@ -564,4 +564,24 @@ impl Drop for Client {
         self.endpoint.close(0, b"left battle");
         let _ = self.endpoint.flush();
     }
+}
+
+/// BFE_HUD_TRACE: the server's last corrected aim (and its tick) beside the
+/// aim this client predicts and sends, each drawn frame.
+pub(crate) fn trace_own_aim(receiver: &crate::online::receiver::Receiver, sender: &crate::online::input::Sender, replay: &crate::online::replay::Replay) {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*TRACE.get_or_init(|| std::env::var_os("BFE_HUD_TRACE").is_some()) || !receiver.own.alive {
+        return;
+    }
+    eprintln!(
+        "[aim-own] latest={} corrected={} ack={} seq={} server=({:.6},{:.6}) sender=({:.6},{:.6}) loose=({:.3},{:.3}) speed_xz={:.2} air={} posture={} tumble={} lock={:.3} displayed={:?} server_locks={:?} predicted_locks={:?}",
+        receiver.latest, receiver.own.tick, receiver.corrected_sequence, sender.command_sequence(),
+        receiver.own.yaw, receiver.own.pitch, sender.yaw, sender.pitch,
+        sender.history.loose.x, sender.history.loose.y,
+        receiver.own.velocity[0].hypot(receiver.own.velocity[2]),
+        receiver.own.air, receiver.own.posture, u8::from(replay.swbf2_state().is_some_and(|s| s.is_tumble_look())), receiver.own.lock,
+        replay.displayed.as_ref().map(|b| ((b.aim_yaw * 1e4).round() / 1e4, (b.aim_pitch * 1e4).round() / 1e4)),
+        replay.restored_locks(),
+        replay.weapons().map(|w| (w.lock_target_id, w.lock_generation, (w.lock_elapsed * 100.).round() / 100.)).collect::<Vec<_>>(),
+    );
 }

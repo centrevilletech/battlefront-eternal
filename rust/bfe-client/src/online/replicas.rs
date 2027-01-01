@@ -21,7 +21,7 @@ use bfe_presentation::{
 };
 use bfe_render::instances as draw;
 use three::Matrix4;
-use crate::app::page_battle::appearance::{self,Appearance};
+use crate::appearance::{self,Appearance};
 use crate::characters::near;
 const POOL: usize = lim::ACTORS;
 // FLASH_SCALE: the flash model's size at a muzzle.
@@ -272,7 +272,7 @@ pub struct Replicas {
     pub cameras: Box<super::cameras::Cameras>,
     pub combat: Box<super::combat::Combat>,
     pub sound: Box<super::sound::Sound>,
-    pub(crate) rumble_feed: crate::app::gamepad::rumble::events::BattleFeed,
+    pub(crate) rumble_feed: crate::rumble::events::BattleFeed,
     pub presented: presented::Presented,
     pub arcs: Box<super::lightning::Arcs>,
     pub(crate) jets: Box<super::jetpacks::Jetpacks>,
@@ -887,7 +887,7 @@ impl Replicas {
             })
             .collect();
         sound.ahead = (guns.ahead.clone(), guns.ids.clone());
-        let rumble_feed = crate::app::gamepad::rumble::events::BattleFeed::new(
+        let rumble_feed = crate::rumble::events::BattleFeed::new(
             family,
             &defs,
             guns.ahead.clone(),
@@ -2599,7 +2599,7 @@ impl Replicas {
         }
         if let Some(atmosphere) = &mut self.atmosphere {
             atmosphere.gather(views, first, bridge);
-            if first && self.frame.is_multiple_of(600) && crate::app::bench::fx().is_some() {
+            if first && self.frame.is_multiple_of(600) && crate::bench_trace::fx().is_some() {
                 eprintln!("fx-haze fog={} clouds={} frames={}", atmosphere.drawn[0], atmosphere.drawn[1], atmosphere.frames);
             }
         }
@@ -2658,7 +2658,7 @@ impl Replicas {
             self.gather_weather(true, gpu, bridge);
         }
         // With the bench's fx key, how often each was drawn, every 600 frames.
-        if self.frame % 600 == 0 && crate::app::bench::fx().is_some() {
+        if self.frame % 600 == 0 && crate::bench_trace::fx().is_some() {
             eprintln!(
                 "fx-weather rain={} rain-enhanced={} snow={} steam={} vents={} fountains={} dust={} jets-in-view={} item-lights={}",
                 self.rain.as_ref().map_or(0, |r| r.frames),

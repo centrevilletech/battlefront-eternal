@@ -4,8 +4,8 @@
 //! classes' room and points), and what the page does then (`app::battle::spawn_answer`): it says why within a
 //! bounded time, a hero pick goes back to the last ordinary class, and every player ends up on the field.
 use super::*;
-use crate::app::battle::spawn_answer::{self, Act, Facts, HeroEnd, SpawnAnswer, Why};
-use crate::app::battle::PendingSpawnChoice;
+use crate::spawn_answer::{self, Act, Facts, HeroEnd, SpawnAnswer, Why};
+use crate::spawn_answer::PendingSpawnChoice;
 use bfe_server::world_worker::NativeWorldHost;
 
 /// Ticks a page may take to say why a pick was not taken: the reply wait (one second), the hero's grace, the link

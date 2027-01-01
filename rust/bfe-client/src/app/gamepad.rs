@@ -6,7 +6,7 @@ mod apple;
 mod activity;
 pub(super) use activity::OtherInput;
 mod browser;
-pub(crate) mod rumble;
+pub(crate) use crate::rumble;
 mod settings;
 mod sony;
 #[cfg(windows)]

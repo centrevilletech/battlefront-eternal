@@ -8,6 +8,10 @@ use bfe_render::{
     interface_scene::layout as D,
 };
 use three::Matrix4;
+
+/// Height in metres framed between the class caption and the team header.
+pub(crate) const FIGURE_HEIGHT: f64 = 1.9;
+
 /// The light a class's body takes on the spawn launcher's stage, in the look
 /// `theme`, `build` seconds after the class was picked (it builds up from its
 /// feet behind a line of light).
@@ -182,7 +186,7 @@ pub(super) fn texture(
     rgba: &[u8],
 ) -> Result<u32, String> {
     let texture =
-        super::super::shell::ShellHost::upload_rgba(&bridge.r.core.gl, width, height, rgba)?;
+        crate::rgba_texture::upload_rgba(&bridge.r.core.gl, width, height, rgba)?;
     // Deleted with the battle's renderer.
     let texture = bridge.r.core.hold_texture(texture);
     Ok(bridge.r.core.add_texture(texture))

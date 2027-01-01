@@ -82,8 +82,9 @@ mod presence;
 pub(crate) mod page_battle;
 mod page_pause;
 mod page_browser;
-pub(crate) mod page_surfaces;
-mod frame_log;
+pub(crate) use crate::page_surfaces;
+use crate::frame_log;
+pub(crate) use crate::graphics::gl_window::{gl_context, open_gl_window};
 mod icon_bake;
 mod icon_host;
 mod frame_pacer;
@@ -118,15 +119,6 @@ use bfe_shell::{
 mod text_input;
 
 use glow::HasContext;
-use glutin::{
-    config::ConfigTemplateBuilder,
-    context::{ContextApi, ContextAttributesBuilder, Version},
-    display::{GetGlDisplay, GlDisplay},
-    prelude::*,
-    surface::SwapInterval,
-};
-use glutin_winit::{DisplayBuilder, GlWindow};
-use raw_window_handle::HasWindowHandle;
 use std::{
     collections::BTreeMap,
     num::NonZeroU32,
@@ -2332,74 +2324,6 @@ impl StandaloneWindowApp {
     }
 }
 
-/// A window with its current OpenGL context, as the game and the icon bake open it.
-pub(crate) struct GlFrame {
-    pub window: Window,
-    pub display: glutin::display::Display,
-    pub context: glutin::context::PossiblyCurrentContext,
-    pub surface: glutin::surface::Surface<glutin::surface::WindowSurface>,
-    pub wayland: bool,
-}
-
-/// Opens `attrs` as a window with an 8-bit RGBA, 24-bit depth, 8-bit stencil single-sample
-/// config and an OpenGL ES 3.0 context (desktop OpenGL 3.3 when asked or as the fallback).
-pub(crate) fn open_gl_window(event_loop: &ActiveEventLoop, attrs: winit::window::WindowAttributes, desktop_gl: bool) -> Result<GlFrame, String> {
-    let template = ConfigTemplateBuilder::new()
-        .with_alpha_size(8)
-        .with_depth_size(24)
-        .with_stencil_size(8);
-    let (window, config) = DisplayBuilder::new()
-        .with_window_attributes(Some(attrs))
-        .build(event_loop, template, |configs| {
-            configs
-                .reduce(|a, b| {
-                    if b.num_samples() == 0 && a.num_samples() != 0 {
-                        b
-                    } else {
-                        a
-                    }
-                })
-                .expect("GL config")
-        })
-        .map_err(|e| e.to_string())?;
-    let window = window.ok_or("window was not created")?;
-    eprintln!("startup: window {:.3} s after start", frame_log::since_start(Instant::now()));
-    let raw_handle = window.window_handle().map_err(|e| e.to_string())?.as_raw();
-    let wayland = matches!(raw_handle, raw_window_handle::RawWindowHandle::Wayland(_));
-    let display = config.display();
-
-    // Prefer OpenGL ES 3.0 (the shaders are GLSL ES 3.00), falling back to desktop OpenGL 3.3.
-    let context_api = if desktop_gl {
-        ContextApi::OpenGl(Some(Version::new(3, 3)))
-    } else {
-        ContextApi::Gles(Some(Version::new(3, 0)))
-    };
-    let ctx_attrs = ContextAttributesBuilder::new()
-        .with_context_api(context_api)
-        .build(Some(raw_handle));
-    let fallback_attrs = ContextAttributesBuilder::new()
-        .with_context_api(ContextApi::OpenGl(Some(Version::new(3, 3))))
-        .build(Some(raw_handle));
-
-    let not_current = unsafe {
-        display
-            .create_context(&config, &ctx_attrs)
-            .or_else(|_| display.create_context(&config, &fallback_attrs))
-    }
-    .map_err(|e| format!("The graphics driver offers neither OpenGL ES 3.0 nor OpenGL 3.3, which the game needs ({e}). Update the graphics driver; a GPU older than OpenGL 3.3 cannot run it."))?;
-
-    let surface_attrs = window
-        .build_surface_attributes(Default::default())
-        .map_err(|e| e.to_string())?;
-    let surface = unsafe { display.create_window_surface(&config, &surface_attrs) }
-        .map_err(|e| e.to_string())?;
-    let context = not_current
-        .make_current(&surface)
-        .map_err(|e| e.to_string())?;
-    let _ = surface.set_swap_interval(&context, SwapInterval::DontWait);
-    Ok(GlFrame { window, display, context, surface, wayland })
-}
-
 /// The stages of the programs the window compiles itself, outside the renderer's catalog (the
 /// first-run fill probe and the blur behind a page), for an OpenGL ES context or a desktop one:
 /// name, vertex, fragment. For the shader checks (`render-smoke --dump-shaders`).
@@ -2407,11 +2331,6 @@ pub fn own_shader_stages(es: bool) -> Vec<(&'static str, String, String)> {
     let [probe_vertex, probe_fragment] = gpu_probe::stages(es);
     let [blur_vertex, blur_fragment] = page_blur::stages(es);
     vec![("fill-probe", probe_vertex, probe_fragment), ("page-blur", blur_vertex, blur_fragment)]
-}
-
-/// A `glow` handle on the display's current context.
-pub(crate) fn gl_context(display: &glutin::display::Display) -> glow::Context {
-    unsafe { glow::Context::from_loader_function_cstr(|name| display.get_proc_address(name)) }
 }
 
 impl ApplicationHandler for StandaloneWindowApp {
@@ -5026,26 +4945,6 @@ fn display_server_name(window: Option<&Window>) -> &'static str {
         Ok(_) => "another display server",
         Err(_) => "unknown",
     }
-}
-
-/// BFE_HUD_TRACE: the server's last corrected aim (and its tick) beside the
-/// aim this client predicts and sends, each drawn frame.
-pub(crate) fn trace_own_aim(receiver: &crate::online::receiver::Receiver, sender: &crate::online::input::Sender, replay: &crate::online::replay::Replay) {
-    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*TRACE.get_or_init(|| std::env::var_os("BFE_HUD_TRACE").is_some()) || !receiver.own.alive {
-        return;
-    }
-    eprintln!(
-        "[aim-own] latest={} corrected={} ack={} seq={} server=({:.6},{:.6}) sender=({:.6},{:.6}) loose=({:.3},{:.3}) speed_xz={:.2} air={} posture={} tumble={} lock={:.3} displayed={:?} server_locks={:?} predicted_locks={:?}",
-        receiver.latest, receiver.own.tick, receiver.corrected_sequence, sender.command_sequence(),
-        receiver.own.yaw, receiver.own.pitch, sender.yaw, sender.pitch,
-        sender.history.loose.x, sender.history.loose.y,
-        receiver.own.velocity[0].hypot(receiver.own.velocity[2]),
-        receiver.own.air, receiver.own.posture, u8::from(replay.swbf2_state().is_some_and(|s| s.is_tumble_look())), receiver.own.lock,
-        replay.displayed.as_ref().map(|b| ((b.aim_yaw * 1e4).round() / 1e4, (b.aim_pitch * 1e4).round() / 1e4)),
-        replay.restored_locks(),
-        replay.weapons().map(|w| (w.lock_target_id, w.lock_generation, (w.lock_elapsed * 100.).round() / 100.)).collect::<Vec<_>>(),
-    );
 }
 
 // A panic unwinds through here too: give the desktop its display mode back before the window goes.

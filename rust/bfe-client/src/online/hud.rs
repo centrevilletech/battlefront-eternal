@@ -1,7 +1,7 @@
 //! Battle HUD admission and raw network facts. HudModel retains all display
 //! clocks, panel fills, colours, text layout, radar and interface geometry.
 use super::{hud_target::Hovered, mission::Panel, receiver::Receiver, replay::Replay};
-use crate::{app::text_language::binding_keys, render_bridge::Bridge};
+use crate::{captions::binding_keys, render_bridge::Bridge};
 use bfe_content_native::{loader::authored_json, BattleContent};
 use bfe_presentation::network_layout::{net_kind as k, net_record as r};
 use bfe_render::{
@@ -833,7 +833,7 @@ fn install_fallback_hud_fonts(
     eprintln!(
         "battle HUD fonts: no usable bitmap font atlas in common.json; using built-in fallback font"
     );
-    let (image, fonts) = crate::app::battle::screens::ScreenArt::fallback_hud_fonts();
+    let (image, fonts) = crate::fallback_font::hud_fonts();
     let img_idx = textures.images.len();
     let (width, height) = (image.width, image.height);
     textures.images.push(bfe_content_native::textures::Image {

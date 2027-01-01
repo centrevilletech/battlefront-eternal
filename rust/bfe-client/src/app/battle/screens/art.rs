@@ -6,7 +6,7 @@ use bfe_battle_ui::{
 };
 use bfe_render::{
     hud_model2::catalog::{child, Catalog},
-    interface::{Asset, Batch, Font, Glyph},
+    interface::{Asset, Batch, Font},
 };
 use bfe_shell::render::ShellFonts;
 use std::{collections::HashMap, fs::File, io::Read, path::Path};
@@ -183,93 +183,7 @@ impl ScreenArt {
     /// matching `core.lvl` (`18 / 21 / 23 / 28`), used only when a prepared font catalog
     /// cannot supply any backed bitmap atlas.
     pub(crate) fn fallback_hud_fonts() -> (bfe_render::texture_image::Image, [Font; 4]) {
-        let (rgba, width, height, _) = crate::app::startup::build_fallback_ascii_font(2);
-        let tex_w = f64::from(width);
-        let tex_h = f64::from(height);
-        let uv_for = |ascii: u8| -> [f64; 4] {
-            let idx = u32::from(ascii.clamp(0x20, 0x5F) - 0x20);
-            let col = idx % 16;
-            let row = idx / 16;
-            [
-                f64::from(col * 8) / tex_w,
-                f64::from(row * 16 + 3) / tex_h,
-                f64::from(col * 8 + 7) / tex_w,
-                f64::from(row * 16 + 12) / tex_h,
-            ]
-        };
-        let make_font = |line_height: f64, advance: f64, w: f64, y0: f64, y1: f64| -> Font {
-            let mut glyphs = HashMap::with_capacity(192);
-            // Space advances the pen without emitting a quad.
-            glyphs.insert(
-                0x20,
-                Glyph {
-                    page: 2,
-                    advance,
-                    bounds: [0., 0., 0., 0.],
-                    uv: [0.; 4],
-                },
-            );
-            let mut insert = |code: u16, ascii: u8| {
-                glyphs.insert(
-                    code,
-                    Glyph {
-                        page: 2,
-                        advance,
-                        bounds: [0., y0, w, y1],
-                        uv: uv_for(ascii),
-                    },
-                );
-            };
-            for code in 0x21u8..=0x7Eu8 {
-                let mapped = match code {
-                    b'a'..=b'z' => code - 32,
-                    b'`' => b'\'',
-                    b'{' => b'[',
-                    b'|' => b'I',
-                    b'}' => b']',
-                    b'~' => b'-',
-                    _ => code,
-                };
-                insert(u16::from(code), mapped);
-            }
-            // Common localized Latin-1 letters and punctuation so non-English HUD labels stay legible.
-            for (code, ascii) in [
-                (0x00A1u16, b'!'), (0x00B0, b'*'), (0x00BF, b'?'),
-                (0x00C0, b'A'), (0x00C1, b'A'), (0x00C2, b'A'), (0x00C3, b'A'), (0x00C4, b'A'), (0x00C5, b'A'), (0x00C6, b'A'),
-                (0x00C7, b'C'),
-                (0x00C8, b'E'), (0x00C9, b'E'), (0x00CA, b'E'), (0x00CB, b'E'),
-                (0x00CC, b'I'), (0x00CD, b'I'), (0x00CE, b'I'), (0x00CF, b'I'),
-                (0x00D0, b'D'), (0x00D1, b'N'),
-                (0x00D2, b'O'), (0x00D3, b'O'), (0x00D4, b'O'), (0x00D5, b'O'), (0x00D6, b'O'), (0x00D8, b'O'),
-                (0x00D9, b'U'), (0x00DA, b'U'), (0x00DB, b'U'), (0x00DC, b'U'),
-                (0x00DD, b'Y'), (0x00DF, b'S'),
-                (0x00E0, b'A'), (0x00E1, b'A'), (0x00E2, b'A'), (0x00E3, b'A'), (0x00E4, b'A'), (0x00E5, b'A'), (0x00E6, b'A'),
-                (0x00E7, b'C'),
-                (0x00E8, b'E'), (0x00E9, b'E'), (0x00EA, b'E'), (0x00EB, b'E'),
-                (0x00EC, b'I'), (0x00ED, b'I'), (0x00EE, b'I'), (0x00EF, b'I'),
-                (0x00F0, b'D'), (0x00F1, b'N'),
-                (0x00F2, b'O'), (0x00F3, b'O'), (0x00F4, b'O'), (0x00F5, b'O'), (0x00F6, b'O'), (0x00F8, b'O'),
-                (0x00F9, b'U'), (0x00FA, b'U'), (0x00FB, b'U'), (0x00FC, b'U'),
-                (0x00FD, b'Y'), (0x00FF, b'Y'),
-                (0x0152, b'O'), (0x0153, b'O'), (0x0178, b'Y'),
-                (0x2013, b'-'), (0x2014, b'-'), (0x2018, b'\''), (0x2019, b'\''),
-                (0x201C, b'"'), (0x201D, b'"'), (0xFFFD, b'?'),
-            ] {
-                insert(code, ascii);
-            }
-            Font {
-                height: line_height,
-                glyphs,
-                own: None,
-            }
-        };
-        let fonts = [
-            make_font(18., 7., 7., 3., 12.),
-            make_font(21., 9., 9., 3., 15.),
-            make_font(23., 10., 10., 3., 16.),
-            make_font(28., 13., 13., 3., 20.),
-        ];
-        (bfe_render::texture_image::Image { width, height, rgba }, fonts)
+        crate::fallback_font::hud_fonts()
     }
 
     pub fn load(

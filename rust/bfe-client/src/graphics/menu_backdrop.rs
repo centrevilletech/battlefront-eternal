@@ -90,7 +90,7 @@ impl MenuBackdrop {
             && frame.batch.draws.iter().any(|d| d.texture == PATTERN)
         {
             let pixels =
-                crate::app::page_surfaces::pattern(size[0] as usize, size[1] as usize, frame.look);
+                crate::page_surfaces::pattern(size[0] as usize, size[1] as usize, frame.look);
             self.pattern = Some(Pattern {
                 size,
                 look: frame.look,

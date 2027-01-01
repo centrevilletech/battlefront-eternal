@@ -920,7 +920,7 @@ impl Hulls {
             if std::env::var_os("BFE_BENCH").is_some() {
                 eprintln!("bench: cable resources={}", hulls.slots.iter().filter(|s| s.cable.is_some()).count());
             }
-            if crate::app::bench::fx().is_some() {
+            if crate::bench_trace::fx().is_some() {
                 eprintln!("fx-hulls classes={} with-effects={}", hulls.models.len(), hulls.models.iter().filter(|m| m.fx.is_some()).count());
             }
         })

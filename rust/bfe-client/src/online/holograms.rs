@@ -231,7 +231,7 @@ impl Holograms {
             size: map["hologram"]["size"].as_f64().unwrap_or(1.),
             turn_on: map["commandPost"]["holoTurnOnTime"].as_f64().unwrap_or(2.2),
             neutralize_time: map["commandPost"]["neutralizeTime"].as_f64().unwrap_or(12.),
-            trace: crate::app::bench::fx().is_some(),
+            trace: crate::bench_trace::fx().is_some(),
             capture_time: map["commandPost"]["captureTime"].as_f64().unwrap_or(10.),
             light_radius: map["hologram"]["lightRadius"].as_f64().unwrap_or(0.),
             owner: Posts::new(Descriptor { look, posts: listed }),

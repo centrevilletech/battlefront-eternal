@@ -573,7 +573,7 @@ impl BattleFeed {
         self.charge = Motors::ZERO;
     }
 
-    pub(in crate::app::gamepad) fn drain_into(
+    pub(crate) fn drain_into(
         &mut self,
         mixer: &mut RumbleMixer,
         alive: bool,
@@ -1251,7 +1251,7 @@ mod swbf2;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::gamepad::rumble::{RumbleMixer, RumbleSink, MAX_PULSE_SECS};
+    use crate::rumble::{RumbleMixer, RumbleSink, MAX_PULSE_SECS};
     use crate::input::controller::VibrationLevel;
 
     #[derive(Default)]

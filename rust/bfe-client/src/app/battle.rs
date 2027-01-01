@@ -105,7 +105,8 @@ mod fake_console;
 mod name_tags;
 mod screenshot;
 mod shortcuts;
-pub(crate) mod spawn_answer;
+pub(crate) use crate::spawn_answer;
+pub use crate::spawn_answer::PendingSpawnChoice;
 #[cfg(feature = "host-stills")]
 mod stills_aim;
 use bfe_interface::hotkeys::ControlContext;
@@ -481,29 +482,6 @@ pub enum BattleTransition {
     SitOutOnline,
     /// Exit the entire application to the desktop (`EXIT TO <system>`).
     ExitToWindows,
-}
-
-/// Pending spawn selection queued from `LiveSpawnPort::request`.
-#[derive(Clone, Debug, PartialEq)]
-///
-/// Created by [`LiveSpawnPort::request`] when the player clicks `SPAWN` or presses
-/// `Enter`/`Space` on the spawn screen, and consumed on the next frame by
-/// [`BattleController::flush_spawn_requests`].
-pub struct PendingSpawnChoice {
-    /// Selected faction team index (`1` or `2`).
-    pub team: u8,
-    /// Zero-based class index within the team's spawn roster.
-    pub class_idx: usize,
-    /// The picked position for finding the nearest alternative if this post disappears.
-    pub post_position: [f64; 3],
-    /// Network registry ID of the selected unit class (`OnlineClient` spawn request).
-    pub class_reg_id: u16,
-    /// Network registry ID of the selected command post (`OnlineClient` spawn request).
-    pub post_reg_id: u16,
-    /// Engine class name (e.g. `"rep_inf_trooper"`, `"cis_inf_battledroid"`).
-    pub class_name: String,
-    /// Engine command post identifier (e.g. `"cp1"`, `"cp2"`).
-    pub post_name: String,
 }
 
 /// Spawn screen port backed by the live battle HUD metadata and authority.
@@ -4631,7 +4609,7 @@ impl BattleController {
                 sender.set_loose(&loose, mouse_scale, invert_mouse, alpha_interp);
                 present_local_view(receiver, sender, replay, local_dt);
                 own.zoom = replay.display_zoom(&receiver.own);
-                crate::app::trace_own_aim(receiver, sender, replay);
+                crate::online::client::trace_own_aim(receiver, sender, replay);
                 if let Some(hull) = &replay.fleet.state {
                     let offset = replay.fleet.offset();
                     own.position = std::array::from_fn(|i| hull.position[i] + offset[i]);

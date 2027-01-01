@@ -17,7 +17,28 @@
 //! Every answer is read from records the battle already sends (the player's deployment row and class, the hero
 //! offers, the classes' room, the posts' owners, the tickets), so it holds against every server.
 
-use super::PendingSpawnChoice;
+/// Pending spawn selection queued from `LiveSpawnPort::request`.
+#[derive(Clone, Debug, PartialEq)]
+///
+/// Created by `LiveSpawnPort::request` when the player clicks `SPAWN` or presses
+/// `Enter`/`Space` on the spawn screen, and consumed on the next frame by
+/// `BattleController::flush_spawn_requests`.
+pub struct PendingSpawnChoice {
+    /// Selected faction team index (`1` or `2`).
+    pub team: u8,
+    /// Zero-based class index within the team's spawn roster.
+    pub class_idx: usize,
+    /// The picked position for finding the nearest alternative if this post disappears.
+    pub post_position: [f64; 3],
+    /// Network registry ID of the selected unit class (`OnlineClient` spawn request).
+    pub class_reg_id: u16,
+    /// Network registry ID of the selected command post (`OnlineClient` spawn request).
+    pub post_reg_id: u16,
+    /// Engine class name (e.g. `"rep_inf_trooper"`, `"cis_inf_battledroid"`).
+    pub class_name: String,
+    /// Engine command post identifier (e.g. `"cp1"`, `"cp2"`).
+    pub post_name: String,
+}
 
 /// Seconds past the moment the player should have stood before the page says so and asks again.
 pub(crate) const ANSWER_WAIT: f64 = 4.0;

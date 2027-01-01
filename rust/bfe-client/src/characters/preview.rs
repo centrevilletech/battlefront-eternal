@@ -6,10 +6,7 @@
 //! its retained vertex buffers.
 use super::{assets, cloth, highlight::Highlight, saber, Model};
 use crate::{
-    app::page_battle::{
-        appearance::{self, Appearance},
-        FIGURE_HEIGHT,
-    },
+    appearance::{self, Appearance, FIGURE_HEIGHT},
     render_bridge::Bridge,
 };
 use bfe_content_native::{

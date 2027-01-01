@@ -248,7 +248,7 @@ fn lacking(needs: &[NeededMod]) -> impl Iterator<Item = &NeededMod> {
 
 /// `text` in the menu's language.
 fn say(text: &str) -> String {
-    crate::app::text_language::caption(text).to_owned()
+    crate::captions::caption(text).to_owned()
 }
 
 fn acts_here(difference: Option<&Difference>) -> bool {

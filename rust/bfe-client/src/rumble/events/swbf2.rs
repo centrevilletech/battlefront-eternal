@@ -1,6 +1,6 @@
 //! Invented weapon records and a motor sink with no audio or device dependencies.
 use super::*;
-use crate::app::gamepad::rumble::{RumbleSink, MAX_PULSES, MAX_PULSE_SECS};
+use crate::rumble::{RumbleSink, MAX_PULSES, MAX_PULSE_SECS};
 use crate::input::controller::VibrationLevel;
 use bfe_content::{defs::WeaponDef, zero_hash::fnv1a_hex};
 use bfe_sim::{gen, store::DefId};

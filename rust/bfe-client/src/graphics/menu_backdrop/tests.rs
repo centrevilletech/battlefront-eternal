@@ -252,7 +252,7 @@ fn loading_readback_draws_both_families_and_retires_independent_masks() {
         .upload([2, 1], &[255, 0, 1, 255, 10, 200, 4, 64])
         .unwrap();
     let mut batch = Batch::new();
-    let (_, _, _, fonts) = crate::app::startup::build_fallback_ascii_font(2);
+    let (_, _, _, fonts) = crate::fallback_font::build_fallback_ascii_font(2);
     let planet = ShellTextures {
         loading_stages: vec![StageTexture {
             texture: poster,

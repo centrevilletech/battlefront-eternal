@@ -21,6 +21,18 @@ pub mod client_log;
 pub mod app;
 mod graphics;
 
+// UI-free parts of the game window that the battle code uses too.
+mod appearance;
+mod bench_trace;
+mod captions;
+mod desktop_paths;
+mod fallback_font;
+mod frame_log;
+mod page_surfaces;
+mod rgba_texture;
+mod rumble;
+mod spawn_answer;
+
 /// The first argument that makes the client the 2005 mission recorder the preparation tools run
 /// (`bfe-script-tool`'s commands follow it).
 pub const MISSION_RECORDER_ARG: &str = "--mission-recorder";

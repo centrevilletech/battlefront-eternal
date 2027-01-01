@@ -181,7 +181,7 @@ impl MapEffects {
         // `Math.max(90, lighting.fade.value.y)`: the near scene's end.
         let range = &content.map["distance"]["nearScene"];
         let end = range[3].as_f64().filter(|v| v.is_finite() && *v > 0.3).unwrap_or(500.);
-        let wanted = crate::app::bench::fx();
+        let wanted = crate::bench_trace::fx();
         // `destruction-blast` names the Enhanced destruction blast, which
         // combat's destruction host draws (group usize::MAX).
         let show = wanted

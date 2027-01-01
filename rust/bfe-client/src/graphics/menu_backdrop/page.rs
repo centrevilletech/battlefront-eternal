@@ -16,7 +16,7 @@ pub(crate) struct LoadingImages {
 impl LoadingImages {
     pub(super) fn new(gpu: &Gpu) -> Self {
         // Match ShellHost's fallback glyphs. Handle 0 is absent and 1 is white.
-        let (rgba, w, h, _) = crate::app::startup::build_fallback_ascii_font(2);
+        let (rgba, w, h, _) = crate::fallback_font::build_fallback_ascii_font(2);
         Self {
             gpu: gpu.clone(),
             bindings: HashMap::from([(2, gpu.rgba([w, h], &rgba))]),

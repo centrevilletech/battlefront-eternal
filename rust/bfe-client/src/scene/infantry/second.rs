@@ -158,7 +158,7 @@ impl Scene {
             let free_camera = self.spectator.as_ref().is_some_and(|s| s.paused_camera());
             if !free_camera {
                 camera.drop_lift();
-                crate::app::bench::apply_camera(camera);
+                crate::bench_trace::apply_camera(camera);
             }
             let mut world = Matrix4::default();
             world
@@ -275,7 +275,7 @@ impl Scene {
                 observer.present(receiver, resources, replay, camera, camera_dt);
                 true
             } else {
-                crate::app::bench::apply_camera(camera)
+                crate::bench_trace::apply_camera(camera)
             };
             // The observer selects this frame's target in present. A guided rocket and
             // its death camera can also take the view while the player still has a seat.

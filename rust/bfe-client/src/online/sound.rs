@@ -528,7 +528,7 @@ impl Sound {
             reloads: Vec::with_capacity(32),
             batches: 0,
             events: 0,
-            trace_explosions: crate::app::bench::fx().is_some(),
+            trace_explosions: crate::bench_trace::fx().is_some(),
             refused: 0,
             last_clock: 0,
             carried: 0.,

@@ -260,7 +260,7 @@ pub(super) fn new(
         size,
         turn_on: times[0],
         neutralize_time: times[1],
-        trace: crate::app::bench::fx().is_some(),
+        trace: crate::bench_trace::fx().is_some(),
         capture_time: times[2],
         // A 2005 post's hologram lights nothing around it, though its class
         // names a light (HoloLightRadius): in the 2005 game the floor at the
