@@ -477,6 +477,9 @@ pub struct Swbf2Texts {
     pub maps: BTreeMap<String, (String, String)>,
     /// Mode code -> (name, line): `modename.description.<mode>` split the same way.
     pub modes: BTreeMap<String, (String, String)>,
+    /// Mode descriptions supplied by a mod, including modes also present in the library.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub mod_modes: std::collections::BTreeSet<String>,
     /// A mission's AddMe description takes precedence over general mode help.
     #[serde(default)]
     pub mission_help: BTreeMap<String, String>,
@@ -1793,6 +1796,7 @@ pub fn add_mod_maps(data: &mut ShellData, mods_dir: &Path, profile: Option<&str>
                 }
             }
             for (k, v) in texts.modes {
+                data.later_texts.mod_modes.insert(k.clone());
                 data.later_texts.modes.insert(k, v);
             }
             let pics = swbf2_pictures(&root);

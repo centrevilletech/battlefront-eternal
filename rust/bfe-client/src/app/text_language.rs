@@ -3,9 +3,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use bfe_online::gameplay_rules::Rule;
-use bfe_render::hud_model2::{catalog::Catalog, language};
+use bfe_render::hud_model2::{catalog::{Catalog, MenuTranslations}, language};
 use slint::SharedString;
 
+#[cfg(test)]
 type Dictionary = HashMap<String, String>;
 static PREPARED: OnceLock<PathBuf> = OnceLock::new();
 
@@ -87,9 +88,21 @@ fn translated(index: usize, text: &str) -> &str {
     translated_for(language::ALL[index + 1], text)
 }
 
+fn prepared(lang: language::Language) -> Option<&'static MenuTranslations> {
+    static TABLES: [OnceLock<MenuTranslations>; language::ALL.len()] = [const { OnceLock::new() }; language::ALL.len()];
+    if lang.code() == "en" { return None; }
+    let root = PREPARED.get()?;
+    Some(TABLES[lang.index()].get_or_init(|| {
+        Catalog::menu_translations(root, [lang.code()]).map(|[map]| map).unwrap_or_default()
+    }))
+}
+
+pub(super) fn prepared_description(line: String) -> String {
+    prepared(language::active()).and_then(|table| table.descriptions.get(&line)).cloned().unwrap_or(line)
+}
+
 fn translated_for(lang: language::Language, text: &str) -> &str {
     if lang.code() == "en" { return text; }
-    static TABLES: [OnceLock<Dictionary>; language::ALL.len()] = [const { OnceLock::new() }; language::ALL.len()];
     let original = text;
     // "EXIT TO FEDORA" and its questions: one entry for every system's name.
     let text = match text.strip_prefix("REALLY ") {
@@ -97,13 +110,7 @@ fn translated_for(lang: language::Language, text: &str) -> &str {
         _ if text.starts_with("EXIT TO ") => if text.ends_with('?') { "EXIT TO?" } else { "EXIT TO" },
         _ => text,
     };
-    lang.lookup(text).or_else(|| {
-        let root = PREPARED.get()?;
-        let table = TABLES[lang.index()].get_or_init(|| {
-            Catalog::menu_translations(root, [lang.code()]).map(|[map]| map).unwrap_or_default()
-        });
-        table.get(text).map(String::as_str)
-    }).unwrap_or(original)
+    lang.lookup(text).or_else(|| prepared(lang)?.captions.get(text).map(String::as_str)).unwrap_or(original)
 }
 
 /// Only the actual rule is translated. Names and labels supplied by hosts are literal.

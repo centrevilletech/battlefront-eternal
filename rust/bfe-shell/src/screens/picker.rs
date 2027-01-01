@@ -17,6 +17,8 @@ pub struct PickMode {
     pub code: String,
     pub label: String,
     pub help: String,
+    /// The help is the mod's own line, even on a map that belongs to the library.
+    pub authored_help: bool,
     /// Eras the game offers this mode in on this map.
     pub eras: Vec<String>,
     /// Of those, the eras this build plays it in.
@@ -132,6 +134,7 @@ fn swbf1_map(map: &ShellMap) -> Option<PickMap> {
             code: bfe_family::DEFAULT_MODE.to_string(),
             label: "CONQUEST".to_string(),
             help: String::new(),
+            authored_help: false,
             eras: eras.clone(),
             playable: eras,
         }],
@@ -160,13 +163,14 @@ fn swbf2_map(data: &ShellData, map: &ShellMap, hosted: bool) -> PickMap {
             let at = match modes.iter().position(|m| m.code == mode.code) {
                 Some(at) => at,
                 None => {
-                    let help = data.later_texts.mission_help.get(&id)
-                        .or_else(|| data.later_texts.modes.get(&mode.code).map(|(_, line)| line))
+                    let mission = data.later_texts.mission_help.get(&id);
+                    let help = mission.or_else(|| data.later_texts.modes.get(&mode.code).map(|(_, line)| line))
                         .cloned().unwrap_or_default();
                     modes.push(PickMode {
                         code: mode.code.clone(),
                         label: super::host::swbf2_mode_name(&mode.code, Some(&mode.label)),
                         help,
+                        authored_help: mission.is_some() || data.later_texts.mod_modes.contains(&mode.code),
                         eras: Vec::new(),
                         playable: Vec::new(),
                     });
@@ -356,12 +360,18 @@ pub fn picture(state: &PickerState, maps: &[PickMap]) -> Option<String> {
     maps.get(state.map).and_then(|m| m.picture.clone())
 }
 
+/// The first matching mode supplies the help under SELECT ALL, just as in the mode list.
+/// An empty help line leaves the highlighted map's own description on screen.
+pub fn described_mode<'a>(state: &PickerState, maps: &'a [PickMap]) -> Option<&'a PickMode> {
+    let code = state.help_mode.as_ref()?;
+    let shown = if state.all { maps } else { std::slice::from_ref(maps.get(state.map)?) };
+    shown.iter().flat_map(|m| &m.modes).find(|m| &m.code == code).filter(|m| !m.help.is_empty())
+}
+
 /// The help line the description box shows: a chosen mode's, else the map's.
 pub fn description(state: &PickerState, maps: &[PickMap]) -> (String, String) {
-    if let Some(code) = &state.help_mode {
-        if let Some(mode) = state.modes(maps).into_iter().find(|m| &m.code == code).filter(|m| !m.help.is_empty()) {
-            return (mode.label.clone(), mode.help);
-        }
+    if let Some(mode) = described_mode(state, maps) {
+        return (mode.label.clone(), mode.help.clone());
     }
     if state.all {
         return ("ALL MAPS".to_string(), format!("{} maps highlighted: ADD MAPS adds each one's ticked battles.", maps.len()));

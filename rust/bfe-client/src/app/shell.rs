@@ -4424,7 +4424,7 @@ mod multiplayer_form_tests {
         };
         for (code, label) in [("con", "CON"), ("ctf", "Flags {mod}")] {
             map.modes.push(PickMode {
-                code: code.into(), label: label.into(), help: String::new(),
+                code: code.into(), label: label.into(), help: String::new(), authored_help: false,
                 eras: vec!["k".into()], playable: vec!["k".into()],
             });
         }
