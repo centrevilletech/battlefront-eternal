@@ -6,12 +6,19 @@ tools/requirements-audio.txt, the vector HUD tool and Pillow for raster HUD
 upscaling). They are skipped, by name, when their package is not installed;
 every other module must load and pass. Nothing here reads original game files.
 
+The modules run side by side, each in a process of its own (--jobs, default the number of
+cores); the counts at the end are those of all of them, each test once.
+
 On Windows (CI runs this with the Python the installer ships, the one that prepares a
 player's game) the tests written for POSIX alone are skipped by name, each with its reason
 (POSIX_ONLY below): everything else must pass there too."""
+import argparse
+from concurrent.futures import ProcessPoolExecutor
 import importlib.util
+import io
 import os
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -50,6 +57,12 @@ POSIX_ONLY = {
 }
 
 
+# The slowest modules, in seconds alone on a Linux build machine: they start first, so that the
+# others fill the cores beside them. This sets only the order.
+SLOW = {"test_distribution": 80, "test_class_art2": 32, "test_textures2": 21, "test_scripts2": 19,
+        "test_ffmpeg_invocations": 13, "test_battle_ui2": 11}
+
+
 def posix_only(name):
     """Why the test or module `name` is not run on Windows, or None."""
     return next((reason for start, reason in POSIX_ONLY.items() if name.startswith(start)), None)
@@ -63,12 +76,45 @@ def each_test(suite):
             yield item
 
 
+def load(stem, windows):
+    """The module's suite, with its tests that cannot pass on Windows marked skipped there, and
+    how many tests were so marked."""
+    suite = unittest.defaultTestLoader.loadTestsFromName(stem)
+    left_out = 0
+    if windows:
+        for test in each_test(suite):
+            reason = posix_only(test.id())
+            method = getattr(test, "_testMethodName", None)
+            if reason and method:
+                setattr(test, method, unittest.skip(f"not on Windows: {reason}")(getattr(test, method)))
+                left_out += 1
+    return suite, left_out
+
+
+def run_module(stem, windows):
+    """Run one module in this process: (stem, left out, run, failures and errors as (id, text),
+    skipped, expected failures, unexpected successes, its report)."""
+    sys.path.insert(0, str(TESTS))
+    stream = io.StringIO()
+    started = time.monotonic()
+    try:
+        suite, left_out = load(stem, windows)
+        result = unittest.TextTestRunner(stream=stream, verbosity=1).run(suite)
+    except BaseException as error:  # a module that does not import is a failure, not a lost count
+        return stem, 0, 0, [(stem, f"{type(error).__name__}: {error}")], 0, 0, 0, stream.getvalue(), 0.0
+    failed = [(test.id(), text) for test, text in result.failures + result.errors]
+    failed += [(test.id(), "unexpected success") for test in result.unexpectedSuccesses]
+    return (stem, left_out, result.testsRun, failed, len(result.skipped), len(result.expectedFailures),
+            len(result.unexpectedSuccesses), stream.getvalue(), time.monotonic() - started)
+
+
 def main() -> int:
     windows = os.name == "nt"
-    sys.path.insert(0, str(TESTS))
-    loader = unittest.TestLoader()
-    suite = unittest.TestSuite()
-    left_out = 0
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--jobs", type=int, default=int(os.environ.get("BFE_PYTHON_TEST_JOBS", 0)) or os.cpu_count() or 1,
+                        help="modules run side by side, each in a process of its own (default: the cores)")
+    args = parser.parse_args()
+    stems = []
     for path in sorted(TESTS.glob("test_*.py")):
         package = OPTIONAL.get(path.stem)
         if package and importlib.util.find_spec(package) is None:
@@ -77,17 +123,38 @@ def main() -> int:
         if windows and POSIX_ONLY.get(path.stem):
             print(f"skipping {path.stem} on Windows: {POSIX_ONLY[path.stem]}")
             continue
-        suite.addTests(loader.loadTestsFromName(path.stem))
+        stems.append(path.stem)
+    started = time.monotonic()
+    # Each module in a process of its own, the slowest first (recorded in SLOW), so that no module
+    # sees another's imports or changes and the cores stay busy to the end.
+    order = sorted(stems, key=lambda stem: -SLOW.get(stem, 0))
+    with ProcessPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+        results = {found[0]: found for found in pool.map(run_module, order, [windows] * len(order))}
+    total = left_out = skipped = expected = unexpected = 0
+    failed = []
+    for stem in stems:
+        _, out, run, failures, skips, expects, surprises, report, seconds = results[stem]
+        total, left_out, skipped = total + run, left_out + out, skipped + skips
+        expected, unexpected = expected + expects, unexpected + surprises
+        failed += failures
+        if failures:
+            print(f"==> {stem}: {run} tests, {len(failures)} failed\n{report}")
     if windows:
-        for test in each_test(suite):
-            reason = posix_only(test.id())
-            method = getattr(test, "_testMethodName", None)
-            if reason and method:
-                setattr(test, method, unittest.skip(f"not on Windows: {reason}")(getattr(test, method)))
-                left_out += 1
         print(f"{left_out} tests are left out on Windows as written for POSIX (POSIX_ONLY in {Path(__file__).name})")
-    result = unittest.TextTestRunner(verbosity=1).run(suite)
-    return 0 if result.wasSuccessful() else 1
+    slowest = sorted(results.values(), key=lambda found: -found[-1])[:8]
+    print("slowest modules: " + ", ".join(f"{found[0]} {found[-1]:.1f}s" for found in slowest))
+    print("-" * 70)
+    print(f"Ran {total} tests in {time.monotonic() - started:.3f}s ({len(stems)} modules, {args.jobs} at a time)")
+    print()
+    counts = [f"skipped={skipped}"] if skipped else []
+    counts += [f"expected failures={expected}"] if expected else []
+    if failed:
+        for test_id, text in failed:
+            print(f"FAIL: {test_id}\n{text}")
+        print(f"FAILED ({', '.join([f'failures={len(failed)}'] + counts)})")
+        return 1
+    print("OK" + (f" ({', '.join(counts)})" if counts else ""))
+    return 0
 
 
 if __name__ == "__main__":
