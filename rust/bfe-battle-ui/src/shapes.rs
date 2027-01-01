@@ -650,7 +650,7 @@ pub fn encode_utf16_into(s: &str, uppercase: bool, out: &mut Vec<u16>) {
     out.clear();
     if uppercase {
         let mut units = [0; 2];
-        for c in s.chars().flat_map(bfe_text::upper_char) {
+        for c in bfe_text::upper_chars(s) {
             out.extend_from_slice(c.encode_utf16(&mut units));
         }
     } else {

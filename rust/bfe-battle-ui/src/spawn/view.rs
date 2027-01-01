@@ -767,7 +767,7 @@ impl ClassicSpawnView {
         for obj in facts.objective_lines() {
             let start = self.scratch_utf16.len();
             let mut units = [0; 2];
-            for c in obj.chars().flat_map(bfe_text::upper_char) {
+            for c in bfe_text::upper_chars(obj) {
                 self.scratch_utf16.extend_from_slice(c.encode_utf16(&mut units));
             }
             let end = self.scratch_utf16.len();
