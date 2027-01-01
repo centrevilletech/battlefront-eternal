@@ -633,6 +633,7 @@ jobs:
       - name: Build, package and check the app, its disk image and update payload
         env:
           BFE_MAC_BUILD_INPUT: "1"
+          RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/build/ci/rustc-arm64-client.sh
         run: |
           bash build/ci/macos-package.sh darwin-arm64 "${{ steps.meta.outputs.version }}" release
           cat release/size-report-darwin-arm64.md >> "$GITHUB_STEP_SUMMARY"

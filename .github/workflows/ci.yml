@@ -359,6 +359,8 @@ jobs:
       # The release profile's LTO link needs more memory than this runner has; the release
       # workflow builds the shipped programs. This build checks the package that holds them.
       - name: Build, package and check the app bundle and disk image
+        env:
+          RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/build/ci/rustc-arm64-client.sh
         run: bash build/ci/macos-package.sh darwin-arm64 0.1.0-preview.0 ci
 
       - name: Run the packaged app
