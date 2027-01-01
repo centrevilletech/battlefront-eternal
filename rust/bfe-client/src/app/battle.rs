@@ -1823,6 +1823,8 @@ pub struct BattleController {
     pub input_tick: u32,
     /// The 2005 turret's Mouse Turn Assist: what a fast sweep left turning (`turretTurnAssist`).
     turn_assist: crate::input::TurnAssist,
+    /// The flying pilot's mouse cursor (`flightMouseStyle` modern).
+    mouse_aim: crate::input::mouse_aim::MouseAim,
     /// The hero offer was accepted while playing: the deployment screen picks the hero's row when it opens.
     hero_pick_pending: Option<String>,
     /// The spawn screens around the player (change_screen): the change of unit at a post, the death screen after
@@ -2842,6 +2844,7 @@ impl BattleController {
             input: BattleInput::default(),
             input_tick: 0,
             turn_assist: Default::default(),
+            mouse_aim: Default::default(),
             hero_pick_pending: None,
             screens: Default::default(),
             spawn_wait: SpawnWait::default(),
@@ -4063,6 +4066,15 @@ impl BattleController {
         {
             self.input.gunner_boost(&mut commands.2);
         }
+        // Modern flight mouse: in a pilot's seat the mouse moves a cursor the craft turns toward, sent as a stick.
+        let receiver = self.authority.receiver();
+        let own = &receiver.own;
+        let pilot = settings.interface.get_string("flightMouseStyle") == "modern" && own.alive
+            && (own.flight.is_some() || receiver.in_space_pilot())
+            && self.playback.is_none() && self.scene.spectator.is_none();
+        let life = pilot.then_some([receiver.epoch, own.id, own.generation]);
+        let (_, look, flight, _) = &mut commands;
+        self.mouse_aim.step(life, active_gameplay, settings.interface.get_f64("flightCursorBounds"), flight, look);
         // A 2005 turret turned by its class speeds: the gunner's Mouse Turn Assist shapes the
         // mouse the gunner sends (their own input; the battle turns the turret as for any mouse).
         // Only while the battle has the input: chat, the pause menu, the scoreboard or another
@@ -4455,6 +4467,11 @@ impl BattleController {
         // which is most frames above 60 a second): the view turns by it in
         // this frame, and the next step's command carries the same counts.
         let mut loose = if active_gameplay { self.input.device.loose_look() } else { ClientLook::default() };
+        // A flyer's aim cursor takes the mouse with each step, so nothing turns between two of them.
+        if self.mouse_aim.holds_mouse() {
+            loose = ClientLook::default();
+        }
+        self.scene.bridge.hud_model.mouse_cursor = self.mouse_aim.cursor().filter(|_| active_gameplay);
         let (mouse_scale, invert_mouse) = (settings.interface.mouse_scale(), settings.player.shell.invert_y);
         if let Some(share) = self.gunner_share() {
             crate::input::TurnAssist::shape(&mut loose, mouse_scale, settings.interface.get_bool("turretTurnAssist"), share);
@@ -4956,6 +4973,9 @@ impl BattleController {
             if let Some(screen) = self.mission_screen.as_ref().filter(|_| !overlay_active) {
                 let hud = &mut self.scene.bridge.hud_model;
                 screen.art.draw_stats(&mut hud.batch, hud.stats_line.text());
+                if let Some(cursor) = hud.mouse_cursor {
+                    screen.art.draw_mouse_aim(&mut hud.batch, self.size, [hud.input[H::RETICLE_X], hud.input[H::RETICLE_Y]], cursor);
+                }
             }
             // The Enhanced reticle's pictures this frame asked for, for the next frames.
             if let Some(screen) = self.mission_screen.as_mut() {

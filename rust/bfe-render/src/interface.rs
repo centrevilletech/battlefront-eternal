@@ -203,6 +203,47 @@ impl Batch {
         }
     }
 
+    /// The flight mouse aim's cursor: a ring, with dots leading to it from the reticle. `reticle` is a
+    /// share of the screen; `cursor` is in radii of the standard circle.
+    pub fn mouse_aim(&mut self, height: f64, aspect: f64, reticle: [f64; 2], cursor: [f64; 2], solid: u32) {
+        // Sizes as shares of the screen's height.
+        const CIRCLE: f64 = 0.175;
+        const RING: f64 = 0.012;
+        const LINE: f64 = 1. / 720.;
+        const SPACING: f64 = 0.024;
+        const DOT: f64 = 0.0024;
+        const SEGMENTS: u32 = 32;
+        const DARK: Color = [0., 0., 0., 0.55];
+        const LIGHT: Color = [1., 1., 1., 0.86];
+        const UV: [f64; 4] = [0., 0., 1., 1.];
+        let aspect = if aspect.is_finite() && aspect > 0. { aspect } else { 4. / 3. };
+        // A matrix whose unit is the screen's height both ways, so the ring is round at any aspect.
+        let to_height = [1024. / aspect, 0., 0., 0., 0., height, 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
+        let at = mul(anchor(reticle[0], reticle[1], false, height), to_height);
+        let [dx, dy] = [cursor[0] * CIRCLE, cursor[1] * CIRCLE];
+        for (half, color) in [(2. * LINE, DARK), (LINE, LIGHT)] {
+            for i in 0..SEGMENTS {
+                let point = |i: u32| {
+                    let angle = f64::from(i) / f64::from(SEGMENTS) * std::f64::consts::TAU;
+                    [dx + RING * angle.cos(), dy + RING * angle.sin()]
+                };
+                let (a, b) = (point(i), point(i + 1));
+                let along = rotate_z(translate(at, a[0], a[1], 0.), (b[1] - a[1]).atan2(b[0] - a[0]));
+                self.quad(along, [0., -half, (b[0] - a[0]).hypot(b[1] - a[1]), half], solid, UV, color, 0., 0);
+            }
+        }
+        // Spaced from the reticle, so they stay put as the cursor moves along a line, and short of the ring.
+        let distance = dx.hypot(dy);
+        let reach = distance - (RING + 2. * LINE) - SPACING * 0.5;
+        for k in 1..=(reach / SPACING).max(0.) as u32 {
+            let t = f64::from(k) * SPACING / distance;
+            let dot = translate(at, dx * t, dy * t, 0.);
+            for (half, color) in [(DOT + LINE, DARK), (DOT, LIGHT)] {
+                self.quad(dot, [-half, -half, half, half], solid, UV, color, 0., 0);
+            }
+        }
+    }
+
     /// Two layers' worth of opacity on the visor. This lifts a 40% idle
     /// gauge to 64% without changing the fade clock or its endpoints.
     pub fn instrument_opacity(&self, alpha: f64) -> f64 {

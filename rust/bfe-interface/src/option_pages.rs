@@ -693,7 +693,8 @@ pub fn bindings_look_for_tab(surface_height: f64, flying: bool) -> ListLook {
 ///
 /// Shows `mouseSensitivity` and `invertMouse` on `INFANTRY`, those and `turretTurnAssist` on
 /// `VEHICLE` (the 2005 game keeps Mouse Turn Assist with the turret controls), or
-/// `flightSensitivity`, `invertFlightY`, and `flightResponseCurve` on `STARFIGHTER`.
+/// `flightSensitivity`, `invertFlightY`, `flightMouseStyle`, and on `STARFIGHTER` either
+/// `flightResponseCurve` (classic mouse) or `flightCursorBounds` (modern).
 fn build_controls_top_items(
     tab: &str,
     settings: &Settings,
@@ -701,7 +702,10 @@ fn build_controls_top_items(
 ) -> Vec<OptionsItem> {
     let keys: &[&str] = match tab {
         crate::hotkeys::utility::TAB => &[],
-        "starfighter" => &["flightSensitivity", "invertFlightY", "flightResponseCurve"],
+        "starfighter" if settings.get_string("flightMouseStyle") == "modern" => {
+            &["flightSensitivity", "invertFlightY", "flightMouseStyle", "flightCursorBounds"]
+        }
+        "starfighter" => &["flightSensitivity", "invertFlightY", "flightMouseStyle", "flightResponseCurve"],
         "vehicle" => &["mouseSensitivity", "invertMouse", "turretTurnAssist"],
         _ => &["mouseSensitivity", "invertMouse"],
     };
