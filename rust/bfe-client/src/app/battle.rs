@@ -7341,14 +7341,20 @@ mod family_tests {
         };
         for (refusing, sits_out) in [(r#","battle":{"family":"swbf2"}"#, true), (r#","battle":{"family":"swbf9"}"#, false),
             (r#","rotation":[{"family":"swbf1","map":"swbf2/tat2"}]"#, false)] {
-            let (first, _) = info_server(reply(refusing));
-            let (second, asked) = info_server(reply(""));
-            let (host, port) = first.rsplit_once(':').unwrap();
             // The accepted reply has a working game port too. A TCP-only
             // fixture would correctly fall through to the next address.
-            let responder = sits_out.then(|| {
-                let mut game = bfe_server::udp_server::UdpGameServer::bind(port.parse().unwrap(), Some(host),
-                    identity.clone(), 8, 8, 100_000, "c".into(), String::new()).unwrap();
+            // Windows can reserve the UDP port of a free TCP one: take another.
+            let (first, game) = (0..20).find_map(|_| {
+                let (first, _) = info_server(reply(refusing));
+                if !sits_out { return Some((first, None)); }
+                let (host, port) = first.rsplit_once(':')?;
+                let game = bfe_server::udp_server::UdpGameServer::bind(port.parse().ok()?, Some(host),
+                    identity.clone(), 8, 8, 100_000, "c".into(), String::new()).ok()?;
+                Some((first, Some(game)))
+            }).expect("a port free for both TCP and UDP");
+            let (second, asked) = info_server(reply(""));
+            let (host, port) = first.rsplit_once(':').unwrap();
+            let responder = game.map(|mut game| {
                 std::thread::spawn(move || {
                     let start = std::time::Instant::now();
                     while start.elapsed() < std::time::Duration::from_secs(5) {

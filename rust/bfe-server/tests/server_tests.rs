@@ -1222,7 +1222,13 @@ fn a_battle_change_keeps_the_game_port_open() {
     let first = LocalDedicatedServer::start(&cfg, &srv_id, |_peer| false, |_m, _id, _n, _k, _d, _p| {})
         .expect("start the first battle");
     let port = first.port;
-    let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+    // Windows can give another test's server this port on 127.0.0.1 alone, and it would answer
+    // in our place. Ask over IPv6 where the machine has it.
+    let v6 = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port));
+    let address = match TcpStream::connect_timeout(&v6, Duration::from_secs(1)) {
+        Ok(_) => v6,
+        Err(_) => SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+    };
     let info = |pieces: &[&str]| -> Result<String, String> {
         let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).map_err(|e| e.to_string())?;
         stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -1240,7 +1246,7 @@ fn a_battle_change_keeps_the_game_port_open() {
 
     let handed = first.hand_over();
     // Between the battles: the TCP listener still accepts, and UDP sees no closed port.
-    let probe = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let probe = std::net::UdpSocket::bind((address.ip(), 0)).unwrap();
     probe.connect(address).unwrap();
     probe.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
     probe.send(b"not a handshake").unwrap();
