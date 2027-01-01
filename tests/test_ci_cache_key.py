@@ -433,6 +433,22 @@ class WorkflowKeysTest(unittest.TestCase):
             for reader in uses:
                 self.assertEqual({self.key(*reader)}, wanted, f"{name}: compiled key")
 
+    def test_the_pull_requests_release_caches_are_built_as_the_pull_requests_build(self):
+        """Their key cannot tell how the job that saves them builds: the same script must."""
+        jobs = workflow("ci.yml")["jobs"]
+        for writer, reader, name, script in (
+                ("windows-app-deps", "windows-app", "windows-x64-app-pr", "build/ci/windows-app.sh"),
+                ("linux-arm64-app-deps", "linux-arm64", "linux-arm64-app-pr", "build/ci/linux-arm64-app.sh")):
+            for job in (writer, reader):
+                steps = jobs[job]["steps"]
+                self.assertIn(name, [(step.get("with") or {}).get("name") for step in steps], job)
+                self.assertIn(script, cache_key.FILES)
+                self.assertTrue(any(script in str(step.get("run", "")) for step in steps), job)
+            runs = [str(step.get("run", "")).strip() for step in jobs[writer]["steps"]]
+            self.assertIn(f"bash {script} pr-deps", runs)
+            runs = [str(step.get("run", "")).strip() for step in jobs[reader]["steps"]]
+            self.assertTrue([run for run in runs if run.startswith(f"bash {script} ")], reader)
+
     def test_only_the_release_workflow_writes_release_dependencies(self):
         self.assertNotIn("save-release-deps", (ROOT / ".github/workflows/ci.yml").read_text())
 

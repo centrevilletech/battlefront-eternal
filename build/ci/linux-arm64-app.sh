@@ -13,12 +13,19 @@ if /usr/bin/time -f '' true 2>/dev/null; then
   timer=(/usr/bin/time -f 'Peak resident size of the largest build process: %M KiB')
 fi
 
+pr_build=(build --manifest-path rust/Cargo.toml --locked --release -p bfe-client --bin bfe-client)
 case "${1:-}" in
   pr)
     # Keep the lighter client-only smoke on pull requests.
     export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-    "${timer[@]}" cargo build --manifest-path rust/Cargo.toml --locked --release -p bfe-client --bin bfe-client
+    "${timer[@]}" cargo "${pr_build[@]}"
     client=rust/target/release/bfe-client
+    ;;
+  pr-deps)
+    # Only the outside crates of a pull request's build, as it compiles them (build/ci/deps_only.py):
+    # the job that saves them for pull requests on main.
+    export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+    exec python3 build/ci/deps_only.py -- "${pr_build[@]}"
     ;;
   app)
     # Build both at once. The server enables bfe-storage/server-json for the client too.
@@ -27,7 +34,7 @@ case "${1:-}" in
     "${timer[@]}" cargo build --release --locked --target aarch64-unknown-linux-gnu --bin bfe-client --bin bfeserver
     client=rust/target/aarch64-unknown-linux-gnu/release/bfe-client
     ;;
-  *) echo "usage: $0 pr|app" >&2; exit 2 ;;
+  *) echo "usage: $0 pr|app|pr-deps" >&2; exit 2 ;;
 esac
 
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then

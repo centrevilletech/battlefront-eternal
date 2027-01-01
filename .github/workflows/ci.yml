@@ -201,6 +201,14 @@ jobs:
         with:
           name: linux-arm64
 
+      # A pull request's release build (build/ci/linux-arm64-app.sh pr) has other settings than
+      # the release's: it reads the dependencies linux-arm64-app-deps saves on main.
+      - name: Restore compiled dependencies of a pull request's release build
+        if: ${{ matrix.mode == 'pr' }}
+        uses: ./.github/actions/restore-cargo-deps
+        with:
+          name: linux-arm64-app-pr
+
       # The app builds what the release ships, with the release build's dependencies.
       - name: Restore compiled release dependencies
         if: ${{ matrix.mode == 'app' }}
@@ -301,13 +309,19 @@ jobs:
 
       # On main the app builds what the release ships, with the release build's dependencies. A pull
       # request's build has other settings (build/ci/windows-app.sh), which those dependencies do
-      # not match.
+      # not match: it reads the ones windows-app-deps saves on main.
       - name: Restore compiled release dependencies
         if: ${{ github.event_name != 'pull_request' }}
         uses: ./.github/actions/restore-release-deps
         with:
           name: windows-x64
           target: x86_64-pc-windows-msvc
+
+      - name: Restore compiled dependencies of a pull request's release build
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: ./.github/actions/restore-cargo-deps
+        with:
+          name: windows-x64-app-pr
 
       # Both programs are built without any test dependency's features. The script runtime's tests
       # in release run in the units job, as this job is the longer one on a pull request.
@@ -330,6 +344,80 @@ jobs:
           name: platform-smoke-windows-x64
           path: platform-smoke-windows-x64/
           if-no-files-found: error
+
+  # The compiled dependencies of a pull request's release build in the two app jobs, saved on main
+  # only (a pull request's own caches serve only that pull request). A pull request builds without
+  # link-time optimisation, so the release's dependencies do not fit it. These jobs compile the
+  # outside crates of the pull request jobs' build, with the same scripts (build/ci/deps_only.py),
+  # and nothing waits for them. With the cache of exactly these build inputs and Cargo.lock already
+  # there, they compile nothing.
+  windows-app-deps:
+    name: Windows App dependencies for pull requests
+    if: ${{ inputs.package_run_id == '' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        shell: bash
+        env:
+          CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+        run: bash build/ci/install-rust.sh --minimal
+
+      - name: Restore compiled dependencies of a pull request's release build
+        id: deps
+        uses: ./.github/actions/restore-cargo-deps
+        with:
+          name: windows-x64-app-pr
+
+      - name: Compile the outside crates as a pull request's Windows app job does
+        if: ${{ steps.deps.outputs.hit != 'true' }}
+        shell: bash
+        run: bash build/ci/windows-app.sh pr-deps
+
+      - name: Save compiled dependencies
+        if: ${{ steps.deps.outputs.hit != 'true' }}
+        uses: ./.github/actions/save-cargo-deps
+        with:
+          key: ${{ steps.deps.outputs.key }}
+
+  linux-arm64-app-deps:
+    name: Linux ARM64 app dependencies for pull requests
+    if: ${{ inputs.package_run_id == '' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: bash build/ci/install-rust.sh --minimal
+
+      - name: Restore compiled dependencies of a pull request's release build
+        id: deps
+        uses: ./.github/actions/restore-cargo-deps
+        with:
+          name: linux-arm64-app-pr
+
+      - name: Install audio dependencies
+        if: ${{ steps.deps.outputs.hit != 'true' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libasound2-dev
+
+      - name: Compile the outside crates as a pull request's ARM64 job does
+        if: ${{ steps.deps.outputs.hit != 'true' }}
+        run: bash build/ci/linux-arm64-app.sh pr-deps
+
+      - name: Save compiled dependencies
+        if: ${{ steps.deps.outputs.hit != 'true' }}
+        uses: ./.github/actions/save-cargo-deps
+        with:
+          key: ${{ steps.deps.outputs.key }}
 
   # The two macOS jobs run here for pull requests from forks, and on a manual run. A pull request
   # whose branch is in this repository, and main, are checked by the same scripts on a Mac the

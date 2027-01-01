@@ -63,6 +63,8 @@ FILES = [
     "build/ci/quick.sh",
     "build/ci/windows.sh",
     "build/ci/windows-app.sh",
+    "build/ci/deps_only.py",
+    "build/ci/deps_only.rs",
     "build/ci/linux-arm64-app.sh",
     "build/ci/macos-package.sh",
 ]

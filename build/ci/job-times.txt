@@ -34,6 +34,10 @@ goal 10
 10  any                           Windows Enhanced sound service smoke
 10  any                           Windows preparation tools (the installer's Python)
 10  any                           CI passed
+# Not measured on hosted runners yet. With no cache of their own they compile the outside crates
+# of a pull request's app build (6 to 8 minutes of the Windows app job's on 1 January 2027).
+10  push                          Windows App dependencies for pull requests
+10  push                          Linux ARM64 app dependencies for pull requests
 # The package smoke (a run by hand with package_run_id): skipped otherwise, under names GitHub
 # leaves unexpanded.
 10  pull_request,push,workflow_dispatch  Package smoke, Windows installer (${{ matrix.name }})

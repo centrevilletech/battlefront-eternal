@@ -1,5 +1,5 @@
 {
- "total_count": 19,
+ "total_count": 21,
  "jobs": [
   {
    "name": "Linux Native (arm64, units)",
@@ -861,6 +861,40 @@
    "started_at": "2027-01-01T17:02:12Z",
    "completed_at": "2027-01-01T17:02:12Z",
    "steps": []
+  },
+  {
+   "name": "Windows App dependencies for pull requests",
+   "status": "in_progress",
+   "conclusion": null,
+   "created_at": "2027-01-01T17:02:12Z",
+   "started_at": "2027-01-01T17:02:14Z",
+   "completed_at": null,
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:02:15Z",
+     "completed_at": "2027-01-01T17:02:16Z"
+    }
+   ]
+  },
+  {
+   "name": "Linux ARM64 app dependencies for pull requests",
+   "status": "in_progress",
+   "conclusion": null,
+   "created_at": "2027-01-01T17:02:12Z",
+   "started_at": "2027-01-01T17:02:14Z",
+   "completed_at": null,
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:02:15Z",
+     "completed_at": "2027-01-01T17:02:16Z"
+    }
+   ]
   }
  ]
 }
