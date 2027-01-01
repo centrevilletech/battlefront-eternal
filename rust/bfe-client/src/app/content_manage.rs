@@ -713,7 +713,9 @@ impl ContentManager {
             v.help = "Free space on that drive (or turn Enhanced Sound off below to save disk space), then choose CHECK SPACE AGAIN. Your current library is still playable.".into();
         } else {
             v.detail = format!(
-                "{method} Nothing is changed in your original game folder."
+                "{} {}",
+                super::text_language::caption(method),
+                super::text_language::caption("Nothing is changed in your original game folder.")
             );
         }
 
