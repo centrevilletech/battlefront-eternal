@@ -239,8 +239,10 @@ impl Stage {
     }
 }
 
-fn languages() -> std::ops::Range<u8> {
-    10..10 + REAL_LANGS.len() as u8
+/// Every language at the smallest window; at larger ones the longest of each script, or all of
+/// them in the full run.
+fn languages(width: u32) -> impl Iterator<Item = u8> {
+    (10..).zip(REAL_LANGS).filter(move |(_, code)| full() || width == 640 || ["fr", "de", "pl", "ru", "th", "ja"].contains(code)).map(|(lang, _)| lang)
 }
 
 fn players(names: &[&str]) -> ModelRc<BattleScorePlayerModel> {
@@ -280,7 +282,7 @@ fn online_2004_board_shows_names_and_headings() {
     };
     for look in looks() {
         for &size in sizes {
-            for lang in languages() {
+            for lang in languages(size.0) {
                 stage.show(lang, look, size);
                 let team = stage.capitals("REPUBLIC");
                 battle.set_score_team1_name(team.as_str().into());
@@ -354,7 +356,7 @@ fn spawn_page_words_stay_on_their_button_and_lines() {
     };
     for look in looks() {
         for &size in sizes {
-            for lang in languages() {
+            for lang in languages(size.0) {
                 stage.show(lang, look, size);
                 let (w, h) = (size.0 as f32 / size.2, size.1 as f32 / size.2);
                 let small = w < 1000.;
@@ -435,7 +437,7 @@ fn team_badges_keep_their_ends() {
     battle.set_entry(9.);
     for look in looks() {
         for size in [(640, 360, 1.), (1280, 720, 1.)] {
-            for lang in languages() {
+            for lang in languages(size.0) {
                 stage.show(lang, look, size);
                 let (w, h) = (size.0 as f32, size.1 as f32);
                 for (mode, key) in [("own", "YOUR TEAM"), ("switch", "SWITCH TEAM"), ("auto", "TEAMS: AUTO ASSIGN")] {
@@ -489,7 +491,7 @@ fn touch_captions_stay_in_their_discs() {
     // Everything scales with the window up to the size cap, so the smallest speaks for the rest.
     let sizes: &[_] = if full() { &[(640, 360, 1.), (1280, 720, 1.)] } else { &[(640, 360, 1.)] };
     for &size in sizes {
-        for lang in languages() {
+        for lang in languages(size.0) {
             stage.show(lang, "eternal", size);
             let (w, h) = (size.0 as f32, size.1 as f32);
             let unit = (0.06 * h.min(w * 0.75)).min(48.);
@@ -527,7 +529,7 @@ fn hero_offer_keeps_its_end() {
     battle.set_page_spawn_look(true);
     battle.set_spawn_visible(true);
     battle.set_hero_offer_seconds("9".into());
-    for lang in languages() {
+    for lang in languages(1280) {
         stage.show(lang, "eternal", (1280, 720, 1.));
         let (_, _, _, button) = middle(1280., 720.);
         battle.set_spawn_x(button[0]);
