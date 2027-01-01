@@ -46,6 +46,71 @@ opt-level = 2
 debug-assertions = true
 overflow-checks = true
 
+# The crates below do the heavy arithmetic of the tests. They are set for the dev profile, which
+# the tests inherit, so that cargo build and cargo test go on sharing every compiled crate.
+# Slint's software renderer rasterizes menu SVGs through resvg and tiny-skia.
+[profile.dev.package."tiny-skia:0.12.0"]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev.package.resvg]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+# Small deterministic math and JS-runtime leaf crates called inside hot simulation loops.
+[profile.dev.package.v8math]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev.package.bfe-wide]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev.package.three]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev.package.jsrt]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+# External compression, checksum, JSON and crypto crates exercised by archive and wire tests.
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev.package.flate2]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev.package.crc32fast]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev.package.sha2]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev.package.serde_json]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev.package.curve25519-dalek]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
 [profile.release]
 opt-level = 3
 lto = true
