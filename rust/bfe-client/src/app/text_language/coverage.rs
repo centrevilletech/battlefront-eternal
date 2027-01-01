@@ -81,7 +81,7 @@ const COMPOSED: [&str; 14] = [
 /// Words in capitals that no page shows: names of variables, files, formats and programs, and
 /// names that every language writes the same.
 const CODES: [&str; 66] = [
-    "OMARCHY", "USERPROFILE", "REALLY ", "PAGEUP", "PAGEDOWN", "RETURN", "KEY: {plain}", "RIFF", "WEBP", "VALLEY", "APPIMAGE",
+    "OMARCHY", "USERPROFILE", "REALLY ", "PAGEUP", "PAGEDOWN", "RETURN", "KEY: {key}", "RIFF", "WEBP", "VALLEY", "APPIMAGE",
     "IOKIT", "XINPUT", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "FOLDERS", "GOG", "BATTLEFRONT", "THE", "STAR", "WARS", "AND", "BFII",
     "BATTLEFRONT\n(2004)", "BATTLEFRONT\nII\n(2005)", "AGX", "BFESERVER ({host}:{})", "BATTLEFRONT ETERNAL", "WINDIR", "STEAMCMD",
     "PATH", "APPDIR", "IHDR", "TMPDIR", "TMP", "TEMP", "ERROR", "DISPATCH", "LOCALAPPDATA", "PYTHONUTF8", "PYTHONDONTWRITEBYTECODE",
