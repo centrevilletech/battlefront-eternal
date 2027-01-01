@@ -280,12 +280,11 @@ struct Tick {
 fn authority(tuning: &Tuning, m: &ComboMachine, inputs: &[Controls], energy: f64, jumps: bool) -> Vec<Tick> {
     let (world, mut collision) = floor();
     let mut own = crate::wire::store_own::Capture::new(&crate::combat::defs::WeaponDefs::default());
-    authority_in(world, &mut collision, &mut own, tuning, m, inputs, energy, jumps)
+    authority_in((world, &mut collision), &mut own, tuning, m, inputs, energy, jumps)
 }
 
 fn authority_in(
-    world: u32,
-    collision: &mut collision::State,
+    (world, collision): (u32, &mut collision::State),
     own: &mut crate::wire::store_own::Capture,
     tuning: &Tuning,
     m: &ComboMachine,
@@ -512,7 +511,7 @@ fn build_authority(
     let client = controls(cell);
     let inputs = server_inputs(cell, &client);
     let applied = (0..cell.run).map(|t| applied_at(cell, t)).collect();
-    let history = authority_in(world, collision, own, tuning, m, &inputs, cell.energy, cell.jumps);
+    let history = authority_in((world, collision), own, tuning, m, &inputs, cell.energy, cell.jumps);
     let breaches = breaches(cell, m, &inputs, &history);
     AuthorityRun { client, inputs, applied, history, breaches }
 }
