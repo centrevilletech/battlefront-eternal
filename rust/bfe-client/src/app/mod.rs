@@ -2847,8 +2847,15 @@ impl ApplicationHandler for StandaloneWindowApp {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_physical = [position.x, position.y];
+                let first_position = !self.cursor_seen;
                 self.cursor_seen = true;
-                if self.choosing_language() { return; }
+                if self.choosing_language() {
+                    // A parked pointer can appear over a choice on the first frame.
+                    if first_position {
+                        if let Some(ui) = &mut self.slint_ui { ui.set_keyboard_nav(true); }
+                    }
+                    return;
+                }
                 // The highlight goes to the pointer only after real movement (pointer_gate.rs,
                 // checked as the screen hears of the move).
                 let [x, y] = self.interface_cursor();
