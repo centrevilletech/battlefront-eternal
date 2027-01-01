@@ -1930,8 +1930,9 @@ impl ShellHost {
             if action == bfe_interface::option_pages::RESTART_RENDERER {
                 self.renderer_restart = Some(self.options_ctrl.settings.get_string("renderer"));
             } else if action == "text-language" {
-                use bfe_render::hud_model2::catalog;
-                if let Err(error) = catalog::cycle_text_language() {
+                use bfe_render::hud_model2::language;
+                let next = language::available().find(|l| l.index() > language::active().index()).unwrap_or(language::ALL[0]);
+                if let Err(error) = language::save(next) {
                     eprintln!("text language not saved: {error}");
                 } else if let Some(root) = &self.controls_content_root {
                     self.options_ctrl.context.swbf2_control_strings = super::control_strings::load(root);

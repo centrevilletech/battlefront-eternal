@@ -119,9 +119,9 @@ fn sync_binding_entries(model: &slint::VecModel<ListEntry>, next: &[BindingRow])
 pub(super) fn register_callbacks(root: &GameUi, queue: Rc<RefCell<Vec<OptionsUiAction>>>) {
     let model = root.global::<OptionsModel>();
     use super::slint_ui::Theme;
-    use bfe_render::hud_model2::catalog;
-    root.global::<Theme>().set_german_text(catalog::german_text());
-    root.global::<Theme>().set_french_text(catalog::french_text());
+    use bfe_render::hud_model2::language;
+    root.global::<Theme>().set_german_text(language::active().code() == "de");
+    root.global::<Theme>().set_french_text(language::active().code() == "fr");
     {
         let q = queue.clone();
         model.on_hub_row_selected(move |idx| {
@@ -313,8 +313,8 @@ pub(super) fn panel_rect(shell: &ShellHost) -> Option<[f64; 4]> {
 
 pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels) {
     let theme = root.global::<super::slint_ui::Theme>();
-    let french = bfe_render::hud_model2::catalog::french_text();
-    let german = bfe_render::hud_model2::catalog::german_text();
+    let french = bfe_render::hud_model2::language::active().code() == "fr";
+    let german = bfe_render::hud_model2::language::active().code() == "de";
     if theme.get_german_text() != german { theme.set_german_text(german); }
     if theme.get_french_text() != french {
         theme.set_french_text(french);
@@ -500,7 +500,7 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
         model.set_selected_tab(selected_tab);
         if let Some(device) = controls_heading.strip_prefix("BUTTONS: ").filter(|_| german) {
             model.set_controls_heading(format!("TASTEN: {}", caption(device)).into());
-        } else if let Some(device) = controls_heading.strip_prefix("BUTTONS: ").filter(|_| bfe_render::hud_model2::catalog::french_text()) {
+        } else if let Some(device) = controls_heading.strip_prefix("BUTTONS: ").filter(|_| bfe_render::hud_model2::language::active().code() == "fr") {
             model.set_controls_heading(format!("BOUTONS : {}", caption(device)).into());
         } else {
             model.set_controls_heading(caption(&controls_heading).into());

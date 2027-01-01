@@ -640,7 +640,7 @@ impl ShellApp {
     ///
     /// Mirrors the `rowScreen` definitions.
     pub fn rows_for(&self, screen: ScreenId) -> Vec<MenuRow> {
-        let french = bfe_render::hud_model2::catalog::french_text();
+        let french = bfe_render::hud_model2::language::active().code() == "fr";
         match screen {
             // `main()`: the top-level rows, with ADD A GAME before EXIT when the
             // player has prepared one game of the two.
@@ -1299,7 +1299,7 @@ mod tests {
         let app = ShellApp::new(test_shell_data(), None);
         let rows = app.rows_for(ScreenId::Singleplayer);
         let greyed: Vec<&str> = rows.iter().filter(|r| r.disabled).map(|r| r.label.as_str()).collect();
-        let expected = if bfe_render::hud_model2::catalog::french_text() {
+        let expected = if bfe_render::hud_model2::language::active().code() == "fr" {
             ["CAMPAGNE HISTORIQUE (PRÉVUE)", "CONQUÊTE GALACTIQUE (PRÉVUE)"]
         } else {
             ["HISTORICAL CAMPAIGN (PLANNED)", "GALACTIC CONQUEST (PLANNED)"]
@@ -1338,7 +1338,7 @@ mod tests {
         app.handle_key("Enter", false, false, false, &mut browser);
         let rows = app.rows_for(ScreenId::Main);
         assert!(!rows.iter().any(|r| r.id == "add-game"));
-        let content_label = if bfe_render::hud_model2::catalog::french_text() { "CONTENU DU JEU" } else { "GAME CONTENT" };
+        let content_label = if bfe_render::hud_model2::language::active().code() == "fr" { "CONTENU DU JEU" } else { "GAME CONTENT" };
         let at = rows
             .iter()
             .position(|r| r.id == "game-content" && r.label == content_label && !r.disabled)
@@ -1383,7 +1383,7 @@ mod tests {
             assert_eq!(app.current_screen(), ScreenId::Main, "{name}");
             let rows = app.rows_for(ScreenId::Main);
             assert!(!rows.iter().any(|r| r.id == "play" || r.label == "PLAY NOW"), "{name}: PLAY NOW must be absent");
-            assert_eq!(rows[0], MenuRow::enabled("sp", if bfe_render::hud_model2::catalog::french_text() { "SOLO" } else { "SINGLEPLAYER" }), "{name}: SINGLEPLAYER is top row");
+            assert_eq!(rows[0], MenuRow::enabled("sp", if bfe_render::hud_model2::language::active().code() == "fr" { "SOLO" } else { "SINGLEPLAYER" }), "{name}: SINGLEPLAYER is top row");
             // MODS follows the two ways to play: what a mod changes is what the player plays.
             assert_eq!(rows[2], MenuRow::enabled("mods", "MODS"), "{name}: MODS is the third row");
             assert_eq!(app.selected_row_index(ScreenId::Main), 0, "{name}: SINGLEPLAYER is focused by default");

@@ -71,55 +71,10 @@ pub fn text_id(key: &str) -> u32 {
     })
 }
 
-/// Menu, loading and battle captions use the same message locale.
-use std::sync::{OnceLock, RwLock};
-static TEXT_LANGUAGE: OnceLock<RwLock<String>> = OnceLock::new();
-
-fn language_setting() -> &'static RwLock<String> {
-    TEXT_LANGUAGE.get_or_init(|| RwLock::new(initial_language()))
-}
-
-static PREFERENCE: OnceLock<PathBuf> = OnceLock::new();
-
-pub fn init_language_preference(user_data: &Path) {
-    let _ = PREFERENCE.set(user_data.join("text-language"));
-}
-
-fn preference_path() -> Option<PathBuf> {
-    PREFERENCE.get().cloned()
-}
-
-pub fn cycle_text_language() -> std::io::Result<()> {
-    let next = if french_text() { "de" } else if german_text() { "en" } else { "fr" };
-    let path = preference_path().ok_or(std::io::ErrorKind::NotFound)?;
-    std::fs::create_dir_all(path.parent().unwrap())?;
-    std::fs::write(path, next)?;
-    *language_setting().write().unwrap_or_else(|e| e.into_inner()) = next.into();
-    Ok(())
-}
-
-fn active_language_is(short: &str, full: &str) -> bool {
-    let value = language_setting().read().unwrap_or_else(|e| e.into_inner());
-    let tag = value.split(['-', '_']).next().unwrap_or("");
-    tag.eq_ignore_ascii_case(short) || tag.eq_ignore_ascii_case(full)
-}
-
-pub fn german_text() -> bool { active_language_is("de", "german") }
-
-pub fn french_text() -> bool { active_language_is("fr", "french") }
+pub use super::language::init_language_preference;
 
 pub fn message_locale() -> Option<String> {
-    Some(language_setting().read().unwrap_or_else(|e| e.into_inner()).clone())
-}
-
-fn initial_language() -> String {
-    if let Some(value) = preference_path().and_then(|p| std::fs::read_to_string(p).ok()) {
-        if matches!(value.as_str(), "en" | "fr" | "de") { return value; }
-    }
-    ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter()
-        .filter_map(|key| std::env::var(key).ok())
-        .find(|value| !value.is_empty())
-        .map(|value| value.split(['.', '@']).next().unwrap_or_default().to_owned()).unwrap_or_else(|| "en".into())
+    Some(super::language::active().code().to_owned())
 }
 
 fn locale(name: &str) -> String {
@@ -374,8 +329,9 @@ mod tests {
             init_language_preference(Path::new(&dir));
             let expected = std::env::var("BFE_TEST_LANGUAGE_BEFORE").unwrap();
             assert_eq!(message_locale().as_deref(), Some(expected.as_str()));
-            cycle_text_language().unwrap();
             let after = std::env::var("BFE_TEST_LANGUAGE_AFTER").unwrap();
+            use crate::hud_model2::language;
+            language::save(language::available().find(|l| l.code() == after).unwrap()).unwrap();
             assert_eq!(message_locale().as_deref(), Some(after.as_str()));
             return;
         }

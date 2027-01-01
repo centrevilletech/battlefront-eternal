@@ -19,15 +19,15 @@ fn read_common(path: &Path) -> Option<CommonText> {
 pub(super) fn load(content_dir: &Path) -> HashMap<String, String> {
     // A caller can supply the shared content root (with swbf2/.content or swbf2/)
     // or an individual prepared game folder.
-    use bfe_render::hud_model2::catalog::{self, Catalog};
+    use bfe_render::hud_model2::{catalog::Catalog, language};
     let (root, pack) = match [content_dir.join("swbf2/.content"), content_dir.join("swbf2"), content_dir.to_owned()]
         .into_iter().find_map(|dir| read_common(&dir.join("common/common.json")).map(|pack| (dir, pack))) {
         Some(found) => found,
         None => return HashMap::new(),
     };
-    let localized = if catalog::german_text() {
+    let localized = if language::active().code() == "de" {
         Catalog::open_languages(&root, "de").ok()
-    } else if catalog::french_text() {
+    } else if language::active().code() == "fr" {
         Catalog::open_languages(&root, "fr").ok()
     } else { None };
     let lookup = |key: &str| localized.as_ref().and_then(|table| table.localized(key))
