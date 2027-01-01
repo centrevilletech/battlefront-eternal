@@ -60,7 +60,7 @@ use combat::{
     PROVISIONAL_GUIDED_TURN_RATE,
 };
 use flight::{
-    attach_vehicle_pack_to_profile, parse_flight_profile, placed_prop_ci, step_vehicle_pads,
+    attach_vehicle_pack_to_profile, parse_flight_profile, placed_prop_ci, step_vehicle_pads_if,
     HullMeets, SpaceFighter, SpaceFlightProfile, SpaceFlightState, EXIT_HULL_TOP_PAD, SpaceLockTargetKind, SpaceOrdnanceKind,
     SpacePilotId, SpacePilotInput, SpaceTrick, SpaceVehiclePad,
 };
@@ -2762,7 +2762,7 @@ impl SpaceBattlefield {
         // 7. Step hangar vehicle spawner pads (Enhanced: a ready craft waits a moment for a player's soldier
         //    to step out of its place).
         let enhanced = crate::battle::f4_tail::enhanced(&world.battle);
-        step_vehicle_pads(
+        step_vehicle_pads_if(
             dt,
             &mut self.pads,
             &mut self.fighters,
@@ -2773,6 +2773,9 @@ impl SpaceBattlefield {
             world.movement.flags_mut(),
             &self.soldier_cache,
             enhanced,
+            |idx, pad| self.pad_homes.get(idx).copied().flatten().is_none_or(|r| {
+                world.sim.store.post.get(r).is_some_and(|post| post.active && post.team == f64::from(pad.team))
+            }),
         );
         self.free_enclosed_soldiers(world);
 

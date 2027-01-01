@@ -72,8 +72,7 @@ mod tests {
     const HANGAR: Hangar = Hangar { linked: true, command: false, team: 1.0, active: true, person: None };
 
     impl Hangar {
-        /// The second in which the craft at `at` takes its first damage, within two minutes, and the second it is lost.
-        fn breaks(self, at: [f64; 3]) -> Option<(u32, u32)> {
+        fn battle(self, at: [f64; 3]) -> (Box<World>, SpaceBattlefield, Ref<Post>) {
             let (mut w, world_id) = make_synthetic_f3_world();
             let name = w.sim.strings.intern_str("Bay");
             let control = Some(Built { r#type: RegionType::Sphere, radius: 40.0, ..Default::default() });
@@ -100,6 +99,12 @@ mod tests {
                     unit, life: 0.0, center: at, radius: 1.0, team: 1, is_human: true, aim_miss_radius: 0.0, position: at, velocity: [0.0; 3],
                 });
             }
+            (w, space, post)
+        }
+
+        /// The second in which the craft at `at` takes its first damage, within two minutes, and the second it is lost.
+        fn breaks(self, at: [f64; 3]) -> Option<(u32, u32)> {
+            let (mut w, mut space, _) = self.battle(at);
             let mut first = None;
             for second in 0..120 {
                 for _ in 0..4 {
@@ -113,6 +118,24 @@ mod tests {
             }
             assert!(first.is_none(), "it stops breaking down");
             None
+        }
+    }
+
+    #[test]
+    fn a_lost_hangar_cannot_replace_its_craft_until_the_side_returns() {
+        for hangar in [Hangar { active: false, ..HANGAR }, Hangar { team: 2.0, ..HANGAR }] {
+            let (mut w, mut space, post) = hangar.battle(HOME);
+            space.fighters[0].alive = false;
+            space.pads[0].respawn_timer = 0.0;
+            space.step_in_world(&mut w, 0.25);
+            assert!(!space.fighters[0].alive);
+            let p = w.sim.store.post.get_mut(post).unwrap();
+            (p.active, p.team) = (true, 1.0);
+            for _ in 0..23 { space.step_in_world(&mut w, 0.25); }
+            assert!(!space.fighters[0].alive);
+            space.step_in_world(&mut w, 0.25);
+            assert!(space.fighters[0].alive);
+            assert_eq!(space.fighters[0].generation, 2);
         }
     }
 

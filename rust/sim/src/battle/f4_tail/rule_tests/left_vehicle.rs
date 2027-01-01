@@ -103,6 +103,27 @@ fn a_person_who_could_board_near_it_holds_the_count_and_nobody_else_does() {
 }
 
 #[test]
+fn approaching_a_damaged_vehicle_stops_decay_and_a_gunner_alone_resets_it() {
+    for family in [Swbf1, Swbf2] {
+        let mut l = left(family, true, true, OWN, AWAY);
+        l.wait(21);
+        let gunner = l.f.gunner;
+        l.stand(gunner, 65.);
+        l.wait(30);
+        assert_eq!(l.vehicle().health, 750.);
+        l.f.board(gunner, 1.);
+        l.wait(30);
+        assert_eq!(l.vehicle().health, 750.);
+        l.f.leave(gunner);
+        l.stand(gunner, -300.);
+        l.wait(20);
+        assert_eq!(l.vehicle().health, 750.);
+        l.wait(1);
+        assert_eq!(l.vehicle().health, 500.);
+    }
+}
+
+#[test]
 fn a_crew_starts_the_count_afresh() {
     let mut l = left(Swbf1, true, true, OWN, AWAY);
     l.wait(15);

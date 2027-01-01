@@ -3831,13 +3831,31 @@ pub fn step_vehicle_pads(
     soldiers: &[super::objects::SpaceSoldierTarget],
     wait_for_soldiers: bool,
 ) {
+    step_vehicle_pads_if(dt, pads, fighters, profiles, bounds, collision, collision_world, flags, soldiers, wait_for_soldiers, |_, _| true);
+}
+
+/// A hangar can only replace craft while its post offers them.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn step_vehicle_pads_if(
+    dt: f64,
+    pads: &mut [SpaceVehiclePad],
+    fighters: &mut [SpaceFighter],
+    profiles: &[SpaceFlightProfile],
+    bounds: &SpaceBounds,
+    collision: &mut CollisionOwner,
+    collision_world: usize,
+    flags: &mut [u8],
+    soldiers: &[super::objects::SpaceSoldierTarget],
+    wait_for_soldiers: bool,
+    offers: impl Fn(usize, &SpaceVehiclePad) -> bool,
+) {
     for (pad_idx, pad) in pads.iter_mut().enumerate() {
         let active_for_pad = fighters
             .iter()
             .filter(|f| f.pad_index == pad_idx && f.alive)
             .count() as u32;
         // A pad with no room starts its next craft's time afresh when it has room again, as the game sets it then.
-        if active_for_pad >= pad.spawn_count {
+        if active_for_pad >= pad.spawn_count || !offers(pad_idx, pad) {
             pad.respawn_timer = pad.spawn_time;
             continue;
         }

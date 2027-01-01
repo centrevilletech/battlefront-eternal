@@ -503,9 +503,11 @@ A pad's `ExpireTimeEnemy` and `ExpireTimeField` do nothing, as in the original.
 The pad's next vehicle comes its `SpawnTime` after the last one was lost. When the post
 changes hands, is lost to nobody or is destroyed in that time, the time starts afresh.
 
-A 2005 mission's script gives posts to other sides than the map does, and destroys some,
-on the first ticks. The pads wait for it. A vehicle that stands ready for the map's own
-side at such a post is taken away then, and the pad makes the new side's at once.
+A 2005 mission's script can change who holds a post or destroy it on the first ticks.
+Ground pads wait for that setup. They take back an empty vehicle placed for the wrong
+side and can then make the new side's vehicle. A hangar pad has a single side and
+class. If its post is lost, replacement craft wait until that side holds the post
+again, then take the full spawn time.
 
 ## Boarding, leaving and seat controls
 
