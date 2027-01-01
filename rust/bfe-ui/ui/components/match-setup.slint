@@ -160,24 +160,30 @@ component ArrowButton inherits Interaction {
     in property <bool> up: true;
     accept-sound: MenuSound.select;
     focus-on-hover: false;
-    opacity: root.visual-state == ControlState.disabled ? Theme.disabled-opacity : 1;
-    Surface {
+    // One inner element carries the opacity so the compiler shares this component
+    // between its uses instead of copying it into each (an opacity on a component's
+    // own root forces a copy). The drawn parts keep their order.
+    Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        fill: root.active ? Theme.button-active-bg : Theme.button-bg;
-        bottom-cut: false;
-    }
-    Path {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        width: 0.36 * parent.height;
-        height: 0.26 * parent.height;
-        viewbox-width: 10;
-        viewbox-height: 7;
-        commands: root.up ? "M 0 7 L 5 0 L 10 7 Z" : "M 0 0 L 10 0 L 5 7 Z";
-        // As a button's label: ink on the lit fill, outlined on the chrome of the bf2 look.
-        fill: root.active ? Theme.bfe-accent-ink : Theme.bfe-text;
-        stroke: Theme.bf2 ? #111 : transparent;
-        stroke-width: Theme.bf2 ? 1px : 0px;
+        opacity: root.visual-state == ControlState.disabled ? Theme.disabled-opacity : 1;
+        Surface {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            fill: root.active ? Theme.button-active-bg : Theme.button-bg;
+            bottom-cut: false;
+        }
+        Path {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 0.36 * parent.height;
+            height: 0.26 * parent.height;
+            viewbox-width: 10;
+            viewbox-height: 7;
+            commands: root.up ? "M 0 7 L 5 0 L 10 7 Z" : "M 0 0 L 10 0 L 5 7 Z";
+            // As a button's label: ink on the lit fill, outlined on the chrome of the bf2 look.
+            fill: root.active ? Theme.bfe-accent-ink : Theme.bfe-text;
+            stroke: Theme.bf2 ? #111 : transparent;
+            stroke-width: Theme.bf2 ? 1px : 0px;
+        }
     }
 }
 

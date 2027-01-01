@@ -38,14 +38,6 @@ export component PageButton inherits Interaction {
     in property <length> max-btn-width: 100000px;
     // Keep the natural size independent of the assigned width. In a narrow
     // column, give up padding and letter spacing before shrinking the text.
-    natural := Text {
-        visible: false;
-        text: root.literal-label ? root.label : Theme.format-label(Theme.localized(root.label), root.dialog || !Theme.bf2);
-        font-family: Theme.font-family;
-        font-size: root.size;
-        font-weight: root.dialog ? 700 : Theme.button-weight;
-        letter-spacing: root.size * root.tracking;
-    }
     preferred-width: max(root.min-btn-width, natural.preferred-width + 2 * root.pad-x);
     width: min(self.preferred-width, root.max-btn-width);
     // How it moves when its screen comes or goes (motion.slint): a menu button is a row of
@@ -55,7 +47,6 @@ export component PageButton inherits Interaction {
     in property <bool> motion-steady: false;
     // Part of a panel its screen keeps while it leaves (Motion.leaving-panel).
     in property <bool> motion-leaving: false;
-    clock := MotionClock {}
     property <bool> is-leaving: clock.leaving || root.motion-leaving;
     property <bool> is-entering: clock.entering && !root.motion-leaving;
     property <bool> motion-back: root.motion-leaving ? Motion.leave-back : clock.back;
@@ -91,16 +82,6 @@ export component PageButton inherits Interaction {
             root.sheen-sweeping = false;
         }
     }
-    Timer {
-        interval: 40ms;
-        running: root.sheen-pending;
-        triggered => {
-            root.sheen-pending = false;
-            if (root.sheen-lit) {
-                root.sheen-sweeping = true;
-            }
-        }
-    }
     property <float> motion-opacity: !root.moving ? 1
         : root.motion-steady ? (root.is-leaving ? 0 : 1)
         : root.is-leaving ? (root.flashing ? Motion.chosen-opacity : 1 - root.motion-p) : root.motion-p;
@@ -110,82 +91,107 @@ export component PageButton inherits Interaction {
     property <length> motion-y: !root.moving || root.motion-role != MotionRole.foot || root.motion-steady ? 0px
         : root.is-leaving ? root.motion-p * 1.6 * Theme.vh : (1 - root.motion-p) * 2.4 * Theme.vh;
     inert: root.is-leaving;
-    transform-scale-x: root.flashing ? Motion.chosen-scale : 1;
-    transform-scale-y: self.transform-scale-x;
-    opacity: root.visual-state == ControlState.disabled ? Theme.disabled-opacity : 1;
     accessible-role: button;
     accessible-label: root.label;
-    if root.dialog && (root.highlighted || root.focus-visible || root.visual-state == ControlState.focused): Rectangle {
-        x: -6px; y: -6px;
-        width: parent.width + 12px;
-        height: parent.height + 12px;
-        background: transparent;
-        border-width: 3px;
-        border-color: root.focus-ring-color;
-        border-radius: Theme.bfe-dialog-button-radius + 3px;
-    }
-    skin := Surface {
-        x: root.motion-x; y: root.motion-y; width: parent.width; height: parent.height;
-        property <brush> base-fill: root.variant == ButtonVariant.ghost ? transparent : root.dialog ? (root.variant == ButtonVariant.accept ? Theme.bfe-accent-fill : Theme.bfe-dialog-button-bg) : root.lit ? Theme.button-active-bg : Theme.button-bg;
-        // The chosen row brightens as it swells (the earlier build's brightness(1.7)).
-        fill: root.flashing ? self.base-fill.brighter(Motion.chosen-glow) : self.base-fill;
-        fade: root.motion-opacity;
-        edge: { width: root.variant == ButtonVariant.ghost ? 0px : root.dialog ? 1px : Theme.button-border.width,
-            color: root.variant == ButtonVariant.accept ? transparent : (root.lit || (root.dialog && root.active)) ? Theme.button-active-border : root.dialog ? Theme.bfe-dialog-button-border : Theme.button-border.color };
-        radius: root.dialog ? Theme.bfe-dialog-button-radius : Theme.button-radius;
-        chamfer: root.dialog ? 0px : root.small ? Theme.button-small-chamfer : Theme.button-chamfer;
-        animate fill { duration: root.flashing ? 0ms : Theme.hover-duration; }
-        // BF2 enlarges the selected chrome by three percent.
-        transform-scale-x: root.lit && Theme.bf2 && !root.dialog ? 103% : 100%;
+    // Drawn through one inner element so the button is compiled once and shared by every
+    // use: an opacity on a component's own root makes the compiler copy it into each page.
+    // The hit area stays outside and the order of the drawn parts is unchanged.
+    Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        transform-scale-x: root.flashing ? Motion.chosen-scale : 1;
         transform-scale-y: self.transform-scale-x;
-        animate transform-scale-x, transform-scale-y { duration: Theme.hover-duration; }
-        if Theme.eternal && !root.dialog && !root.lit: Rectangle {
-            x: 0px; y: Theme.button-chamfer;
-            width: 3px; height: parent.height - Theme.button-chamfer;
-            background: Theme.bfe-accent; opacity: 0.55 * root.motion-opacity;
+        opacity: root.visual-state == ControlState.disabled ? Theme.disabled-opacity : 1;
+        natural := Text {
+            visible: false;
+            text: root.literal-label ? root.label : Theme.format-label(Theme.localized(root.label), root.dialog || !Theme.bf2);
+            font-family: Theme.font-family;
+            font-size: root.size;
+            font-weight: root.dialog ? 700 : Theme.button-weight;
+            letter-spacing: root.size * root.tracking;
         }
-        if root.sheen-lit && root.sheen-pos > -1.19 && root.sheen-pos < 1.19: Rectangle {
-            x: skin.chamfer * 0.5;
-            y: 0px;
-            width: max(0px, parent.width - skin.chamfer);
-            height: parent.height;
-            border-radius: min(skin.radius, parent.height / 2);
-            clip: true;
-            Rectangle {
-                x: parent.width * root.sheen-pos;
-                y: 0px;
-                width: parent.width;
-                height: parent.height;
-                background: @linear-gradient(105deg, transparent 30%, rgba(255, 255, 255, 0.30) 50%, transparent 70%);
-                opacity: root.motion-opacity;
+        clock := MotionClock {}
+        Timer {
+            interval: 40ms;
+            running: root.sheen-pending;
+            triggered => {
+                root.sheen-pending = false;
+                if (root.sheen-lit) {
+                    root.sheen-sweeping = true;
+                }
             }
         }
-        label-text := Text {
-            // At the translated minimum, use the inner two pixels of each margin
-            // before cutting the end of a small action such as REMOVE ALL.
-            property <bool> tight: Theme.fit-text && root.small && root.width - 8px < self.unspaced * (8px / root.size);
-            x: root.wrap-label ? root.size : self.tight ? 2px : 4px;
-            y: 0px;
-            width: max(0px, parent.width - 2 * self.x);
-            height: parent.height;
-            text: natural.text;
-            font-family: natural.font-family;
-            font-weight: natural.font-weight;
-            property <length> spare: self.width - natural.preferred-width;
-            // The natural width at full size with its letter spacing counted in, so the
-            // shrink below measures the label as it is drawn, not narrower than it is.
-            property <length> unspaced: max(1px, natural.preferred-width + natural.letter-spacing * self.text.character-count);
-            letter-spacing: max(0px, natural.letter-spacing + min(0px, self.spare) / max(1, self.text.character-count));
-            font-size: root.wrap-label ? root.size : min(root.size, max(Theme.fit-text ? 8px : 7px, root.size * (self.width / self.unspaced)));
-            wrap: root.wrap-label ? word-wrap : no-wrap;
-            overflow: root.wrap-label ? clip : elide;
-            color: root.lit ? Theme.bfe-accent-ink : Theme.bfe-text;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            stroke: Theme.bf2 && !root.dialog ? #111 : transparent;
-            stroke-width: Theme.bf2 && !root.dialog ? 1px : 0px;
-            stroke-style: outside;
-            opacity: root.motion-opacity;
+        if root.dialog && (root.highlighted || root.focus-visible || root.visual-state == ControlState.focused): Rectangle {
+            x: -6px; y: -6px;
+            width: parent.width + 12px;
+            height: parent.height + 12px;
+            background: transparent;
+            border-width: 3px;
+            border-color: root.focus-ring-color;
+            border-radius: Theme.bfe-dialog-button-radius + 3px;
+        }
+        skin := Surface {
+            x: root.motion-x; y: root.motion-y; width: parent.width; height: parent.height;
+            property <brush> base-fill: root.variant == ButtonVariant.ghost ? transparent : root.dialog ? (root.variant == ButtonVariant.accept ? Theme.bfe-accent-fill : Theme.bfe-dialog-button-bg) : root.lit ? Theme.button-active-bg : Theme.button-bg;
+            // The chosen row brightens as it swells (the earlier build's brightness(1.7)).
+            fill: root.flashing ? self.base-fill.brighter(Motion.chosen-glow) : self.base-fill;
+            fade: root.motion-opacity;
+            edge: { width: root.variant == ButtonVariant.ghost ? 0px : root.dialog ? 1px : Theme.button-border.width,
+                color: root.variant == ButtonVariant.accept ? transparent : (root.lit || (root.dialog && root.active)) ? Theme.button-active-border : root.dialog ? Theme.bfe-dialog-button-border : Theme.button-border.color };
+            radius: root.dialog ? Theme.bfe-dialog-button-radius : Theme.button-radius;
+            chamfer: root.dialog ? 0px : root.small ? Theme.button-small-chamfer : Theme.button-chamfer;
+            animate fill { duration: root.flashing ? 0ms : Theme.hover-duration; }
+            // BF2 enlarges the selected chrome by three percent.
+            transform-scale-x: root.lit && Theme.bf2 && !root.dialog ? 103% : 100%;
+            transform-scale-y: self.transform-scale-x;
+            animate transform-scale-x, transform-scale-y { duration: Theme.hover-duration; }
+            if Theme.eternal && !root.dialog && !root.lit: Rectangle {
+                x: 0px; y: Theme.button-chamfer;
+                width: 3px; height: parent.height - Theme.button-chamfer;
+                background: Theme.bfe-accent; opacity: 0.55 * root.motion-opacity;
+            }
+            if root.sheen-lit && root.sheen-pos > -1.19 && root.sheen-pos < 1.19: Rectangle {
+                x: skin.chamfer * 0.5;
+                y: 0px;
+                width: max(0px, parent.width - skin.chamfer);
+                height: parent.height;
+                border-radius: min(skin.radius, parent.height / 2);
+                clip: true;
+                Rectangle {
+                    x: parent.width * root.sheen-pos;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    background: @linear-gradient(105deg, transparent 30%, rgba(255, 255, 255, 0.30) 50%, transparent 70%);
+                    opacity: root.motion-opacity;
+                }
+            }
+            label-text := Text {
+                // At the translated minimum, use the inner two pixels of each margin
+                // before cutting the end of a small action such as REMOVE ALL.
+                property <bool> tight: Theme.fit-text && root.small && root.width - 8px < self.unspaced * (8px / root.size);
+                x: root.wrap-label ? root.size : self.tight ? 2px : 4px;
+                y: 0px;
+                width: max(0px, parent.width - 2 * self.x);
+                height: parent.height;
+                text: natural.text;
+                font-family: natural.font-family;
+                font-weight: natural.font-weight;
+                property <length> spare: self.width - natural.preferred-width;
+                // The natural width at full size with its letter spacing counted in, so the
+                // shrink below measures the label as it is drawn, not narrower than it is.
+                property <length> unspaced: max(1px, natural.preferred-width + natural.letter-spacing * self.text.character-count);
+                letter-spacing: max(0px, natural.letter-spacing + min(0px, self.spare) / max(1, self.text.character-count));
+                font-size: root.wrap-label ? root.size : min(root.size, max(Theme.fit-text ? 8px : 7px, root.size * (self.width / self.unspaced)));
+                wrap: root.wrap-label ? word-wrap : no-wrap;
+                overflow: root.wrap-label ? clip : elide;
+                color: root.lit ? Theme.bfe-accent-ink : Theme.bfe-text;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                stroke: Theme.bf2 && !root.dialog ? #111 : transparent;
+                stroke-width: Theme.bf2 && !root.dialog ? 1px : 0px;
+                stroke-style: outside;
+                opacity: root.motion-opacity;
+            }
         }
     }
 }

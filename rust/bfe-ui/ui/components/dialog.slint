@@ -113,7 +113,7 @@ component PopupAction inherits PageButton {
     height: self.wrap-label ? max(self.preferred-height, self.label-height + 8px) : self.preferred-height;
 }
 
-export component PopupBox inherits Surface {
+export component PopupBox inherits Rectangle {
     in property <string> message;
     in property <string> notes-title: "";
     in property <[string]> notes-new: [];
@@ -128,8 +128,6 @@ export component PopupBox inherits Surface {
     property <float> pop: root.made-popup == Motion.popups ? Motion.popup-in : 1;
     // And goes back to 0.94, fading out, when it closes.
     property <bool> closing: root.made-popup == Motion.popups && Motion.popup-closing;
-    opacity: root.closing ? 1 - Motion.popup-out : min(1, root.pop);
-    transform-scale: root.closing ? 1 - 0.06 * Motion.popup-out : 0.94 + 0.06 * root.pop;
     in property <string> accept-label: Theme.localized("OK");
     in property <string> middle-label;
     in property <string> cancel-label;
@@ -184,188 +182,196 @@ export component PopupBox inherits Surface {
         : content.preferred-height + 8 * Theme.vh + (root.accept-label != "" ? Theme.popup-gap + actions.height : 0px);
     height: self.preferred-height;
 
-    content := PageText {
-        visible: !root.has-notes;
-        x: root.pad-x;
-        y: 4.5 * Theme.vh;
-        width: max(0px, root.width - 2 * root.pad-x);
-        height: self.preferred-height;
-        text: root.message;
-        role: TextRole.popup;
-    }
-    // Measure the same localized, cased buttons that receive input. Their
-    // preferred widths are independent of the space assigned to the column.
-    actions := Rectangle {
-        visible: !root.has-notes && root.accept-label != "";
-        property <length> gap: 1.2 * Theme.vw;
-        property <length> row-w: first.preferred-width
-            + (middle.visible ? self.gap + middle.preferred-width : 0px)
-            + (last.visible ? self.gap + last.preferred-width : 0px);
-        property <length> widest: max(first.preferred-width,
-            middle.visible ? middle.preferred-width : 0px, last.visible ? last.preferred-width : 0px);
-        property <length> needed-w: !self.visible ? 0px
-            : self.row-w + 2 * root.pad-x <= 92 * Theme.vw ? self.row-w : self.widest;
-        // Allow for subpixel rounding when the row itself set the panel width.
-        property <bool> stacked: self.row-w > content.width + 0.5px;
-        property <length> column-w: self.stacked ? min(self.widest, content.width) : 0px;
-        property <length> row-gap: max(6px, 1.2 * Theme.vh);
-        x: (root.width - self.width) / 2;
-        y: content.y + content.height + Theme.popup-gap;
-        width: self.stacked ? self.column-w : self.row-w;
-        height: last.visible ? last.y + last.height : middle.visible ? middle.y + middle.height : first.height;
-        first := PopupAction {
-            x: 0px; y: 0px;
-            column-width: actions.column-w;
-            label: root.accept-label;
-            highlighted: root.active-button == 0;
-            selected => { root.button-hovered(0); }
-            activated => { root.accepted(); }
+    // The box is one inner surface with the opacity, so the compiler shares this component
+    // between its uses instead of copying it into each (an opacity on a component's own root
+    // forces a copy). The drawn parts keep their order.
+    Surface {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        opacity: root.closing ? 1 - Motion.popup-out : min(1, root.pop);
+        transform-scale: root.closing ? 1 - 0.06 * Motion.popup-out : 0.94 + 0.06 * root.pop;
+        content := PageText {
+            visible: !root.has-notes;
+            x: root.pad-x;
+            y: 4.5 * Theme.vh;
+            width: max(0px, root.width - 2 * root.pad-x);
+            height: self.preferred-height;
+            text: root.message;
+            role: TextRole.popup;
         }
-        middle := PopupAction {
-            visible: root.middle-label != "";
-            x: actions.stacked ? 0px : first.width + actions.gap;
-            y: actions.stacked ? first.height + actions.row-gap : 0px;
-            column-width: actions.column-w;
-            label: root.middle-label;
-            highlighted: root.active-button == 1;
-            selected => { root.button-hovered(1); }
-            activated => { root.middle-activated(); }
-        }
-        last := PopupAction {
-            visible: root.cancel-label != "";
-            x: actions.width - self.width;
-            y: actions.stacked ? (middle.visible ? middle.y + middle.height : first.height) + actions.row-gap : 0px;
-            column-width: actions.column-w;
-            label: root.cancel-label;
-            highlighted: root.active-button == (root.middle-label != "" ? 2 : 1);
-            accept-sound: MenuSound.back;
-            selected => { root.button-hovered(root.middle-label != "" ? 2 : 1); }
-            activated => { root.cancelled(); }
-        }
-    }
-
-    // Grouped release-notes layout: fixed title, scrollable NEW / BUG FIXES body, optional footer,
-    // and fixed footer buttons so even eight max-length headlines never overflow at 1280x720.
-    Rectangle {
-        visible: root.has-notes;
-        x: root.notes-pad-x;
-        y: root.notes-pad-top;
-        width: root.notes-inner-w;
-        height: max(0px, root.height - root.notes-pad-top - root.notes-pad-bottom);
-        background: transparent;
-
-        notes-title-el := Text {
-            visible: root.has-notes && root.notes-title != "";
-            x: 0px;
-            y: 0px;
-            width: root.notes-inner-w;
-            text: root.notes-title;
-            font-family: Theme.font-family;
-            font-size: min(22px, max(16px, 2.2 * Theme.vh));
-            font-weight: 800;
-            letter-spacing: 0.08 * self.font-size;
-            color: Theme.bfe-text;
-            horizontal-alignment: center;
-            wrap: word-wrap;
-        }
-        if root.has-notes && root.notes-title != "": Rectangle {
-            x: 0px;
-            y: notes-title-el.preferred-height + root.notes-gap * 0.45;
-            width: root.notes-inner-w;
-            height: 1px;
-            background: Theme.bfe-tab-line;
-        }
-
-        Rectangle {
-            x: 0px;
-            y: root.notes-title-h;
-            width: root.notes-inner-w;
-            height: root.has-notes ? root.notes-scroll-h : 0px;
-            background: transparent;
-
-            notes-scroll := Flickable {
-                x: 0px;
-                y: 0px;
-                width: max(40px, parent.width - 10px);
-                height: parent.height;
-                interactive: self.viewport-height > self.height + 0.5px;
-                viewport-width: self.width;
-                viewport-height: notes-list.preferred-height + 4px;
-                notes-list := ReleaseNotesList {
-                    x: 0px;
-                    y: 0px;
-                    width: max(40px, notes-scroll.width - 4px);
-                    new-items: root.notes-new;
-                    fix-items: root.notes-fixes;
-                }
-            }
-            if root.has-notes && notes-scroll.viewport-height > notes-scroll.height + 0.5px: ScrollThumb {
-                x: parent.width - 10px;
-                y: 0px;
-                width: 10px;
-                height: notes-scroll.height;
-                thumb-x: 5px;
-                min-thumb: 18px;
-                content-height: notes-scroll.content-height;
-                content-y: notes-scroll.content-y;
-                scrolled(y) => { notes-scroll.content-y = y; }
-            }
-        }
-
-        if root.has-notes && root.notes-footer != "": Rectangle {
-            x: 0px;
-            y: root.notes-title-h + root.notes-scroll-h + root.notes-gap * 0.45;
-            width: root.notes-inner-w;
-            height: 1px;
-            background: Theme.bfe-row-line;
-        }
-        notes-footer-el := Text {
-            visible: root.has-notes && root.notes-footer != "";
-            x: 0px;
-            y: root.notes-title-h + root.notes-scroll-h + root.notes-gap * 0.9;
-            width: root.notes-inner-w;
-            text: root.notes-footer;
-            font-family: Theme.font-family;
-            font-size: min(14px, max(12px, 1.45 * Theme.vh));
-            font-weight: 500;
-            letter-spacing: 0.02 * self.font-size;
-            line-height-factor: 1.38 / Theme.font-natural-line;
-            color: Theme.bfe-text-dim;
-            horizontal-alignment: center;
-            wrap: word-wrap;
-        }
-
-        if root.has-notes && root.accept-label != "": HorizontalLayout {
-            x: 0px;
-            y: root.notes-title-h + root.notes-scroll-h + root.notes-footer-h + root.notes-gap;
-            width: root.notes-inner-w;
-            height: Theme.button-small-height;
-            alignment: center;
-            spacing: 1.2 * Theme.vw;
-            PageButton {
-                label: root.accept-label; variant: ButtonVariant.small;
-                focus-on-hover: false;
-                hover-selects: false;
+        // Measure the same localized, cased buttons that receive input. Their
+        // preferred widths are independent of the space assigned to the column.
+        actions := Rectangle {
+            visible: !root.has-notes && root.accept-label != "";
+            property <length> gap: 1.2 * Theme.vw;
+            property <length> row-w: first.preferred-width
+                + (middle.visible ? self.gap + middle.preferred-width : 0px)
+                + (last.visible ? self.gap + last.preferred-width : 0px);
+            property <length> widest: max(first.preferred-width,
+                middle.visible ? middle.preferred-width : 0px, last.visible ? last.preferred-width : 0px);
+            property <length> needed-w: !self.visible ? 0px
+                : self.row-w + 2 * root.pad-x <= 92 * Theme.vw ? self.row-w : self.widest;
+            // Allow for subpixel rounding when the row itself set the panel width.
+            property <bool> stacked: self.row-w > content.width + 0.5px;
+            property <length> column-w: self.stacked ? min(self.widest, content.width) : 0px;
+            property <length> row-gap: max(6px, 1.2 * Theme.vh);
+            x: (root.width - self.width) / 2;
+            y: content.y + content.height + Theme.popup-gap;
+            width: self.stacked ? self.column-w : self.row-w;
+            height: last.visible ? last.y + last.height : middle.visible ? middle.y + middle.height : first.height;
+            first := PopupAction {
+                x: 0px; y: 0px;
+                column-width: actions.column-w;
+                label: root.accept-label;
                 highlighted: root.active-button == 0;
                 selected => { root.button-hovered(0); }
                 activated => { root.accepted(); }
             }
-            if root.middle-label != "": PageButton {
-                label: root.middle-label; variant: ButtonVariant.small;
-                focus-on-hover: false;
-                hover-selects: false;
+            middle := PopupAction {
+                visible: root.middle-label != "";
+                x: actions.stacked ? 0px : first.width + actions.gap;
+                y: actions.stacked ? first.height + actions.row-gap : 0px;
+                column-width: actions.column-w;
+                label: root.middle-label;
                 highlighted: root.active-button == 1;
                 selected => { root.button-hovered(1); }
                 activated => { root.middle-activated(); }
             }
-            if root.cancel-label != "": PageButton {
-                label: root.cancel-label; variant: ButtonVariant.small;
-                focus-on-hover: false;
-                hover-selects: false;
+            last := PopupAction {
+                visible: root.cancel-label != "";
+                x: actions.width - self.width;
+                y: actions.stacked ? (middle.visible ? middle.y + middle.height : first.height) + actions.row-gap : 0px;
+                column-width: actions.column-w;
+                label: root.cancel-label;
                 highlighted: root.active-button == (root.middle-label != "" ? 2 : 1);
                 accept-sound: MenuSound.back;
                 selected => { root.button-hovered(root.middle-label != "" ? 2 : 1); }
                 activated => { root.cancelled(); }
+            }
+        }
+
+        // Grouped release-notes layout: fixed title, scrollable NEW / BUG FIXES body, optional footer,
+        // and fixed footer buttons so even eight max-length headlines never overflow at 1280x720.
+        Rectangle {
+            visible: root.has-notes;
+            x: root.notes-pad-x;
+            y: root.notes-pad-top;
+            width: root.notes-inner-w;
+            height: max(0px, root.height - root.notes-pad-top - root.notes-pad-bottom);
+            background: transparent;
+
+            notes-title-el := Text {
+                visible: root.has-notes && root.notes-title != "";
+                x: 0px;
+                y: 0px;
+                width: root.notes-inner-w;
+                text: root.notes-title;
+                font-family: Theme.font-family;
+                font-size: min(22px, max(16px, 2.2 * Theme.vh));
+                font-weight: 800;
+                letter-spacing: 0.08 * self.font-size;
+                color: Theme.bfe-text;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            if root.has-notes && root.notes-title != "": Rectangle {
+                x: 0px;
+                y: notes-title-el.preferred-height + root.notes-gap * 0.45;
+                width: root.notes-inner-w;
+                height: 1px;
+                background: Theme.bfe-tab-line;
+            }
+
+            Rectangle {
+                x: 0px;
+                y: root.notes-title-h;
+                width: root.notes-inner-w;
+                height: root.has-notes ? root.notes-scroll-h : 0px;
+                background: transparent;
+
+                notes-scroll := Flickable {
+                    x: 0px;
+                    y: 0px;
+                    width: max(40px, parent.width - 10px);
+                    height: parent.height;
+                    interactive: self.viewport-height > self.height + 0.5px;
+                    viewport-width: self.width;
+                    viewport-height: notes-list.preferred-height + 4px;
+                    notes-list := ReleaseNotesList {
+                        x: 0px;
+                        y: 0px;
+                        width: max(40px, notes-scroll.width - 4px);
+                        new-items: root.notes-new;
+                        fix-items: root.notes-fixes;
+                    }
+                }
+                if root.has-notes && notes-scroll.viewport-height > notes-scroll.height + 0.5px: ScrollThumb {
+                    x: parent.width - 10px;
+                    y: 0px;
+                    width: 10px;
+                    height: notes-scroll.height;
+                    thumb-x: 5px;
+                    min-thumb: 18px;
+                    content-height: notes-scroll.content-height;
+                    content-y: notes-scroll.content-y;
+                    scrolled(y) => { notes-scroll.content-y = y; }
+                }
+            }
+
+            if root.has-notes && root.notes-footer != "": Rectangle {
+                x: 0px;
+                y: root.notes-title-h + root.notes-scroll-h + root.notes-gap * 0.45;
+                width: root.notes-inner-w;
+                height: 1px;
+                background: Theme.bfe-row-line;
+            }
+            notes-footer-el := Text {
+                visible: root.has-notes && root.notes-footer != "";
+                x: 0px;
+                y: root.notes-title-h + root.notes-scroll-h + root.notes-gap * 0.9;
+                width: root.notes-inner-w;
+                text: root.notes-footer;
+                font-family: Theme.font-family;
+                font-size: min(14px, max(12px, 1.45 * Theme.vh));
+                font-weight: 500;
+                letter-spacing: 0.02 * self.font-size;
+                line-height-factor: 1.38 / Theme.font-natural-line;
+                color: Theme.bfe-text-dim;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+
+            if root.has-notes && root.accept-label != "": HorizontalLayout {
+                x: 0px;
+                y: root.notes-title-h + root.notes-scroll-h + root.notes-footer-h + root.notes-gap;
+                width: root.notes-inner-w;
+                height: Theme.button-small-height;
+                alignment: center;
+                spacing: 1.2 * Theme.vw;
+                PageButton {
+                    label: root.accept-label; variant: ButtonVariant.small;
+                    focus-on-hover: false;
+                    hover-selects: false;
+                    highlighted: root.active-button == 0;
+                    selected => { root.button-hovered(0); }
+                    activated => { root.accepted(); }
+                }
+                if root.middle-label != "": PageButton {
+                    label: root.middle-label; variant: ButtonVariant.small;
+                    focus-on-hover: false;
+                    hover-selects: false;
+                    highlighted: root.active-button == 1;
+                    selected => { root.button-hovered(1); }
+                    activated => { root.middle-activated(); }
+                }
+                if root.cancel-label != "": PageButton {
+                    label: root.cancel-label; variant: ButtonVariant.small;
+                    focus-on-hover: false;
+                    hover-selects: false;
+                    highlighted: root.active-button == (root.middle-label != "" ? 2 : 1);
+                    accept-sound: MenuSound.back;
+                    selected => { root.button-hovered(root.middle-label != "" ? 2 : 1); }
+                    activated => { root.cancelled(); }
+                }
             }
         }
     }

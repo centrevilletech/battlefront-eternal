@@ -235,40 +235,46 @@ export component PageToggle inherits Interaction {
     preferred-height: 28px;
     height: self.preferred-height;
     preferred-width: 2.9 * root.size + toggle-text.preferred-width;
-    opacity: root.visual-state == ControlState.disabled ? Theme.disabled-opacity : 1;
     activated => { root.checked = !root.checked; root.toggled(root.checked); }
     stepped(delta) => { root.checked = !root.checked; root.toggled(root.checked); Theme.sound-requested(MenuSound.accept); }
-    HorizontalLayout {
+    // One inner element carries the opacity so the compiler shares this component
+    // between its uses instead of copying it into each (an opacity on a component's
+    // own root forces a copy). The drawn parts keep their order.
+    Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        spacing: 0.5 * root.size;
-        alignment: start;
-        Rectangle {
-            width: 2.4 * root.size;
-            height: 1.3 * root.size;
-            y: (parent.height - self.height) / 2;
-            border-radius: 0.65 * root.size;
-            background: root.checked ? Theme.bfe-accent : rgba(255, 255, 255, 0.14);
-            border-width: root.visual-state == ControlState.focused ? 1px : 0px;
-            border-color: Theme.bfe-accent;
-            animate background { duration: Theme.tab-duration; }
+        opacity: root.visual-state == ControlState.disabled ? Theme.disabled-opacity : 1;
+        HorizontalLayout {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            spacing: 0.5 * root.size;
+            alignment: start;
             Rectangle {
-                x: (root.checked ? 1.25 : 0.15) * root.size;
-                y: 0.15 * root.size;
-                width: root.size;
-                height: root.size;
-                border-radius: 0.5 * root.size;
-                background: Theme.bfe-text;
-                animate x { duration: Theme.tab-duration; easing: cubic-bezier(0.2, 0.8, 0.2, 1.3); }
+                width: 2.4 * root.size;
+                height: 1.3 * root.size;
+                y: (parent.height - self.height) / 2;
+                border-radius: 0.65 * root.size;
+                background: root.checked ? Theme.bfe-accent : rgba(255, 255, 255, 0.14);
+                border-width: root.visual-state == ControlState.focused ? 1px : 0px;
+                border-color: Theme.bfe-accent;
+                animate background { duration: Theme.tab-duration; }
+                Rectangle {
+                    x: (root.checked ? 1.25 : 0.15) * root.size;
+                    y: 0.15 * root.size;
+                    width: root.size;
+                    height: root.size;
+                    border-radius: 0.5 * root.size;
+                    background: Theme.bfe-text;
+                    animate x { duration: Theme.tab-duration; easing: cubic-bezier(0.2, 0.8, 0.2, 1.3); }
+                }
             }
-        }
-        toggle-text := Text {
-            text: Theme.upper(root.label);
-            font-family: Theme.font-family;
-            font-size: root.size;
-            font-weight: 700;
-            letter-spacing: 0.12 * self.font-size;
-            color: root.active ? Theme.bfe-text : Theme.bfe-text-dim;
-            vertical-alignment: center;
+            toggle-text := Text {
+                text: Theme.upper(root.label);
+                font-family: Theme.font-family;
+                font-size: root.size;
+                font-weight: 700;
+                letter-spacing: 0.12 * self.font-size;
+                color: root.active ? Theme.bfe-text : Theme.bfe-text-dim;
+                vertical-alignment: center;
+            }
         }
     }
 }
