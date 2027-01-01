@@ -49,7 +49,8 @@ BFE_CI_STRICT_FMT="${BFE_CI_STRICT_FMT:-0}"
 alsa_conf="$(mktemp "${TMPDIR:-/tmp}/bfe-alsa-null.XXXXXX")"
 smoke_tmp="$(mktemp -d "${TMPDIR:-/tmp}/bfe-ci-smoke.XXXXXX")"
 python_pid=""
-trap 'stop_watching_memory; [[ -z "${python_pid}" ]] || kill "${python_pid}" 2>/dev/null; rm -rf "${alsa_conf}" "${smoke_tmp}"' EXIT
+script_pid=""
+trap 'stop_watching_memory; for pid in ${python_pid} ${script_pid}; do kill "${pid}" 2>/dev/null; done; rm -rf "${alsa_conf}" "${smoke_tmp}"' EXIT
 
 # The Python tests need no Rust build: they run from the start, beside the cargo steps, on two
 # cores (each test module in a process of its own), and their result is read at the end.
@@ -160,6 +161,18 @@ if wants clippy; then
     "${pre_hygiene_crates[@]}"
 fi
 
+# The script runtime must give the same bits with the optimizer on: its tests run in
+# release as well (exceptional arithmetic, the differential corpus, hostile bounds). The
+# release build shares nothing with the determinism check, so it runs beside it, in a build
+# folder of its own (one build folder takes one cargo at a time).
+if wants determinism && [[ -f "rust/bfe-script/Cargo.toml" ]]; then
+  echo "==> Step 3b (in the background): bfe-script tests in release"
+  CARGO_TARGET_DIR="rust/target/script-release" \
+    cargo test --manifest-path "${manifest}" --locked --release -p bfe-script \
+    >"${smoke_tmp}/script-release.log" 2>&1 &
+  script_pid=$!
+fi
+
 if wants determinism; then
   policy_base="$(bash build/ci/policy-base.sh)"
   echo "==> Step 2c: determinism budget of the simulation (build/ci/determinism-budget.json)"
@@ -255,11 +268,16 @@ if ! wants determinism; then
   exit 0
 fi
 
-# The script runtime must give the same bits with the optimizer on: its tests run in
-# release as well (exceptional arithmetic, the differential corpus, hostile bounds).
-if [[ -f "rust/bfe-script/Cargo.toml" ]]; then
-  echo "==> Step 3b: bfe-script tests in release"
-  cargo test --manifest-path "${manifest}" --locked --release -p bfe-script
+if [[ -n "${script_pid}" ]]; then
+  echo "==> Step 3b: bfe-script tests in release (started beside step 2c)"
+  script_status=0
+  wait "${script_pid}" || script_status=$?
+  script_pid=""
+  cat "${smoke_tmp}/script-release.log"
+  if [[ "${script_status}" -ne 0 ]]; then
+    echo "error: the bfe-script release tests failed (exit ${script_status})" >&2
+    exit 1
+  fi
 fi
 
 echo "==> Step 5: Dedicated server startup smoke"
