@@ -953,6 +953,20 @@ fn visor_radar_keeps_pins_and_flashes_and_the_full_map_keeps_names() {
 }
 
 #[test]
+fn classic_player_tags_keep_other_scripts_and_their_marks() {
+    let mut h = model();
+    h.fonts[1].glyphs.insert(b'?' as u16, Glyph {
+        page: 301, advance: 9., bounds: [0., 0., 8., 15.], uv: UV,
+    });
+    h.fonts[1].complete(302, 600, 1.);
+    let tag = NameTag { name: "戦한ที่Ж", at: [0.5, 0.4], friendly: true, pinned: false, alpha: 1. };
+    h.build_with_names(0, &[tag]);
+    let quads = |page| h.batch.draws.iter().filter(|d| d.texture == page).map(|d| d.count / 6).sum::<usize>();
+    assert_eq!(quads(302), 8, "four clusters and their shadows");
+    assert_eq!(quads(301), 0, "no replacement characters");
+}
+
+#[test]
 fn player_tags_use_the_classic_font_and_stop_with_the_combat_hud() {
     let mut h = model();
     h.batch.track_anchors = true;

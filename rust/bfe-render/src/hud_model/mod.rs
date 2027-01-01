@@ -886,10 +886,21 @@ impl HudModel {
             // Leave the entire ink box and its one-pixel shadow above the marker.
             let mut upper = 0_f64;
             let mut lower = (font.height * scale).ceil();
+            let mut extended = false;
             for ch in tag.name.chars().filter(|c| !c.is_control()).take(32) {
-                let code = u16::try_from(ch as u32).ok()
-                    .filter(|code| font.glyphs.contains_key(code))
-                    .unwrap_or(u16::from(b'?'));
+                // The 64-unit label holds all 32 characters, including surrogate pairs.
+                let units = ch.encode_utf16(&mut label.chars[label.len..]);
+                let code = if units.len() == 1 && font.glyphs.contains_key(&units[0]) {
+                    units[0]
+                } else if font.writes(units, 0) {
+                    extended = true;
+                    label.len += units.len();
+                    continue;
+                } else if bfe_text::joins(ch) {
+                    continue;
+                } else {
+                    u16::from(b'?')
+                };
                 if let Some(glyph) = font.glyphs.get(&code) {
                     let [_, start, _, end] = glyph.scaled_bounds(scale);
                     upper = upper.min(start);
@@ -897,6 +908,13 @@ impl HudModel {
                 }
                 label.chars[label.len] = code;
                 label.len += 1;
+            }
+            if extended || bfe_text::needed_letter() != 0 {
+                let unit = font.own.map_or(1., |own| own.unit);
+                font.layout([0.; 2], label.text(), 0, scale, 1., unit, |_, [_, start, _, end]| {
+                    upper = upper.min(start);
+                    lower = lower.max(end);
+                });
             }
             let width = font.width(label.text(), scale, 1.);
             let line = lower - upper + 2.;
