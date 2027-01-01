@@ -3624,6 +3624,7 @@ impl Scene {
                     .and_then(|(id, generation)| resources.drawn_feet(id, generation)),
             };
             resources.cameras.arms_close = resources.first_person.arms_close(receiver.own.class);
+            resources.cameras.arms_bazooka = resources.first_person.drawn_is_bazooka(&resources.units);
             let cue = resources.cameras.frame(
                 receiver,
                 replay,
@@ -4429,11 +4430,11 @@ impl Scene {
         }
         if let Some(online)=&self.online{let (view_records,view_bones)=(self.infantry.append)(&self.infantry,online,&mut self.bridge);if component==Component::All{crate::app::bench::drawn_arms(&self.bridge,view_records);}if view_records!=0{
                 // Graphics.render gives the view camera the drawn camera's own
-                // field of view and aspect each frame (near 0.3, far 10), so the
+                // field of view and aspect each frame (far 10), so the
                 // arms narrow with the first-person lens instead of keeping 60 degrees.
                 // The player's on-foot field of view widens the scene only: the arms
                 // keep the class's own angle unless the player chose to scale them too.
-                // A setting of his own also brings the near plane to the eye (`Arms::whole`).
+                // A drawn whole view brings the near plane to the eye (`Arms::whole`).
                 let mut projection = Matrix4::default();
                 let arms = online.cameras.arms;
                 let near = arms.near();

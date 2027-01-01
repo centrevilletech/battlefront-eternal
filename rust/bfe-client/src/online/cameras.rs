@@ -67,6 +67,8 @@ pub struct Cameras {
     pub arms: Arms,
     /// The open ends of the player's arms can be closed (`graphics/actors/sleeve.rs`).
     pub arms_close: bool,
+    /// The drawn weapon is held like a launcher, its rear against the eye.
+    pub arms_bazooka: bool,
     /// The hull and the turret the player sits in this frame.
     pub mounted: [Option<usize>; 2],
     killer: Option<(u32, u32, i32)>,
@@ -229,6 +231,7 @@ impl Cameras {
             weapon_scales: false,
             arms: Arms::OWN,
             arms_close: false,
+            arms_bazooka: false,
             mounted: [None; 2],
             killer: None,
             killer_tick: f64::NEG_INFINITY,
@@ -668,7 +671,7 @@ impl Cameras {
         self.owner.set_responsive_remote(prediction.recon.is_some());
         self.owner.set_authored_pilot_chase(true);
         self.owner.set_lens(self.lens);
-        self.arms = if self.eye_view { self.lens.arms(self.weapon_scales, self.arms_close) } else { Arms::OWN };
+        self.arms = if self.eye_view { self.lens.arms(self.weapon_scales, self.arms_close, self.arms_bazooka) } else { Arms::OWN };
         let open = chair_gun.is_some() && receiver.own.alive;
         let mut queries = Queries { collision: self.collision.clone(), world: self.world, ignored, open };
         self.owner.frame::<V8, _>(&mut queries);
@@ -1030,6 +1033,7 @@ mod mounted_tests {
             weapon_scales: false,
             arms: Arms::OWN,
             arms_close: false,
+            arms_bazooka: false,
             mounted: [None; 2],
             killer: None,
             killer_tick: f64::NEG_INFINITY,

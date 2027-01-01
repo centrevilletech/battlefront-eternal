@@ -43,7 +43,7 @@ impl Prepared {
                             admission
                                 .second
                                 .as_ref()
-                                .map_or((0, 0), |v| v.arms.append(bridge, online.cameras.arms.whole))
+                                .map_or((0, 0), |v| v.arms.append(bridge, online.cameras.arms.sleeves))
                         },
                         second: Some(Box::new(second)),
                     },
@@ -96,7 +96,7 @@ impl Admission {
         Self {
             poll: |_, world, receiver, now| world.poll_publications(receiver, now),
             present: Scene::present_classic,
-            append: |_, online, bridge| online.first_person.append(&online.units, bridge, online.cameras.arms.whole),
+            append: |_, online, bridge| online.first_person.append(&online.units, bridge, online.cameras.arms.sleeves),
             second: None,
         }
     }

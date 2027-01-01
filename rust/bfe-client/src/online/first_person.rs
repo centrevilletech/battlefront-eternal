@@ -228,6 +228,13 @@ impl Views {
     pub(crate) fn arms_close(&self, class: usize) -> bool {
         self.views.iter().any(|view| view.closes && view.classes.contains(&class))
     }
+    /// Whether the weapon in the hand is held like a launcher. Reads the same
+    /// shown index the drawn model follows, so the two change together.
+    pub(crate) fn drawn_is_bazooka(&self, units: &Units) -> bool {
+        self.banks
+            .get(units.input[f::FIRST_PERSON_SHOWN] as usize)
+            .is_some_and(|bank| bank == "bazooka")
+    }
     /// Where the view's hand (hp_weapons) is in the units' node bank, while
     /// a class with a view is played.
     pub fn hand_node(&self, units: &Units) -> Option<usize> {
@@ -425,8 +432,8 @@ impl Views {
     // Their matrices are already in the units node bank, so submission only
     // copies prepared model rows. They cannot consume the world pass's live
     // hull budget or overwrite a later transparent effect's instance data.
-    // `whole`: the view is not the game's own, so the arms' open ends are closed.
-    pub fn append(&self, units: &Units, bridge: &mut Bridge, whole: bool) -> (usize, usize) {
+    // `sleeves`: the view is not the game's own, so the arms' open ends are closed.
+    pub fn append(&self, units: &Units, bridge: &mut Bridge, sleeves: bool) -> (usize, usize) {
         if let Some(drawn) = cockpits::append(&self.cockpits, bridge, self.look) {
             return drawn;
         }
@@ -454,7 +461,7 @@ impl Views {
             (records, bones) = model.append_look(bridge, &matrix, records, bones, Some(self.look));
         }
         // A headset closes the ends itself, from its own tracked shoulders.
-        if whole && !bridge.actors.stereo() {
+        if sleeves && !bridge.actors.stereo() {
             for end in &view.ends {
                 if records == draw::MAX_RECORDS || bones + Cuff::JOINTS > draw::MAX_BONES {
                     bridge.r.instances.overflow.note_record_drop(1);

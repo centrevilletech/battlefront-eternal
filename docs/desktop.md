@@ -1291,10 +1291,11 @@ picture. **Options > Video** holds four settings:
 **Whole weapons at every angle after Preview 508.** With a FIELD OF VIEW other
 than 81, first person draws the parts of a weapon that are nearest your eye
 (a rifle's stock, a launcher's rear), which the games' own picture leaves out,
-and closes the arms where their models end. With WEAPON FOLLOWS FIELD OF VIEW
-on, a wider angle therefore shows the whole weapon in both renderers. Arms
-whose models cannot be closed keep their own angle when the view widens. At 81
-the picture is the original's.
+and closes the arms where their models end. A launcher or a chaingun is drawn
+whole at 81 too, because a wide window already cuts its rear there; every
+other weapon at 81 keeps the original's picture. With WEAPON FOLLOWS FIELD OF
+VIEW on, a wider angle therefore shows the whole weapon in both renderers.
+Arms whose models cannot be closed keep their own angle when the view widens.
 
 A profile that never changes them stores none of them in
 `player-settings.json`.

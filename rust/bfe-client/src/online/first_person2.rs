@@ -2519,6 +2519,11 @@ impl Views {
         self.classes.get(class).copied().flatten().is_some_and(|binding| self.rigs[binding.rig].closes)
     }
 
+    /// Whether the weapon in the hand is held like a launcher.
+    pub(crate) fn drawn_is_bazooka(&self) -> bool {
+        self.weapons.get(self.drawn_weapon).is_some_and(|weapon| weapon.set == SET_BAZOOKA)
+    }
+
     pub fn is_visible(&self) -> bool {
         self.enabled && self.rendered && self.active_class.is_some()
     }
@@ -3410,8 +3415,8 @@ impl Views {
     }
 
     /// Submit the active cockpit or infantry arms and weapon to the view pass.
-    /// `whole`: the view is not the game's own, so the arms' open ends are closed.
-    pub fn append(&self, bridge: &mut Bridge, whole: bool) -> (usize, usize) {
+    /// `sleeves`: the view is not the game's own, so the arms' open ends are closed.
+    pub fn append(&self, bridge: &mut Bridge, sleeves: bool) -> (usize, usize) {
         let cockpit = self.cockpits.current();
         if cockpit.is_none() && !self.is_visible() {
             return (0, 0);
@@ -3477,7 +3482,7 @@ impl Views {
         }
 
         // A headset closes the ends itself, from its own tracked shoulders.
-        if whole && !bridge.actors.stereo() {
+        if sleeves && !bridge.actors.stereo() {
             let base_id = rig.parts.len() + self.weapons.get(weapon_idx).map_or(0, |w| w.parts.len());
             for (i, end) in rig.ends.iter().enumerate().filter(|(_, end)| end.at < self.world_mat.len()) {
                 if bones + Cuff::JOINTS > draw::MAX_BONES {
