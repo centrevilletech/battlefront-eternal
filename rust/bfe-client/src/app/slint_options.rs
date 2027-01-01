@@ -417,6 +417,7 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
                         id: item.id.as_str().into(),
                         label: told(&item.label).into(),
                         value_text: match item.id.as_str() {
+                            "pad.device" => item.value_text.as_str().into(),
                             id if id.starts_with("speaker-") => caption_in("SPEAKER", &item.value_text).into(),
                             "rendering" => in_parts(&item.value_text),
                             _ => value_caption(&item.value_text, caption),
@@ -507,8 +508,10 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
         sync_rows(&models.tabs, &tabs_vec);
         model.set_active_tab(active_tab.into());
         model.set_selected_tab(selected_tab);
-        let heading = match controls_heading.strip_prefix("BUTTONS: ") {
-            Some(device) => say!("BUTTONS: {device}", device = caption(device)),
+        // Only the heading belongs to the menu. The pad supplies its own name.
+        let buttons = "BUTTONS: {device}";
+        let heading = match controls_heading.strip_prefix(buttons.trim_end_matches("{device}")) {
+            Some(device) => bfe_render::hud_model2::message::message(buttons, &[("device", &device)]),
             None => told(&controls_heading),
         };
         model.set_controls_heading(heading.into());

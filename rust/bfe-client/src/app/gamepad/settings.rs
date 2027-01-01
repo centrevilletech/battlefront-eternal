@@ -264,7 +264,7 @@ pub(super) fn hint_texts(profile: &Profile, face: Face, craft_entry: Option<&str
 pub(super) fn device(face: Option<Face>, name: &str, path: Option<&str>) -> String {
     let words = device_words(face, name);
     match path {
-        Some(path) if face.is_some() => format!("{words}, {path}"),
+        Some(path) if face.is_some() => format!("{words}, {}", crate::app::text_language::caption(path)),
         _ => words,
     }
 }
@@ -274,14 +274,13 @@ fn device_words(face: Option<Face>, name: &str) -> String {
     if face.is_some() && !name.is_empty() {
         return name.to_uppercase();
     }
-    match face {
+    crate::app::text_language::caption(match face {
         None => "NONE CONNECTED",
         Some(Face::Xbox) => "XBOX LAYOUT",
         Some(Face::PlayStation) => "PLAYSTATION LAYOUT",
         Some(Face::Nintendo) => "NINTENDO LAYOUT",
         Some(Face::Generic) => "CONNECTED",
-    }
-    .into()
+    }).into()
 }
 
 /// What the two Options pages show for `family`'s seat `tab`, named for `face` (the pad's
@@ -498,6 +497,9 @@ mod tests {
     #[test]
     fn pad_hints_follow_the_display_language_without_a_mission_table() {
         crate::app::text_language::in_german(|| {
+            assert_eq!(device(None, "", None), "KEIN CONTROLLER VERBUNDEN");
+            assert_eq!(device(Some(Face::Xbox), "", None), "XBOX-BELEGUNG");
+            assert_eq!(device(Some(Face::PlayStation), "SPACE", Some("DIRECT")), "SPACE, DIREKT");
             let hints = hint_texts(&Profile::default(), Face::Xbox, None);
             assert!(hints[1].contains("[L-Stick]"), "{}", hints[1]);
             assert_eq!(hints[5], "Ein-/Aussteigen: [Y]");
