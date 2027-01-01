@@ -25,6 +25,10 @@ on:
         required: false
         type: string
         default: ""
+      arm64_outliner_trial:
+        description: "On a full run, also measure the ARM64 client with LLVM machine outlining disabled"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -191,6 +195,20 @@ jobs:
       - name: Run release app on ARM64 llvmpipe
         if: ${{ matrix.mode != 'tests' }}
         run: python3 tools/platform-smoke-native.py --client-bin rust/target/release/bfe-client --output-dir platform-smoke-linux-arm64
+
+      # The ordinary release smoke above always runs. Compare a second client
+      # on the same runner only when requested, keeping the extra swap.
+      - name: Compare ARM64 client code generation
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.arm64_outliner_trial && matrix.mode == 'app' }}
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "true"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+          BFE_CI_MEMORY_SECONDS: "15"
+        run: |
+          . build/ci/memory.sh
+          watch_memory .
+          trap stop_watching_memory EXIT
+          python3 build/ci/arm64_outliner_trial.py
 
       - name: Upload ARM64 app smoke PNGs and logs
         if: ${{ !cancelled() && matrix.mode != 'tests' }}
