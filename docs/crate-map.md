@@ -32,10 +32,10 @@ layer or the layers above it in this list, never on a layer below it:
 
 ```text
  Foundations  v8math  jsrt  three  bfe-wide  bfe-family  bfe-storage
-              bfe-transport  basis-transcode  bfe-ui  sim-gen  bfe-vectorize
+              bfe-text  bfe-transport  basis-transcode  bfe-ui  sim-gen  bfe-vectorize
       |
  Data and     content  bfe-script  bfe-pose  audio  audio-decode
- kernels      audio-control  bfe-environment  bfe-text  bfe-render
+ kernels      audio-control  bfe-environment  bfe-render
       |
  Simulation   bfe-presentation  sim
       |
@@ -62,7 +62,9 @@ audio              -> v8math
 audio-decode       -> v8math
 audio-control      -> bfe-family, v8math
 bfe-environment    -> jsrt, three, v8math
-bfe-render         -> bfe-text, three, v8math, jsrt
+bfe-text           -> bfe-family
+bfe-ui             -> bfe-family, bfe-text
+bfe-render         -> bfe-family, bfe-text, three, v8math, jsrt
 bfe-fsr            -> bfe-upscale
 bfe-metalfx        -> bfe-upscale
 bfe-xess           -> bfe-upscale
@@ -193,8 +195,8 @@ Serves both games.
 
 **`bfe-ui`** owns the Slint pages and components of the front end's own look
 (`ui/screens/*.slint`, `ui/components/*.slint`, `ui/theme.slint`). It holds
-no game state; screens bind their Rust models to it. It depends on no
-workspace crate. Serves both games.
+no game state; screens bind their Rust models to it. It depends
+only on `bfe-family` and `bfe-text`. Serves both games.
 
 **`sim-gen`** owns the simulation store's code generator. `sim`'s build
 script calls it to write the `gen` module from `rust/sim/schema/*.json` into
@@ -336,7 +338,7 @@ simulation. Tests are in `src/`. Serves both games. See [menus.md](menus.md).
 **`bfe-text`** draws and measures text in every display language for the menus
 and both games' battle HUDs: the typefaces beside Saira, one texture of glyphs
 drawn when a text first needs them, upper and lower case by language, and line
-breaks in Thai, Chinese and Japanese. It has no workspace dependencies. Tests:
+breaks in Thai, Chinese and Japanese. It depends only on `bfe-family`. Tests:
 `rust/bfe-text/tests/`. Serves both games. See [hud.md](hud.md).
 
 **`bfe-battle-ui`** owns the screens over a battle: the spawn screen
