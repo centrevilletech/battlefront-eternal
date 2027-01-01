@@ -3,6 +3,66 @@ import { PageTitle, PageBrand } from "typography.slint";
 import { PageButton, ButtonVariant } from "button.slint";
 import { Motion, MotionClock, MotionRole } from "../motion.slint";
 
+// The bottom buttons of a ScreenFrame. Screens put their body in the frame, so each screen gets
+// its own copy of the frame; keeping the buttons in this separate component lets every copy
+// share them.
+component ScreenFoot inherits Rectangle {
+    in property <string> left-label;
+    in property <string> middle-label;
+    in property <string> right-label;
+    in property <bool> right-disabled;
+    in property <bool> left-highlighted;
+    in property <bool> middle-highlighted;
+    in property <bool> right-highlighted;
+    in property <bool> footer-focus-on-hover;
+    in property <bool> middle-leaving;
+    in property <length> frame-width;
+    // The frame's move (its clock's `made`), for buttons that stay put across it.
+    in property <int> made;
+    callback left-activated();
+    callback middle-activated();
+    callback right-activated();
+    callback left-selected();
+    callback middle-selected();
+    callback right-selected();
+    if root.left-label != "": PageButton {
+        x: Theme.bfe-edge;
+        y: root.height - Theme.footer-bottom - self.height;
+        label: root.left-label; variant: ButtonVariant.small;
+        motion-role: MotionRole.foot;
+        motion-steady: Motion.steady(root.made, 0, root.left-label);
+        focus-on-hover: root.footer-focus-on-hover;
+        highlighted: root.left-highlighted;
+        accept-sound: MenuSound.exit;
+        selected => { root.left-selected(); }
+        activated => { root.left-activated(); }
+    }
+    if root.middle-label != "": PageButton {
+        x: (root.width - self.width) / 2;
+        y: root.height - Theme.footer-bottom - self.height;
+        label: root.middle-label; variant: ButtonVariant.small;
+        motion-role: MotionRole.foot;
+        motion-steady: Motion.steady(root.made, 1, root.middle-label);
+        motion-leaving: root.middle-leaving;
+        focus-on-hover: root.footer-focus-on-hover;
+        highlighted: root.middle-highlighted;
+        selected => { root.middle-selected(); }
+        activated => { root.middle-activated(); }
+    }
+    if root.right-label != "": PageButton {
+        x: (root.width + root.frame-width) / 2 - self.width;
+        y: root.height - Theme.footer-bottom - self.height;
+        label: root.right-label; variant: ButtonVariant.small;
+        motion-role: MotionRole.foot;
+        motion-steady: Motion.steady(root.made, 2, root.right-label);
+        disabled: root.right-disabled;
+        focus-on-hover: root.footer-focus-on-hover;
+        highlighted: root.right-highlighted;
+        selected => { root.right-selected(); }
+        activated => { root.right-activated(); }
+    }
+}
+
 export enum ScreenLayout { regular, options, rows, home, wide }
 // Head, body and foot share the same frame edges, except BACK, which stays under the
 // brand at the page edge, so it does not move when a page has a narrower body. A screen binds its model
@@ -96,40 +156,24 @@ export component ScreenFrame inherits Rectangle {
             @children
         }
     }
-    if root.left-label != "": PageButton {
-        x: Theme.bfe-edge;
-        y: root.height - Theme.footer-bottom - self.height;
-        label: root.left-label; variant: ButtonVariant.small;
-        motion-role: MotionRole.foot;
-        motion-steady: Motion.steady(clock.made, 0, root.left-label);
-        focus-on-hover: root.footer-focus-on-hover;
-        highlighted: root.left-highlighted;
-        accept-sound: MenuSound.exit;
-        selected => { root.left-selected(); }
-        activated => { root.left-activated(); }
-    }
-    if root.middle-label != "": PageButton {
-        x: (root.width - self.width) / 2;
-        y: root.height - Theme.footer-bottom - self.height;
-        label: root.middle-label; variant: ButtonVariant.small;
-        motion-role: MotionRole.foot;
-        motion-steady: Motion.steady(clock.made, 1, root.middle-label);
-        motion-leaving: root.middle-leaving;
-        focus-on-hover: root.footer-focus-on-hover;
-        highlighted: root.middle-highlighted;
-        selected => { root.middle-selected(); }
-        activated => { root.middle-activated(); }
-    }
-    if root.right-label != "": PageButton {
-        x: (root.width + root.frame-width) / 2 - self.width;
-        y: root.height - Theme.footer-bottom - self.height;
-        label: root.right-label; variant: ButtonVariant.small;
-        motion-role: MotionRole.foot;
-        motion-steady: Motion.steady(clock.made, 2, root.right-label);
-        disabled: root.right-disabled;
-        focus-on-hover: root.footer-focus-on-hover;
-        highlighted: root.right-highlighted;
-        selected => { root.right-selected(); }
-        activated => { root.right-activated(); }
+    ScreenFoot {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        left-label: root.left-label;
+        middle-label: root.middle-label;
+        right-label: root.right-label;
+        right-disabled: root.right-disabled;
+        left-highlighted: root.left-highlighted;
+        middle-highlighted: root.middle-highlighted;
+        right-highlighted: root.right-highlighted;
+        footer-focus-on-hover: root.footer-focus-on-hover;
+        middle-leaving: root.middle-leaving;
+        frame-width: root.frame-width;
+        made: clock.made;
+        left-selected => { root.left-selected(); }
+        middle-selected => { root.middle-selected(); }
+        right-selected => { root.right-selected(); }
+        left-activated => { root.left-activated(); }
+        middle-activated => { root.middle-activated(); }
+        right-activated => { root.right-activated(); }
     }
 }
