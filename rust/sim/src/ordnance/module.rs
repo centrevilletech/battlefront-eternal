@@ -17,6 +17,25 @@ const TURRET_MASK: u8 = bfe_content::collision::mask::SOLDIER | bfe_content::col
 
 pub(crate) const SWBF2_ORDNANCE_TUNING_EXPORT: &str = "ord_swbf2_tuning";
 
+#[derive(Clone, Copy)]
+enum GrenadeCarrier {
+    Vehicle { hull: Ref<Vehicle>, generation: f64 },
+    Body { kernel: u32 },
+}
+
+/// A resting grenade held on a vehicle, moving prop, door or destructible building.
+/// A replacement life of the same vehicle slot never inherits an earlier grenade.
+#[derive(Clone, Copy)]
+struct AttachedGrenade {
+    grenade: Ref<Grenade>,
+    carrier: GrenadeCarrier,
+    point: Vec3,
+    rotation: [f64; 4],
+    last_matrix: [f64; 16],
+    moved: bool,
+    ride: bool,
+}
+
 /// Ordnance and Items retain independent water bits beside their definition
 /// bank. A Cx borrows definitions only for its invocation; no sibling field
 /// address becomes an identity or a retained link between owners.
@@ -24,6 +43,7 @@ pub(crate) struct OrdnanceOwnerState {
     defs: Option<Defs>,
     water: [bool; 2],
     round_ages: Vec<f64>,
+    attached: Vec<AttachedGrenade>,
     /// The live 2005 auto turrets' aim and salvo state, beside their items.
     pub(crate) turrets: Vec<crate::items::TurretState>,
     /// Sequence counter and bounded ring of refused 2005 auto turret throws
@@ -37,10 +57,15 @@ impl OrdnanceOwnerState {
             defs: None,
             water: [false; 2],
             round_ages: Vec::new(),
+            attached: Vec::new(),
             turrets: Vec::new(),
             deploy_refused_seq: 0,
             deploy_refused: Vec::new(),
         }
+    }
+
+    pub(crate) fn is_grenade_attached(&self, grenade: Ref<Grenade>) -> bool {
+        self.attached.iter().any(|a| a.grenade == grenade)
     }
 }
 
@@ -206,6 +231,9 @@ pub(crate) fn call_fields<const N: usize>(calls: &Calls, strings: &Strings) -> [
 }
 
 pub(crate) fn ord_def_in(w: &mut crate::world::owner::World, id: u32) {
+    if w.ordnance.attached.capacity() < 64 {
+        w.ordnance.attached.reserve(64 - w.ordnance.attached.len());
+    }
     let s = &mut w.sim;
     let fields: [Field; 19] = call_fields(&s.calls, &s.strings);
     let def = OrdnanceDef::read(|name| fields[OrdnanceDef::FIELDS.iter().position(|f| *f == name).expect("an ordnance field")].clone());
@@ -255,10 +283,158 @@ pub fn ord_args_words(which: u32) -> u32 {
     }) as u32
 }
 
+fn matrix_rotation(elements: &[f64; 16]) -> Option<[f64; 4]> {
+    let m = three::Matrix4 { elements: *elements };
+    if m.determinant() == 0.0 {
+        return None;
+    }
+    let mut pos = three::Vector3::default();
+    let mut q = three::Quaternion::default();
+    let mut scale = three::Vector3::default();
+    m.decompose(&mut pos, &mut q, &mut scale);
+    let n = v8math::hypot_n(&[q.x, q.y, q.z, q.w]);
+    if !n.is_finite() || n < 1e-8 {
+        return None;
+    }
+    Some([q.x / n, q.y / n, q.z / n, q.w / n])
+}
+
+fn normalize_quat(q: [f64; 4]) -> [f64; 4] {
+    let n = v8math::hypot_n(&q);
+    if n.is_finite() && n > 1e-8 {
+        [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
+fn record_attachment(list: &mut Vec<AttachedGrenade>, entry: AttachedGrenade) {
+    if let Some(existing) = list.iter_mut().find(|a| a.grenade == entry.grenade) {
+        *existing = entry;
+    } else {
+        list.push(entry);
+    }
+}
+
+fn attach_grenade_in(world: &mut crate::world::owner::World, grenade: Ref<Grenade>, body: Ref<Body>, ride: bool) {
+    let Some((g_pos, g_quat)) = world.sim.store.grenade.get(grenade).map(|g| (g.position, g.quaternion)) else { return };
+    if ride && crate::space::is_craft_body_in(world, body) {
+        crate::space::attach_grenade(world, grenade, body);
+        return;
+    }
+    if crate::units::f3::active_in(&world.units) {
+        if let Some(hull) = crate::units::f3_hulls::hull_of_in(world, body) {
+            let Some((generation, matrix)) = world.sim.store.vehicle.get(hull).filter(|v| v.alive).map(|v| (v.target_generation, v.matrix)) else {
+                return;
+            };
+            let Some([qx, qy, qz, qw]) = matrix_rotation(&matrix) else { return };
+            let mut inverse = three::Matrix4 { elements: matrix };
+            inverse.invert();
+            let point = crate::collision::apply_matrix4(&inverse.elements, g_pos);
+            let rotation = normalize_quat(super::math::multiply([-qx, -qy, -qz, qw], g_quat));
+            record_attachment(&mut world.ordnance.attached, AttachedGrenade {
+                grenade,
+                carrier: GrenadeCarrier::Vehicle { hull, generation },
+                point,
+                rotation,
+                last_matrix: matrix,
+                moved: false,
+                ride,
+            });
+            return;
+        }
+    }
+    let Some(kernel) = world.fleet.collision.as_ref().and_then(|c| c.kernel_of(body)) else { return };
+    let Some((moving, prop, matrix, inverse)) = world.collision.state.bodies.get(kernel as usize)
+        .map(|b| (b.moving, b.prop, b.matrix, b.inverse))
+    else {
+        return;
+    };
+    if !ride && !moving {
+        return;
+    }
+    let Some([qx, qy, qz, qw]) = matrix_rotation(&matrix) else { return };
+    let point = crate::collision::apply_matrix4(&inverse, g_pos);
+    let rotation = normalize_quat(super::math::multiply([-qx, -qy, -qz, qw], g_quat));
+    record_attachment(&mut world.ordnance.attached, AttachedGrenade {
+        grenade,
+        carrier: GrenadeCarrier::Body { kernel },
+        point,
+        rotation,
+        last_matrix: matrix,
+        moved: false,
+        ride: ride || prop,
+    });
+}
+
+fn carry_grenades_in(w: &mut crate::world::owner::World, dt: f64) {
+    if w.ordnance.attached.is_empty() {
+        return;
+    }
+    let mut attached = std::mem::take(&mut w.ordnance.attached);
+    attached.retain_mut(|a| {
+        let Some(g_pos) = w.sim.store.grenade.get(a.grenade)
+            .filter(|g| g.gone != Some(true) && g.resting)
+            .map(|g| g.position)
+        else {
+            return false;
+        };
+        let matrix = match a.carrier {
+            GrenadeCarrier::Vehicle { hull, generation } => w.sim.store.vehicle.get(hull)
+                .filter(|v| v.alive && v.target_generation == generation)
+                .map(|v| v.matrix),
+            GrenadeCarrier::Body { kernel } => crate::battle::ground_anims::body_active(w, kernel)
+                .then(|| w.collision.state.bodies.get(kernel as usize).map(|b| b.matrix))
+                .flatten(),
+        };
+        let Some(g) = w.sim.store.grenade.get_mut(a.grenade) else { return false };
+        let Some(matrix) = matrix else {
+            g.resting = false;
+            g.slow = 0.0;
+            return false;
+        };
+        // Stationary carriers keep the grenade bit-identical (no matrix round-trip drift).
+        if matrix == a.last_matrix {
+            if a.moved {
+                a.moved = false;
+                g.previous = g.position;
+                g.velocity = [0.0, 0.0, 0.0];
+            }
+            return true;
+        }
+        a.last_matrix = matrix;
+        let new_pos = crate::collision::apply_matrix4(&matrix, a.point);
+        if !a.ride {
+            if super::math::length_sq(super::math::sub(new_pos, g_pos)) > 0.05 * 0.05 {
+                g.resting = false;
+                g.slow = 0.0;
+                g.velocity = [0.0, 0.0, 0.0];
+                return false;
+            }
+            return true;
+        }
+        let Some(rot) = matrix_rotation(&matrix) else {
+            g.resting = false;
+            g.slow = 0.0;
+            return false;
+        };
+        a.moved = true;
+        g.previous = g.position;
+        g.position = new_pos;
+        g.quaternion = normalize_quat(super::math::multiply(rot, a.rotation));
+        if dt > 0.0 {
+            g.velocity = super::math::divide(super::math::sub(g.position, g.previous), dt);
+        }
+        true
+    });
+    w.ordnance.attached = attached;
+}
+
 pub(crate) fn ord_update_in(w: &mut crate::world::owner::World, dt: f64) -> u32 {
     if let Some(space) = w.space.as_mut() {
         space.carry_grenades(&mut w.sim.store, dt);
     }
+    carry_grenades_in(w, dt);
     let boundary = crate::units::f3::external_in(w);
     let result = crate::units::f3::with_services_in(w, |w,recon| {
         let mut world = JsWorld::with_services(w, recon);
@@ -276,6 +452,8 @@ pub(crate) fn ord_update_in(w: &mut crate::world::owner::World, dt: f64) -> u32 
     if let Some(space) = w.space.as_mut() {
         space.release_grenades(&w.sim.store);
     }
+    let store = &w.sim.store;
+    w.ordnance.attached.retain(|a| store.grenade.get(a.grenade).is_some_and(|g| g.gone != Some(true) && g.resting));
     boundary.finish(w,true);
     result
 }
@@ -991,8 +1169,12 @@ impl World for JsWorld<'_, '_> {
         crate::units::f3_hulls::hull_of_in(self.w, body)
     }
 
-    fn attach_grenade(&mut self, grenade: Ref<Grenade>, body: Ref<Body>) {
-        crate::space::attach_grenade(self.w, grenade, body);
+    fn attach_grenade(&mut self, grenade: Ref<Grenade>, body: Ref<Body>, ride: bool) {
+        attach_grenade_in(self.w, grenade, body, ride);
+    }
+
+    fn attach_item(&mut self, item: Ref<Item>, body: Ref<Body>) {
+        crate::space::attach_item(self.w, item, body);
     }
 
     fn vehicle_body(&mut self, body: Ref<Body>) -> bool {
@@ -1194,6 +1376,213 @@ impl OrdnanceOwnerState {
             d.explosion.resize(i + 1, def.clone());
         }
         d.explosion[i] = def;
+    }
+}
+
+#[cfg(test)]
+mod grenade_carrier_tests {
+    use super::*;
+
+    fn rigid_matrix(pos: [f64; 3], yaw: f64, tilt: f64) -> [f64; 16] {
+        let mut q = three::Quaternion::default();
+        q.set_from_euler(&three::Euler::new(-tilt, yaw, 0.0, three::EulerOrder::YXZ));
+        let mut m = three::Matrix4::default();
+        m.compose(&three::Vector3::new(pos[0], pos[1], pos[2]), &q, &three::Vector3::new(1.0, 1.0, 1.0));
+        m.elements
+    }
+
+    #[test]
+    fn sticky_grenade_rides_driving_and_turning_vehicle_and_detaches_on_death_or_respawn() {
+        let dt = 1.0 / 60.0;
+        for death in [true, false] {
+            let mut w = crate::world::owner::World::new();
+            let v_mat0 = rigid_matrix([10.0, 2.0, 5.0], 0.0, 0.0);
+            let hull = w.sim.store.vehicle.insert(Vehicle {
+                alive: true,
+                target_generation: 1.0,
+                matrix: v_mat0,
+                ..Default::default()
+            });
+            let g_start = [11.5, 3.0, 5.0];
+            let g_ref = w.sim.store.grenade.insert(Grenade {
+                position: g_start,
+                previous: g_start,
+                velocity: [0.0; 3],
+                quaternion: [0.0, 0.0, 0.0, 1.0],
+                resting: true,
+                fuse: Some(0.6),
+                ..Default::default()
+            });
+            w.sim.store.ordnance.grenades.push(g_ref);
+            let mut inv = three::Matrix4 { elements: v_mat0 };
+            inv.invert();
+            let local_pt = crate::collision::apply_matrix4(&inv.elements, g_start);
+            record_attachment(&mut w.ordnance.attached, AttachedGrenade {
+                grenade: g_ref,
+                carrier: GrenadeCarrier::Vehicle { hull, generation: 1.0 },
+                point: local_pt,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                last_matrix: v_mat0,
+                moved: false,
+                ride: true,
+            });
+            // Stationary tick must leave pose bit-identical (zero round-trip drift).
+            carry_grenades_in(&mut w, dt);
+            assert_eq!(w.sim.store.grenade.get(g_ref).unwrap().position, g_start);
+            assert_eq!(w.sim.store.grenade.get(g_ref).unwrap().velocity, [0.0; 3]);
+
+            // Drive forward and turn + pitch over 5 ticks.
+            let mut last_expected = g_start;
+            for step in 1..=5 {
+                let s = f64::from(step);
+                let mat = rigid_matrix([10.0 + 0.25 * s, 2.0 + 0.02 * s, 5.0 + 0.1 * s], 0.15 * s, 0.04 * s);
+                w.sim.store.vehicle.get_mut(hull).unwrap().matrix = mat;
+                carry_grenades_in(&mut w, dt);
+                let g = w.sim.store.grenade.get(g_ref).unwrap();
+                let expected = crate::collision::apply_matrix4(&mat, local_pt);
+                let err = super::super::math::length_sq(super::super::math::sub(g.position, expected));
+                assert!(err < 1e-18, "grenade must track hull pose exactly (err={err})");
+                let expected_vel = super::super::math::divide(super::super::math::sub(expected, last_expected), dt);
+                let vel_err = super::super::math::length_sq(super::super::math::sub(g.velocity, expected_vel));
+                assert!(vel_err < 1e-12, "carried velocity must match hull motion");
+                assert!(g.resting);
+                last_expected = expected;
+            }
+            let carried_vel = w.sim.store.grenade.get(g_ref).unwrap().velocity;
+            assert!(super::super::math::length_sq(carried_vel) > 1.0);
+
+            // Destroy or respawn the vehicle: grenade must detach, retain carried velocity, and not teleport.
+            {
+                let v = w.sim.store.vehicle.get_mut(hull).unwrap();
+                if death {
+                    v.alive = false;
+                } else {
+                    v.target_generation = 2.0;
+                    v.matrix = rigid_matrix([500.0, 2.0, 500.0], 0.0, 0.0);
+                }
+            }
+            carry_grenades_in(&mut w, dt);
+            let g = w.sim.store.grenade.get(g_ref).unwrap();
+            assert!(!g.resting, "grenade must detach when vehicle is destroyed or respawned");
+            assert_eq!(g.position, last_expected, "detached grenade must not teleport");
+            assert_eq!(g.velocity, carried_vel, "detached grenade keeps last carried velocity");
+            assert!(w.ordnance.attached.is_empty());
+        }
+    }
+
+    #[test]
+    fn non_sticky_grenade_resting_on_vehicle_falls_off_when_vehicle_moves() {
+        let dt = 1.0 / 60.0;
+        let mut w = crate::world::owner::World::new();
+        let mat0 = rigid_matrix([0.0, 1.0, 0.0], 0.0, 0.0);
+        let hull = w.sim.store.vehicle.insert(Vehicle {
+            alive: true,
+            target_generation: 1.0,
+            matrix: mat0,
+            ..Default::default()
+        });
+        let g_pos = [0.0, 2.5, 0.0];
+        let g_ref = w.sim.store.grenade.insert(Grenade {
+            position: g_pos,
+            previous: g_pos,
+            velocity: [0.0; 3],
+            quaternion: [0.0, 0.0, 0.0, 1.0],
+            resting: true,
+            slow: 4.0,
+            fuse: Some(1.0),
+            ..Default::default()
+        });
+        let mut inv = three::Matrix4 { elements: mat0 };
+        inv.invert();
+        record_attachment(&mut w.ordnance.attached, AttachedGrenade {
+            grenade: g_ref,
+            carrier: GrenadeCarrier::Vehicle { hull, generation: 1.0 },
+            point: crate::collision::apply_matrix4(&inv.elements, g_pos),
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            last_matrix: mat0,
+            moved: false,
+            ride: false,
+        });
+
+        // Standing vehicle: grenade stays quietly at rest.
+        carry_grenades_in(&mut w, dt);
+        assert!(w.sim.store.grenade.get(g_ref).unwrap().resting);
+        assert_eq!(w.ordnance.attached.len(), 1);
+
+        // Vehicle drives away: non-sticky grenade drops off instead of hanging or riding.
+        w.sim.store.vehicle.get_mut(hull).unwrap().matrix = rigid_matrix([0.2, 1.0, 0.0], 0.0, 0.0);
+        carry_grenades_in(&mut w, dt);
+        let g = w.sim.store.grenade.get(g_ref).unwrap();
+        assert!(!g.resting);
+        assert_eq!(g.position, g_pos);
+        assert_eq!(g.velocity, [0.0; 3]);
+        assert!(w.ordnance.attached.is_empty());
+    }
+
+    #[test]
+    fn sticky_grenade_rides_moving_prop_and_detaches_when_body_disables() {
+        let dt = 1.0 / 60.0;
+        let mut w = crate::world::owner::World::new();
+        let mat0 = rigid_matrix([0.0, 5.0, 0.0], 0.0, 0.0);
+        let mut inv0 = three::Matrix4 { elements: mat0 };
+        inv0.invert();
+        w.collision.state.bodies.push(crate::collision::Body {
+            tree: 0,
+            moving: true,
+            prop: true,
+            prop_closed: false,
+            offset: 0.0,
+            bounds: [-2.0, -1.0, -2.0, 2.0, 1.0, 2.0],
+            matrix: mat0,
+            inverse: inv0.elements,
+        });
+        w.collision.state.worlds.push(crate::collision::World {
+            tree: 0,
+            terrain: None,
+            grid: None,
+            order: vec![0],
+            prepared: Vec::new(),
+            version: 0,
+            statics: None,
+            broad: Default::default(),
+        });
+        w.movement.flags_mut()[0] = 1;
+
+        let g_start = [0.5, 6.01, 0.0];
+        let g_ref = w.sim.store.grenade.insert(Grenade {
+            position: g_start,
+            previous: g_start,
+            velocity: [0.0; 3],
+            quaternion: [0.0, 0.0, 0.0, 1.0],
+            resting: true,
+            fuse: Some(1.0),
+            ..Default::default()
+        });
+        record_attachment(&mut w.ordnance.attached, AttachedGrenade {
+            grenade: g_ref,
+            carrier: GrenadeCarrier::Body { kernel: 0 },
+            point: crate::collision::apply_matrix4(&inv0.elements, g_start),
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            last_matrix: mat0,
+            moved: false,
+            ride: true,
+        });
+
+        // Platform rises 0.5 m.
+        let mat1 = rigid_matrix([0.0, 5.5, 0.0], 0.0, 0.0);
+        w.collision.state.bodies[0].matrix = mat1;
+        carry_grenades_in(&mut w, dt);
+        let g = w.sim.store.grenade.get(g_ref).unwrap();
+        assert!(g.resting);
+        assert!((g.position[1] - 6.51).abs() < 1e-9);
+        assert!((g.velocity[1] - 30.0).abs() < 1e-9);
+
+        // Body disables (destroyed building / opened door): grenade detaches to fall.
+        w.movement.flags_mut()[0] = 0;
+        carry_grenades_in(&mut w, dt);
+        let g = w.sim.store.grenade.get(g_ref).unwrap();
+        assert!(!g.resting);
+        assert!(w.ordnance.attached.is_empty());
     }
 }
 

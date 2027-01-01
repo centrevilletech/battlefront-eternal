@@ -815,6 +815,8 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
                 i.carried = transform_point(&inverse, i.position);
                 i.carried_up = transform_direction(&inverse, i.up);
                 i.carried_forward = transform_direction(&inverse, forward);
+            } else if let Some(body) = hit.body {
+                self.w.attach_item(r, body);
             }
             return;
         }
