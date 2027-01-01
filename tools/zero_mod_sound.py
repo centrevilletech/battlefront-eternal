@@ -13,9 +13,10 @@ them, in a working folder under the mod's folder:
   at or above what the treatment makes (40 kHz or more with content to 17.5 kHz) plays as the mod
   made it.
 
-Each battle's `audio/enhanced/<bank>/` (its manifest and its files) then goes into the mod's folder;
-the files the library holds byte for byte at the same place are dropped with the run's other copies
-of library files, and the overlay takes them from the library again (rust/content/src/mods_overlay.rs).
+Each battle's `audio/enhanced/<bank>/` (its manifest, its samples and the streams the library does not
+play the same) then goes into the mod's folder; the files the library holds byte for byte at the same
+place are dropped with the run's other copies of library files, and the overlay takes them from the
+library again (rust/content/src/mods_overlay.rs).
 """
 
 import hashlib
@@ -264,10 +265,24 @@ def keep_audio_pairs(root, base, same):
             temp = index.with_suffix(".json.tmp")
             temp.write_text(json.dumps(source), encoding="utf-8")
             replace(temp, index)
-    # File names and processing settings can remain identical after a new encode.
+    # File names and processing settings can remain identical after a new encode, whether the bank has the
+    # files itself or shares them.
     for manifest in (audio / "enhanced").glob("*/manifest.json"):
-        if manifest in same and any(p.is_file() and p not in same for p in manifest.parent.rglob("*")):
+        if manifest in same and (any(p.is_file() and p not in same for p in manifest.parent.rglob("*"))
+                                 or any(p.is_file() and p not in same for p in shared_files(manifest))):
             same.remove(manifest)
+
+
+def shared_files(manifest):
+    """The places of the streams an Enhanced manifest names among those its folder's banks share."""
+    data = _read_json(manifest)
+    streams = data.get("streams") if isinstance(data, dict) else None
+    for segments in streams.values() if isinstance(streams, dict) else ():
+        for report in segments.values() if isinstance(segments, dict) else ():
+            files = report.get("files") if isinstance(report, dict) else None
+            for file in files.values() if isinstance(files, dict) else ():
+                if isinstance(file, str):
+                    yield manifest.parent.parent / file
 
 
 def replaced_streams(public, base):
@@ -376,6 +391,43 @@ def wanted(base):
     return (base / "audio" / "enhanced").is_dir()
 
 
+def place_streams(made, library, banks, out):
+    """Put the streams the banks' manifests name and the library does not play the same into `out`, once for all
+    the banks: a battle looks there before it takes the library's. `made`: the working folder's Enhanced sound,
+    whose streams all its banks share; `library`: the library's, where a bank of the mod's own plays the shared
+    streams like any other."""
+    same = {}
+
+    def library_has(name, file):
+        """Whether the library's file `name` is this very stream. Compared once for each file on the disk: a
+        bank's link is the shared one, but one bank's copy can differ from another's of its size and time."""
+        there = library / name
+        try:
+            info = there.stat()
+        except OSError:
+            return False
+        key = file, info.st_dev, info.st_ino or name
+        if key not in same:
+            same[key] = _same_file(made / file, there)
+        return same[key]
+
+    for bank in banks:
+        manifest = _read_json(made / bank / "manifest.json") or {}
+        for segments in (manifest.get("streams") or {}).values():
+            for report in segments.values():
+                for file in (report.get("files") or {}).values():
+                    # The library's file for the bank: its own where an older preparation put one there.
+                    own = f"{bank}/{file}"
+                    if library_has(own if (library / own).is_file() else file, file):
+                        continue
+                    if library_has(file, file):
+                        # Only this bank's own file in the library differs. The shared one would be dropped as the
+                        # library's (drop_library_copies), so this one bank gets the file in its own folder.
+                        _link(made / file, made / own)
+                    elif not (out / file).is_file():
+                        _link(made / file, out / file)
+
+
 def make(public, base, out, jobs, run_tool, env):
     """The mod's Enhanced sound: made in a working folder under the mod's `.locks` and each battle's
     folder moved to `out` (a step's products, installed into `public` after it). Returns the last tool
@@ -396,6 +448,8 @@ def make(public, base, out, jobs, run_tool, env):
                               env=dict(env, BFE_STEP_PART=f"{at}/{len(banks)}"))
             if not result:
                 return result
+        place_streams(work / "audio" / "enhanced", base / "audio" / "enhanced", banks, out / "audio" / "enhanced")
+        rmtree(public / "audio" / "enhanced" / "streams", ignore_errors=True)
         for bank in banks:
             made = work / "audio" / "enhanced" / bank
             if (made / "manifest.json").is_file():

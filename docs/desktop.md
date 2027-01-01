@@ -746,7 +746,12 @@ thread (`rust/bfe-desktop/src/reprepare.rs`):
 - Full rebuilds stage into a temporary sibling folder beside the live content
   root, verify the freshly prepared receipt and outputs, and swap the finished
   game into place atomically while leaving the other game untouched. The old
-  copy is removed immediately after the swap succeeds. When preparing both
+  copy is removed immediately after the swap succeeds. The tools' record of
+  verified Enhanced sound follows the new copy to its final folder, so the next
+  launch does not read every stream again. A note kept with the copy's Enhanced
+  sound names that record before the swap, so both move into place together. If
+  the program stops before the record has moved, or it cannot be moved, the
+  tools find it by the note and finish the move. When preparing both
   games, 2004 swaps and frees its backup before 2005 stages, so peak extra disk
   space is the larger single game rather than both at once.
 - While preparation runs, **CANCEL** (or Escape / B on a controller) stops the
@@ -829,8 +834,8 @@ allows at about 0.5 GB each within the tools' memory ceiling), then the
 battles' sound enhancement as the memory allows.
 Shared work is done once: a side's units, what every side shares, and
 an era's voice-over and the sample bank in the Enhanced sound
-(`audio/enhanced/streams/` and `samples/`, hard-linked into each
-sub-level's folder). A map is one step whatever its eras; the map's
+(`audio/enhanced/streams/`, played from there, and `samples/`,
+hard-linked into each sub-level's folder). A map is one step whatever its eras; the map's
 mission, vehicles and AI mission follow its last listed side, as before.
 
 Add-on maps are prepared like the stock ones. An add-on is a folder in

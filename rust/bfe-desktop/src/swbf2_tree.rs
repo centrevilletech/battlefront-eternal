@@ -1640,6 +1640,7 @@ pub fn content_files(dir: &Path) -> Result<Vec<ContentFileRecord>, String> {
     if !receipt_seen {
         return Err("Prepared content has no 2005 preparation record.".to_string());
     }
+    out.retain(|file| !crate::sound_health::is_sound_note(&file.0));
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
 }

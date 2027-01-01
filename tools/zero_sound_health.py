@@ -1,5 +1,6 @@
 """Per-user verification records for prepared sound. No audio dependencies."""
 
+from collections import namedtuple
 import errno
 import hashlib
 import json
@@ -10,8 +11,10 @@ import tempfile
 import shutil
 import sys
 import time
+from uuid import uuid4
 
 from zero_paths import atomic_write, plain
+from zero_retry import unlink
 
 VERSION = 2
 TEMPORARY_FAILURE = 75
@@ -40,20 +43,79 @@ def extraction_status(main):
         return TEMPORARY_FAILURE
 
 
+ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ/", "abcdefghijklmnopqrstuvwxyz\\")
+
+
+def spelling(path, windows=os.name == "nt"):
+    """A resolved path as the record's name is made from it. On Windows without the long form's prefix, and of
+    its letters only A to Z lowered: how other letters are lowered differs between Windows (os.path.normcase),
+    Python and Rust, and a resolved path has them as they are on the disk."""
+    return plain(path).translate(ASCII_LOWER) if windows else plain(path)
+
+
 def record_path(root):
+    """The record of the prepared folder `root`: its name is the SHA-256 of the folder's resolved path. The
+    client finds it the same way when it moves a finished rebuild into place, so that the record follows the
+    folder (rust/bfe-desktop/src/sound_health.rs): the two change together."""
     cache = Path(os.environ.get("XDG_CACHE_HOME") or os.environ.get("LOCALAPPDATA") or Path.home() / ".cache")
-    key = hashlib.sha256(os.fsencode(os.path.normcase(plain(root.resolve())))).hexdigest()
+    key = hashlib.sha256(os.fsencode(spelling(root.resolve()))).hexdigest()
     return cache / "battlefront-eternal" / "sound" / (key + ".json")
 
 
-def load(root):
+def earlier_path(root):
+    """The record's name before spelling(), which another one has only where the path has capital letters beyond
+    A to Z."""
+    key = hashlib.sha256(os.fsencode(os.path.normcase(plain(root.resolve())))).hexdigest()
+    return record_path(root).with_name(key + ".json")
+
+
+# The client's note in a rebuilt folder (rust/bfe-desktop/src/sound_health.rs): with the Enhanced sound it is
+# about, so both move into place in one step, or where there is none in .locks.
+NOTE = ".sound-record.json"
+NOTES = (f"audio/enhanced/{NOTE}", f".locks/{NOTE}")
+Handoff = namedtuple("Handoff", "path id")
+
+
+def handoff(root):
+    """What the client noted in a rebuilt folder before moving it into place: the path of the record made for it
+    where it was prepared, and the move's own id. None without a note, and where the folder is still in that place.
+
+    While the note is there, the record under the folder's own name is the folder's only if it has "adopted" with
+    that id: a record is written with it in one step, so there is no moment when it is unclear whose it is.
+    Otherwise it is of the library that was replaced, and so is always what encoders left beside it: this
+    folder's encoders go on leaving theirs beside the record the note names."""
+    path = record_path(root)
+    for place in NOTES:
+        try:
+            note = json.loads((root / place).read_bytes())
+            name, ident = note["record"], note["id"]
+            if not (re.fullmatch(r"[0-9a-f]{64}", name) and re.fullmatch(r"[0-9a-f]{64}", ident)):
+                continue
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        return None if name == path.stem else Handoff(path.with_name(name + ".json"), ident)
+    return None
+
+
+def read_record(path):
     try:
-        record = json.loads(record_path(root).read_bytes())
-        if isinstance(record, dict) and record.get("version") == VERSION:
-            return record
+        record = json.loads(path.read_bytes())
     except (OSError, ValueError):
-        pass
-    return {"version": VERSION}
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def load(root):
+    path = record_path(root)
+    given = handoff(root)
+    record = read_record(path)
+    if given:
+        if record.get("adopted") != given.id:
+            record = read_record(given.path)
+    elif not path.exists():
+        record = read_record(earlier_path(root))
+    record.pop("adopted", None)
+    return record if record.get("version") == VERSION else {"version": VERSION}
 
 
 def can_record(root):
@@ -85,13 +147,86 @@ def retry_later(audio, reason):
     return {"after": time.time() + 300, "free": shutil.disk_usage(audio).free, "reason": str(reason)}
 
 
-def save(root, record):
+def save(root, record, taken=()):
+    """Whether the record was written: the next load gives it, whatever else is still to be done. `taken`: what
+    encoders left (remembered_encodes) that the record now has."""
     path = record_path(root)
+    given = handoff(root)
+    if not write_record(path, {**record, "adopted": given.id} if given else record):
+        return False
+    forget_encodes(taken)
+    if given:
+        settle(root, given)
+    if (earlier := earlier_path(root)) != path:
+        forget_encodes([earlier])
+    return True
+
+
+def settle(root, given):
+    """Once the folder's own record is written, remove what the replaced library left beside it, the record it
+    was made from, and last the note. Whatever cannot be removed keeps the note, by which it is told apart, and
+    so does what encoders left for a verification still to come. The next save tries again."""
+    if forget_encodes([given.path, *fresh_files(record_path(root))]) and not fresh_files(given.path):
+        forget_encodes([root / place for place in NOTES])
+
+
+def write_record(path, record):
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write(path, json.dumps(record, separators=(",", ":")).encode(), "verdict", sync=True)
+        return True
     except OSError as error:
         print(f"Could not remember sound verification: {error}")
+        return False
+
+
+def remember_encodes(root, verified):
+    """Keep the size and time of streams checked whole before they were published ({file: [size, time]}), for the
+    verification that ends the preparation. Battles are made by several processes at once, so each call writes a
+    file of its own beside the record: no writer reads or replaces another's, and none needs a lock."""
+    if not verified:
+        return True
+    path = fresh_owner(root)
+    return write_record(path.with_name(f"{path.stem}.{uuid4().hex}.fresh.json"), {"version": VERSION, "streams": verified})
+
+
+def fresh_owner(root):
+    """The record that what this folder's encoders leave is beside (handoff)."""
+    given = handoff(root)
+    return given.path if given else record_path(root)
+
+
+def fresh_files(path):
+    """What remember_encodes left beside the record `path`."""
+    return sorted(path.parent.glob(path.stem + ".*.fresh.json"))
+
+
+def remembered_encodes(root):
+    """({file: [[size, time], ...]}, the files read): what remember_encodes kept and no verification has taken
+    into the record yet."""
+    found, read = {}, []
+    for part in fresh_files(fresh_owner(root)):
+        try:
+            data = json.loads(part.read_bytes())
+            rows = data["streams"].items() if data["version"] == VERSION else ()
+            for name, value in rows:
+                found.setdefault(name, []).append(value)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass  # Its streams are read again.
+        read.append(part)
+    return found, read
+
+
+def forget_encodes(paths):
+    """Remove the files; whether all of them are gone."""
+    gone = True
+    for path in paths:
+        try:
+            unlink(path, missing_ok=True)
+        except OSError as error:
+            print(f"Could not remove {path.name}: {error}")
+            gone = False
+    return gone
 
 
 def stamp(path):
@@ -196,7 +331,8 @@ def inputs(audio, enhanced=False, digests=True):
         result["@sampleTreatments"] = 2
         folders = []
         for name, value in listing(audio / "enhanced", folders).items():
-            result["enhanced/" + name] = value
+            if name != NOTE:  # It comes and goes without a change to the sound.
+                result["enhanced/" + name] = value
         for prefix in folders:
             if not os.access(audio / "enhanced" / prefix, os.W_OK):
                 result[f"enhanced/{prefix}@writable"] = False

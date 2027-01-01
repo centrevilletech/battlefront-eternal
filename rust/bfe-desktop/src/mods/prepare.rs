@@ -18,6 +18,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use bfe_content::enhanced::{is_enhanced_stream, EnhancedSound, LinkFolder};
 use bfe_content::mods::{ModMission, ModRecord};
 use bfe_family::GameFamily;
 use serde::Deserialize;
@@ -503,7 +504,7 @@ pub(crate) fn fill_from_library(dir: &Path, base: &Path, family: GameFamily, mis
         dir: &Path,
         rel: &str,
         (top, sound, cancel): (&[&str], &OwnSound, &CancelToken),
-        counts: &mut (u32, u32),
+        (links, counts): (&mut LinkFolder, &mut (u32, u32)),
     ) -> Result<(), String> {
         let from = if rel.is_empty() { base.to_path_buf() } else { base.join(rel) };
         let mut entries: Vec<_> = fs::read_dir(&from)
@@ -528,14 +529,11 @@ pub(crate) fn fill_from_library(dir: &Path, base: &Path, family: GameFamily, mis
                 continue;
             }
             if kind.is_dir() {
-                walk(base, dir, &child, (top, sound, cancel), counts)?;
+                walk(base, dir, &child, (top, sound, cancel), (&mut *links, &mut *counts))?;
             } else if kind.is_file() {
-                let target = dir.join(&child);
+                let target = links.target(&child).map_err(|e| format!("Failed creating the folder of {child}: {e}"))?;
                 if target.exists() {
                     continue;
-                }
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent).map_err(|e| format!("Failed creating {}: {e}", parent.display()))?;
                 }
                 if fs::hard_link(entry.path(), &target).is_ok() {
                     counts.0 += 1;
@@ -558,23 +556,37 @@ pub(crate) fn fill_from_library(dir: &Path, base: &Path, family: GameFamily, mis
     let own = own_files(dir)?;
     let mut sound = OwnSound::of(&own);
     sound.select(dir, base, missions);
-    sound.enhanced = fs::read_dir(base.join("audio/enhanced"))
+    sound.enhanced = enhanced_banks(base).into_iter().filter(|bank| sound.enhanced_from_library(bank)).collect();
+    let mut counts = (0, 0);
+    let mut links = LinkFolder::at(dir).map_err(|e| format!("Failed reading {}: {e}", dir.display()))?;
+    walk(base, dir, "", (top, &sound, cancel), (&mut links, &mut counts))?;
+    if !sound.streams.is_empty() {
+        for bank in sound.enhanced.iter().filter(|bank| !sound.manifests.contains(&bank.to_ascii_lowercase())) {
+            strip_streams(&links, bank, &sound.streams)?;
+        }
+    }
+    // Every bank here: the library's, and the mod's own, which the library need not have.
+    let (ours, theirs) = (EnhancedSound::at(dir), EnhancedSound::at(base));
+    for bank in enhanced_banks(dir) {
+        if cancel.is_cancelled() {
+            return Err(CANCELLED_MSG.to_string());
+        }
+        counts.0 += link_shared_streams(&ours, &theirs, &bank, &mut links)?;
+    }
+    bfe_content::mods_changes::ModChanges::compute(dir, base, &own).write(dir)?;
+    Ok(counts)
+}
+
+/// The folders of the banks with Enhanced sound in `root`, as they are written there.
+fn enhanced_banks(root: &Path) -> BTreeSet<String> {
+    fs::read_dir(root.join("audio/enhanced"))
         .into_iter()
         .flatten()
         .flatten()
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
-        .filter(|bank| sound.enhanced_from_library(bank))
-        .collect();
-    let mut counts = (0, 0);
-    walk(base, dir, "", (top, &sound, cancel), &mut counts)?;
-    if !sound.streams.is_empty() {
-        for bank in sound.enhanced.iter().filter(|bank| !sound.manifests.contains(&bank.to_ascii_lowercase())) {
-            strip_streams(&dir.join("audio/enhanced").join(bank).join("manifest.json"), &sound.streams)?;
-        }
-    }
-    bfe_content::mods_changes::ModChanges::compute(dir, base, &own).write(dir)?;
-    Ok(counts)
+        .filter(|name| !name.eq_ignore_ascii_case("samples") && !name.eq_ignore_ascii_case("streams"))
+        .collect()
 }
 
 /// What of the sound a mod's own files hold (names in lower case).
@@ -589,6 +601,8 @@ struct OwnSound {
     manifests: BTreeSet<String>,
     /// Streams the mod has its own version of.
     streams: BTreeSet<String>,
+    /// The Enhanced streams of the mod's own that its banks share (`streams/<stream>/<file>`).
+    shared: BTreeSet<String>,
 }
 
 impl OwnSound {
@@ -603,7 +617,9 @@ impl OwnSound {
                     }
                 }
             } else if let Some(rest) = lower.strip_prefix("audio/enhanced/") {
-                if let Some((bank, file)) = rest.split_once('/') {
+                if is_enhanced_stream(rest) {
+                    sound.shared.insert(rest.to_string());
+                } else if let Some((bank, file)) = rest.split_once('/').filter(|(bank, _)| *bank != "streams") {
                     if file == "manifest.json" {
                         sound.manifests.insert(bank.to_string());
                     }
@@ -671,7 +687,9 @@ impl OwnSound {
         let (bank, file) = path.split_once('/').unwrap_or((path, ""));
         match bank {
             "streams" if !file.is_empty() => file.rsplit_once('.').is_some_and(|(name, _)| self.required_streams.contains(&name.to_ascii_lowercase())),
-            "streams" | "enhanced" | "voices" | "hrtf" | "index.json" => true,
+            // The library's link of a stream for one bank would play before the mod's shared one.
+            "enhanced" => file.split_once('/').is_none_or(|(_, stream)| !self.shared.contains(&stream.to_ascii_lowercase())),
+            "streams" | "voices" | "hrtf" | "index.json" => true,
             _ => self.selected.contains(&bank.to_ascii_lowercase()),
         }
     }
@@ -680,7 +698,7 @@ impl OwnSound {
     /// library has it, or made its own Enhanced version over the library's.
     fn enhanced_from_library(&self, bank: &str) -> bool {
         let bank = bank.to_ascii_lowercase();
-        self.selected.contains(&bank) && bank != "samples" && bank != "streams" && (self.manifests.contains(&bank) || !self.banks.contains(&bank))
+        self.selected.contains(&bank) && (self.manifests.contains(&bank) || !self.banks.contains(&bank))
     }
 }
 
@@ -694,9 +712,33 @@ fn library_enhanced(rel: &str, banks: &BTreeSet<String>) -> bool {
         .is_some_and(|bank| banks.contains(bank))
 }
 
-/// Drops `streams` from the Enhanced manifest at `path` (a new file, never the library's): they
-/// play as the mod has them.
-fn strip_streams(path: &Path, streams: &BTreeSet<String>) -> Result<(), String> {
+/// Links into the mod's Enhanced sound `ours` the streams its manifest of `bank` names and only the
+/// library's banks share (`theirs`), whether the library has that bank or not. The mod's own, and
+/// those the library has for the bank itself, are there already. Returns how many were linked; as
+/// all Enhanced sound, none is ever copied.
+fn link_shared_streams(ours: &EnhancedSound, theirs: &EnhancedSound, bank: &str, links: &mut LinkFolder) -> Result<u32, String> {
+    let Some(Ok(bytes)) = ours.manifest(bank).map(fs::read) else { return Ok(0) };
+    let Ok(manifest) = serde_json::from_slice::<Value>(&bytes) else { return Ok(0) };
+    let segments = manifest["streams"].as_object().into_iter().flatten().filter_map(|(_, segments)| segments.as_object());
+    let files = segments.flatten().filter_map(|(_, segment)| segment["files"].as_object()).flatten();
+    let mut linked = 0;
+    for file in files.filter_map(|(_, file)| file.as_str()) {
+        if ours.stream(bank, file).is_some() {
+            continue;
+        }
+        let Some(source) = theirs.shared(file) else { continue };
+        let target = links.target(&format!("audio/enhanced/{file}")).map_err(|e| format!("Failed creating the folder of {file}: {e}"))?;
+        linked += u32::from(fs::hard_link(source, target).is_ok());
+    }
+    Ok(linked)
+}
+
+/// Drops `streams` from the Enhanced manifest of `bank` in the mod's folder (a new file, never the
+/// library's): they play as the mod has them.
+fn strip_streams(links: &LinkFolder, bank: &str, streams: &BTreeSet<String>) -> Result<(), String> {
+    let rel = format!("audio/enhanced/{bank}/manifest.json");
+    let failed = |e: std::io::Error| format!("Failed replacing {rel}: {e}");
+    let Some(path) = links.existing(&rel).map_err(failed)? else { return Ok(()) };
     let Ok(bytes) = fs::read(path) else { return Ok(()) };
     let Ok(mut manifest) = serde_json::from_slice::<Value>(&bytes) else { return Ok(()) };
     let Some(map) = manifest.get_mut("streams").and_then(Value::as_object_mut) else { return Ok(()) };
@@ -706,8 +748,7 @@ fn strip_streams(path: &Path, streams: &BTreeSet<String>) -> Result<(), String> 
         return Ok(());
     }
     let encoded = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
-    fs::remove_file(path).map_err(|e| format!("Failed replacing {}: {e}", path.display()))?;
-    fs::write(path, encoded).map_err(|e| format!("Failed writing {}: {e}", path.display()))
+    links.replace(&rel, &encoded).map_err(failed)
 }
 
 /// The paths of the files in a mod's prepared folder, but the tools' record and lock.
@@ -1075,6 +1116,7 @@ mod tests {
         assert_eq!(read(&root, "audio/enhanced/cc/samples/1.flac"), "cc", "the library's files the mod left out");
         assert!(!root.join("audio/voices").exists(), "local language packs stay out of the mod digest");
         assert!(!root.join("audio/enhanced/samples").exists(), "never the tools' caches");
+        assert!(!root.join("audio/enhanced/streams").exists(), "no manifest names a stream's file");
         let changes = bfe_content::mods_changes::ModChanges::read(&root);
         assert!(changes.class("ordc", "zz_bolt") && !changes.class("ordc", "zz_rocket"), "the class the mod changed, and only it");
         assert!(!changes.file("audio/streams/s1.bin"), "sound is not a look the Enhanced effects step aside for");
@@ -1084,6 +1126,233 @@ mod tests {
         assert_eq!(read(&root, "audio/streams/extra.bin"), "appended");
         assert_eq!(read(&library, "audio/enhanced/aa/samples/1.flac"), "aa");
         let _ = fs::remove_dir_all(&base);
+    }
+
+    /// A library whose banks share their streams, one with a link for each bank, and the same for
+    /// the mod's own Enhanced sound: each bank plays the mod's, then the library's.
+    #[test]
+    fn a_mods_root_takes_the_streams_the_librarys_banks_share_and_keeps_its_own() {
+        let mission = ModMission { id: "swbf2/qq1:cw:con".into(), map: "qq1".into(), map_name: "Quarry".into(),
+            map_color: None, map_name_key: None, mode_description: None, era: "cw".into(), era_name: String::new(),
+            mode: "con".into(), mode_name: String::new(), script: "qq1c_con".into(), singleplayer: true, online: true };
+        let names = |stream: &str, keys: &[&str]| -> Value {
+            keys.iter().map(|key| (key.to_string(), serde_json::json!({"files": {"1ch": format!("streams/{stream}/{key}.opus")}}))).collect::<serde_json::Map<_, _>>().into()
+        };
+        for library_links in [false, true] {
+            for mod_shares in [false, true] {
+                let tmp = tempfile::tempdir().unwrap();
+                let (library, root) = (tmp.path().join("library"), tmp.path().join("root"));
+                let put = |at: &Path, rel: &str, text: &str| {
+                    fs::create_dir_all(at.join(rel).parent().unwrap()).unwrap();
+                    fs::write(at.join(rel), text).unwrap();
+                };
+                put(&library, ".prepare-swbf2.json", "{}");
+                let manifest = serde_json::json!({"streams": {"s1": names("s1", &["a", "b"]), "s2": names("s2", &["a"])}}).to_string();
+                for bank in ["aa", "cc"] {
+                    put(&library, &format!("audio/{bank}/sound.json"), r#"{"streams":["s1","s2"]}"#);
+                    put(&library, &format!("audio/enhanced/{bank}/manifest.json"), &manifest);
+                }
+                for file in ["s1/a", "s1/b", "s2/a", "unused/a"] {
+                    put(&library, &format!("audio/enhanced/streams/{file}.opus"), file);
+                    for bank in ["aa", "cc"].iter().filter(|_| library_links && file != "unused/a") {
+                        fs::create_dir_all(library.join(format!("audio/enhanced/{bank}/streams/{file}")).parent().unwrap()).unwrap();
+                        fs::hard_link(library.join(format!("audio/enhanced/streams/{file}.opus")),
+                                      library.join(format!("audio/enhanced/{bank}/streams/{file}.opus"))).unwrap();
+                    }
+                }
+                // The mod replaced s1, where line b is the library's, and has its own sound of cc.
+                put(&root, "audio/index.json", r#"{"missions":{"qq1c_con":"aa"}}"#);
+                put(&root, "audio/streams/s1.bin", "mine");
+                put(&root, "audio/cc/sound.json", "{}");
+                put(&root, "audio/enhanced/cc/manifest.json", &manifest);
+                put(&root, &format!("audio/enhanced/{}streams/s1/a.opus", if mod_shares { "" } else { "cc/" }), "mine");
+                fill_from_library(&root, &library, GameFamily::Swbf2, std::slice::from_ref(&mission), &CancelToken::new()).unwrap();
+                let plays = |bank: &str, file: &str| {
+                    EnhancedSound::at(&root).stream(bank, &format!("streams/{file}.opus")).map(|path| fs::read_to_string(path).unwrap())
+                };
+                let case = format!("library links {library_links}, mod shares {mod_shares}");
+                assert_eq!(plays("cc", "s1/a").as_deref(), Some("mine"), "{case}");
+                assert_eq!(plays("cc", "s1/b").as_deref(), Some("s1/b"), "{case}");
+                assert_eq!(plays("cc", "s2/a").as_deref(), Some("s2/a"), "{case}");
+                assert_eq!(plays("aa", "s2/a").as_deref(), Some("s2/a"), "{case}");
+                let stripped: Value = serde_json::from_slice(&fs::read(root.join("audio/enhanced/aa/manifest.json")).unwrap()).unwrap();
+                assert_eq!(stripped["streams"], serde_json::json!({"s2": names("s2", &["a"])}), "{case}");
+                assert_eq!(plays("aa", "unused/a"), None, "{case}: no bank names it");
+                assert_eq!(fs::read_to_string(library.join("audio/enhanced/streams/s1/a.opus")).unwrap(), "s1/a");
+            }
+        }
+    }
+
+    /// An add-on whose own battle has a bank the library does not, naming recordings of the game
+    /// that its preparation left to the library, and no bank of the library beside it.
+    #[test]
+    fn an_add_ons_own_bank_gets_the_games_streams_it_names() {
+        let mission = ModMission { id: "swbf2/zz9:cw:con".into(), map: "zz9".into(), map_name: "Annex".into(),
+            map_color: None, map_name_key: None, mode_description: None, era: "cw".into(), era_name: String::new(),
+            mode: "con".into(), mode_name: String::new(), script: "zz9c_con".into(), singleplayer: true, online: true };
+        for library_has_banks in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (library, root) = (tmp.path().join("library"), tmp.path().join("root"));
+            let put = |at: &Path, rel: &str, text: &str| {
+                fs::create_dir_all(at.join(rel).parent().unwrap()).unwrap();
+                fs::write(at.join(rel), text).unwrap();
+            };
+            put(&library, ".prepare-swbf2.json", "{}");
+            put(&library, "audio/index.json", r#"{"missions":{}}"#);
+            put(&library, "audio/enhanced/streams/vo/1.opus", "the game's");
+            put(&library, "audio/enhanced/streams/vo/2.opus", "the game's, named by no one here");
+            put(&library, "audio/enhanced/streams/vo/3.opus", "the game's");
+            if library_has_banks {
+                put(&library, "audio/enhanced/aa/manifest.json", r#"{"streams":{"vo":{"2":{"files":{"1ch":"streams/vo/2.opus"}}}}}"#);
+                put(&library, "audio/aa/sound.json", r#"{"streams":["vo"]}"#);
+            }
+            put(&root, "audio/index.json", r#"{"missions":{"zz9c_con":"zz9cw"}}"#);
+            put(&root, "audio/zz9cw/sound.json", r#"{"streams":["vo"]}"#);
+            put(&root, "audio/enhanced/streams/vo/3.opus", "the add-on's");
+            put(&root, "audio/enhanced/zz9cw/manifest.json", &serde_json::json!({"streams": {"vo": {
+                "1": {"files": {"1ch": "streams/vo/1.opus"}}, "3": {"files": {"1ch": "streams/vo/3.opus"}},
+                "x": {"files": {"1ch": "streams/../../secret.opus", "stereo": "streams/vo/1.opus\0"}}}}}).to_string());
+            put(&library, "audio/secret.opus", "secret");
+            fill_from_library(&root, &library, GameFamily::Swbf2, std::slice::from_ref(&mission), &CancelToken::new()).unwrap();
+            let sound = EnhancedSound::at(&root);
+            let plays = |file: &str| sound.stream("zz9cw", file).map(|path| fs::read_to_string(path).unwrap());
+            assert_eq!(plays("streams/vo/1.opus").as_deref(), Some("the game's"));
+            assert_eq!(plays("streams/vo/3.opus").as_deref(), Some("the add-on's"));
+            assert_eq!(plays("streams/vo/2.opus"), None);
+            assert!(!root.join("audio/enhanced/aa").exists() && !root.join("audio/secret.opus").exists());
+        }
+    }
+
+    /// Links in the library or in the mod's folder that lead somewhere else: nothing comes from
+    /// there and nothing is made there.
+    #[test]
+    fn a_folder_that_leads_elsewhere_gives_and_takes_no_streams() {
+        let link_folder = |target: &Path, link: &Path| {
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(target, link).unwrap();
+            #[cfg(windows)]
+            assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link.components().collect::<PathBuf>()).arg(target.components().collect::<PathBuf>()).output().unwrap().status.success());
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let (library, root, outside) = (tmp.path().join("library"), tmp.path().join("root"), tmp.path().join("outside"));
+        for folder in [root.join("audio/enhanced/zz9cw"), library.join("audio/enhanced"), outside.clone()] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        fs::write(root.join("audio/enhanced/zz9cw/manifest.json"), r#"{"streams":{"vo":{"1":{"files":{"1ch":"streams/vo/1.opus"}}}}}"#).unwrap();
+        fs::write(outside.join("1.opus"), "outside").unwrap();
+        link_folder(&outside, &library.join("audio/enhanced/streams/vo"));
+        let link = || link_shared_streams(&EnhancedSound::at(&root), &EnhancedSound::at(&library), "zz9cw", &mut LinkFolder::at(&root).unwrap());
+        assert_eq!(link(), Ok(0));
+        assert!(!root.join("audio/enhanced/streams").exists());
+        // Now the library has the stream itself, and the mod's folder for it leads out.
+        fs::remove_dir(library.join("audio/enhanced/streams/vo")).or_else(|_| fs::remove_file(library.join("audio/enhanced/streams/vo"))).unwrap();
+        fs::create_dir_all(library.join("audio/enhanced/streams/vo")).unwrap();
+        fs::write(library.join("audio/enhanced/streams/vo/1.opus"), "the game's").unwrap();
+        fs::remove_file(outside.join("1.opus")).unwrap();
+        link_folder(&outside, &root.join("audio/enhanced/streams/vo"));
+        assert!(link().is_err());
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    /// The tools and the player's side together: a mod's new encode of a stream, whose bank's manifest
+    /// came out as the library's, goes through what the tools keep of a mod's folder and is played.
+    #[test]
+    fn a_mods_stream_is_played_after_the_tools_drop_what_the_library_has() {
+        use bfe_content::mods::{battle_content_root, ModState, MOD_RECORD_FILE, MOD_STATE_FILE};
+        let tmp = tempfile::tempdir().unwrap();
+        let (mods, library, work) = (tmp.path().join("mods"), tmp.path().join("library"), tmp.path().join("work"));
+        let tree = bfe_content::layout::family_dir(&library, GameFamily::Swbf2);
+        let root = mods.join("own/prepared/14/swbf2/.content");
+        let put = |at: &Path, files: &[(&str, &str)]| {
+            for (rel, text) in files {
+                fs::create_dir_all(at.join(rel).parent().unwrap()).unwrap();
+                fs::write(at.join(rel), text).unwrap();
+            }
+        };
+        let manifest = r#"{"samples":{},"streams":{"vo":{"1":{"files":{"1ch":"streams/vo/1.opus"}},"2":{"files":{"1ch":"streams/vo/2.opus"}}}}}"#;
+        put(&tree, &[
+            (".prepare-swbf2.json", r#"{"complete":true}"#),
+            ("maps/qq1/map.json", r#"{"name":"qq1"}"#),
+            ("audio/index.json", r#"{"maps":{"qq1":"qq1cw"},"missions":{"qq1c_con":"qq1cw"}}"#),
+            ("audio/qq1cw/sound.json", r#"{"map":"qq1","streams":["vo"]}"#),
+            ("audio/streams/vo.bin", "LIB"),
+            ("audio/streams/vo.json", r#"{"segments":{"1":[0,1,1,1],"2":[1,1,1,1]}}"#),
+            ("audio/enhanced/qq1cw/manifest.json", manifest),
+            ("audio/enhanced/streams/vo/1.opus", "LIB 1"),
+            ("audio/enhanced/streams/vo/2.opus", "LIB 2"),
+        ]);
+        put(&root, &[("audio/streams/vo.bin", "MOD"), ("audio/streams/vo.json", r#"{"segments":{"1":[0,1,1,1],"2":[2,1,1,1]}}"#)]);
+        put(&work, &[("qq1cw/manifest.json", manifest), ("streams/vo/1.opus", "MOD 1"), ("streams/vo/2.opus", "MOD 2")]);
+        let script = "import pathlib, shutil, sys; sys.path.insert(0, sys.argv[1]); import zero_mod2, zero_mod_sound\n\
+                      work, library, root = map(pathlib.Path, sys.argv[2:])\n\
+                      ready = root / 'audio/enhanced'\n\
+                      zero_mod_sound.place_streams(work, library / 'audio/enhanced', ['qq1cw'], ready)\n\
+                      shutil.move(work / 'qq1cw', ready / 'qq1cw')\n\
+                      zero_mod2.drop_library_copies(root, library)";
+        let output = Command::new(if cfg!(windows) { "python" } else { "python3" })
+            .args(["-c", script])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools"))
+            .args([&work, &tree, &root])
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(!root.join("audio/enhanced/qq1cw/streams").exists() && root.join("audio/enhanced/streams/vo/1.opus").is_file());
+        let record: ModRecord = serde_json::from_value(serde_json::json!({
+            "schema": bfe_content::mods::MOD_RECORD_SCHEMA, "id": "own", "name": "Own", "game": "swbf2", "kinds": ["sound"],
+            "replaces": [{"kind": "sound", "target": "sound/qq1.lvl"}], "preparedHash": "a".repeat(64), "preparedGeneration": 14})).unwrap();
+        fs::write(mods.join("own").join(MOD_RECORD_FILE), serde_json::to_vec(&record).unwrap()).unwrap();
+        let mut state = ModState::default();
+        state.default.enabled = vec!["own".into()];
+        fs::write(mods.join(MOD_STATE_FILE), serde_json::to_vec(&state).unwrap()).unwrap();
+        let battle = bfe_content::layout::family_dir(&battle_content_root(&mods, &library, GameFamily::Swbf2, "qq1", None, None), GameFamily::Swbf2);
+        assert_ne!(battle, tree, "the mod is played");
+        for (key, text) in [("1", "MOD 1"), ("2", "MOD 2")] {
+            let played: Value = serde_json::from_slice(&fs::read(battle.join("audio/enhanced/qq1cw/manifest.json")).unwrap()).unwrap();
+            let file = played["streams"]["vo"][key]["files"]["1ch"].as_str().unwrap();
+            assert_eq!(fs::read_to_string(EnhancedSound::at(&battle).stream("qq1cw", file).unwrap()).unwrap(), text);
+        }
+    }
+
+    /// The mod's folder has a bank's folder already, and it leads somewhere that has the bank's
+    /// manifest: that file is not the one to take the mod's streams out of.
+    #[test]
+    fn a_manifest_that_is_somewhere_else_is_never_rewritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (library, root, outside) = (tmp.path().join("library"), tmp.path().join("root"), tmp.path().join("outside"));
+        let manifest = r#"{"streams":{"vo":{},"music":{}}}"#;
+        let put = |at: &Path, rel: &str, text: &str| {
+            fs::create_dir_all(at.join(rel).parent().unwrap()).unwrap();
+            fs::write(at.join(rel), text).unwrap();
+        };
+        put(&library, ".prepare-swbf2.json", "{}");
+        put(&library, "audio/index.json", r#"{"missions":{"qq1c_con":"aa"}}"#);
+        put(&library, "audio/aa/sound.json", r#"{"streams":["vo","music"]}"#);
+        put(&library, "audio/enhanced/aa/manifest.json", manifest);
+        put(&root, "audio/streams/vo.bin", "mine");
+        put(&outside, "manifest.json", manifest);
+        let mission = ModMission { id: "swbf2/qq1:cw:con".into(), map: "qq1".into(), map_name: "Quarry".into(),
+            map_color: None, map_name_key: None, mode_description: None, era: "cw".into(), era_name: String::new(),
+            mode: "con".into(), mode_name: String::new(), script: "qq1c_con".into(), singleplayer: true, online: true };
+        let fill = || fill_from_library(&root, &library, GameFamily::Swbf2, std::slice::from_ref(&mission), &CancelToken::new());
+        fs::create_dir_all(root.join("audio/enhanced")).unwrap();
+        let link = root.join("audio").join("enhanced").join("aa");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(&outside).output().unwrap().status.success());
+        assert!(fill().is_err());
+        let streams = BTreeSet::from(["vo".to_string()]);
+        assert!(strip_streams(&LinkFolder::at(&root).unwrap(), "aa", &streams).is_err(), "looked at again when it is written");
+        assert_eq!(fs::read_to_string(outside.join("manifest.json")).unwrap(), manifest);
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+        // With a folder of its own the bank has the library's manifest less the mod's stream.
+        fs::remove_dir(&link).or_else(|_| fs::remove_file(&link)).unwrap();
+        let _ = fs::remove_dir_all(root.join("audio/aa")); // What the stopped run linked is not the mod's own.
+        fill().unwrap();
+        assert_eq!(fs::read_to_string(link.join("manifest.json")).unwrap(), r#"{"streams":{"music":{}}}"#);
+        assert_eq!(fs::read_to_string(library.join("audio/enhanced/aa/manifest.json")).unwrap(), manifest);
     }
 
     #[test]

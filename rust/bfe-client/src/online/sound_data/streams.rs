@@ -1,7 +1,7 @@
 //! Ordered stream indices and optional, line-by-line voice replacements for both games.
 use crate::online::stream_assets::{Segment, Variant};
 use audio_control::layout::segment;
-use bfe_content::Value;
+use bfe_content::{enhanced::is_enhanced_stream, Value};
 use bfe_content_native::textures::Library;
 use bfe_family::GameFamily;
 use std::collections::{HashMap, HashSet};
@@ -192,6 +192,21 @@ impl ParsedStream {
     }
 }
 
+/// The Enhanced stream `file` as the manifest of `level` names it: the level's own, as a library
+/// made before has one linked for each level, else the one the levels share. The level's when
+/// neither is there, and the original recording then plays. None for a name that leads elsewhere.
+fn enhanced_file(library: &Library, level: &str, file: &str) -> Option<PathBuf> {
+    if !is_enhanced_stream(file) {
+        return None;
+    }
+    // None where a link leads out of the library.
+    let own = library.path(&format!("audio/enhanced/{level}/{file}")).ok();
+    if own.as_ref().is_some_and(|path| path.is_file()) {
+        return own;
+    }
+    library.path(&format!("audio/enhanced/{file}")).ok().filter(|path| path.is_file()).or(own)
+}
+
 /// The enhanced files belong to the original recording. Call only with the
 /// entry returned by segment_source, which omits them for a translated line.
 pub(crate) fn append_variants(
@@ -206,7 +221,7 @@ pub(crate) fn append_variants(
     let mut first = -1.;
     for (layout, file) in entry["files"].as_object().into_iter().flatten() {
         let Some(file) = file.as_str() else { continue };
-        let Ok(path) = library.path(&format!("audio/enhanced/{level}/{file}")) else { continue };
+        let Some(path) = enhanced_file(library, level, file) else { continue };
         let at = variants.len() as f64;
         variants.push(Variant::new(path, gain_db, layout, entry["kind"].as_str()));
         if first < 0. {
@@ -316,6 +331,59 @@ mod tests {
     }
 
     #[test]
+    fn an_enhanced_stream_is_the_levels_own_then_the_shared_one_and_never_outside_the_library() {
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join("library")).unwrap();
+        let library = Library::new(tmp.path().join("library"), false, 1, 0).unwrap();
+        let put = |rel: &str| {
+            let path = library.root().join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, rel).unwrap();
+            path
+        };
+        let played = |file: &str| {
+            let entry = serde_json::json!({"fallback": false, "files": {"mono": file}});
+            let (mut variants, mut row) = (Vec::new(), [-1.; segment::STRIDE]);
+            append_variants(&library, "era", Some(&entry), &mut variants, &mut row);
+            assert_eq!(row[segment::FIRST], if variants.is_empty() { -1. } else { 0. });
+            variants.first().map(|variant| variant.file.clone())
+        };
+        let shared = put("audio/enhanced/streams/vo/1.opus");
+        assert_eq!(played("streams/vo/1.opus"), Some(shared));
+        let own = put("audio/enhanced/era/streams/vo/1.opus");
+        assert_eq!(played("streams/vo/1.opus"), Some(own));
+        // Missing in both: named in the level's folder, and the original recording plays.
+        assert_eq!(played("streams/vo/2.opus"), Some(library.root().join("audio/enhanced/era/streams/vo/2.opus")));
+        put("audio/enhanced/other/1.opus");
+        fs::write(tmp.path().join("outside.opus"), "x").unwrap();
+        put("audio/enhanced/era/bare.opus");
+        for bad in ["../other/1.opus", "streams/../../other/1.opus", "streams/vo/../../../../../outside.opus", "streams\\vo\\1.opus", "c:/1.opus",
+                    "bare.opus", "streams/bare.opus", "manifest.json", "streams/vo/1.opus\0", "streams/vo\0/1.opus", "streams/vo/1.opus?x"] {
+            assert_eq!(played(bad), None, "{bad:?}");
+        }
+        // Folders that are links out of the library: a level's streams, then the shared ones too.
+        let link = |rel: &str| {
+            let (target, link) = (tmp.path().join("elsewhere"), library.root().join(rel));
+            fs::create_dir_all(target.join("vo")).unwrap();
+            fs::write(target.join("vo/9.opus"), "x").unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(target, link).unwrap();
+            #[cfg(windows)]
+            assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"])
+                .arg(link.to_str().unwrap().trim_start_matches(r"\\?\").replace('/', "\\")).arg(target).output().unwrap().status.success());
+        };
+        fs::remove_dir_all(library.root().join("audio/enhanced/era/streams")).unwrap();
+        link("audio/enhanced/era/streams");
+        assert!(library.root().join("audio/enhanced/era/streams/vo/9.opus").is_file());
+        let shared = put("audio/enhanced/streams/vo/9.opus");
+        assert_eq!(played("streams/vo/9.opus"), Some(shared));
+        fs::remove_dir_all(library.root().join("audio/enhanced/streams")).unwrap();
+        link("audio/enhanced/streams");
+        assert_eq!(played("streams/vo/9.opus"), None);
+    }
+
+    #[test]
     #[ignore = "requires a prepared 2005 English library with German and French voice packs"]
     fn prepared_voice_languages_keep_missing_lines() {
         let root = PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED names the prepared 2005 .content folder"));
@@ -356,8 +424,8 @@ mod tests {
         ).unwrap();
         let file = tmp.path().join("audio/streams/cw_vo.bin");
         let enhanced = serde_json::json!({
-            "command":{"fallback":false,"files":{"mono":"original.opus"}},
-            "missing":{"fallback":false,"files":{"mono":"missing.opus"}}
+            "command":{"fallback":false,"files":{"mono":"streams/cw_vo/original.opus"}},
+            "missing":{"fallback":false,"files":{"mono":"streams/cw_vo/missing.opus"}}
         });
         for language in ["en", "de", "fr", "it", "es"] {
             let folder = library.root().join("audio/voices").join(language);
@@ -385,7 +453,7 @@ mod tests {
                 } else {
                     assert_eq!(asset.file, file);
                     assert_eq!(row[segment::FIRST], 0.);
-                    assert!(variants[0].file.ends_with("audio/enhanced/era/missing.opus"));
+                    assert!(variants[0].file.ends_with("audio/enhanced/era/streams/cw_vo/missing.opus"));
                 }
             }
         }
