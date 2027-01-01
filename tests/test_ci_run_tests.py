@@ -444,5 +444,44 @@ class FreshProgramTests(unittest.TestCase):
         self.assertEqual(warm.returncode, 0, warm.stdout.decode(errors="replace"))
 
 
+@unittest.skipUnless(shutil.which("cargo"), "needs cargo")
+class DocFlagTests(unittest.TestCase):
+    """cargo test --doc runs the doc tests of a library with doctest = false; a plain cargo test
+    leaves them out. The runner's doc job must do as each does."""
+
+    def workspace(self, disabled_example):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "Cargo.toml").write_text('[workspace]\nmembers = ["off", "on"]\nresolver = "2"\n', encoding="utf-8")
+        for name, flag, example in (("off", "[lib]\ndoctest = false\n", disabled_example), ("on", "", "assert!(true);")):
+            (folder / name / "src").mkdir(parents=True)
+            (folder / name / "Cargo.toml").write_text(
+                f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n{flag}', encoding="utf-8")
+            (folder / name / "src" / "lib.rs").write_text(f"/// ```\n/// {example}\n/// ```\npub fn f() {{}}\n",
+                                                          encoding="utf-8")
+        return folder
+
+    def run_runner(self, folder, *arguments):
+        environment = dict(os.environ, CARGO_TARGET_DIR=str(folder / "target"))
+        result = subprocess.run([sys.executable, str(RUNNER), "--times", str(folder / "none.json"), *arguments],
+                                cwd=folder, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                timeout=600)
+        return result.returncode, result.stdout.decode(errors="replace")
+
+    def test_an_explicit_doc_run_runs_a_disabled_librarys_failing_example_and_fails(self):
+        folder = self.workspace("assert!(false);")
+        code, output = self.run_runner(folder, "--doc", "--", "--offline", "-p", "off", "--lib")
+        self.assertEqual(code, 1, output)
+        self.assertIn("off: doc test result FAILED with 1 failed", output)
+
+    def test_a_mixed_selection_runs_both_with_doc_and_only_the_enabled_one_without(self):
+        folder = self.workspace("assert!(true);")
+        code, output = self.run_runner(folder, "--doc", "--", "--offline", "-p", "off", "-p", "on", "--lib")
+        self.assertEqual(code, 0, output)
+        self.assertIn("==> Doc tests: 2 passed", output)
+        code, output = self.run_runner(folder, "--", "--offline", "-p", "off", "-p", "on")
+        self.assertEqual(code, 0, output)
+        self.assertIn("==> Doc tests: 1 passed", output)
+
+
 if __name__ == "__main__":
     unittest.main()

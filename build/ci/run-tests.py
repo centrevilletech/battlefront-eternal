@@ -103,6 +103,42 @@ def option_values(arguments, *names):
     return values
 
 
+SELECTION_FLAGS = {"--workspace", "--all"}
+SELECTION_OPTIONS = {"-p", "--package", "--exclude"}
+
+
+def without_packages(arguments):
+    """The arguments without their package selection."""
+    kept = []
+    arguments = list(arguments)
+    while arguments:
+        argument = arguments.pop(0)
+        if argument in SELECTION_FLAGS:
+            continue
+        if argument in SELECTION_OPTIONS:
+            if arguments:
+                arguments.pop(0)
+            continue
+        if argument.split("=", 1)[0] in SELECTION_OPTIONS and "=" in argument:
+            continue
+        kept.append(argument)
+    return kept
+
+
+def doc_selection(cargo_args, libraries, explicit):
+    """The cargo arguments of the doc job and the libraries it must run. cargo test --doc runs every
+    selected library's doc tests, doctest = false or not: so does an explicit --doc. A plain cargo
+    test leaves out those with doctest = false, so then the doc job selects only the others."""
+    if explicit or all(enabled for _, _, enabled in libraries):
+        return cargo_args, sorted(library for _, library, _ in libraries)
+    enabled = [(package, library) for package, library, on in libraries if on]
+    if not enabled:
+        return None, []
+    rest = without_packages(cargo_args)
+    return ([*rest, *(part for package, _ in enabled for part in ("-p", package))],
+            sorted(library for _, library in enabled))
+
+
 def without_targets(arguments):
     """The arguments without their target selection, and the selection."""
     kept, targets = [], []
@@ -157,7 +193,8 @@ def cargo_metadata(cargo_args):
 
 def expected_programs(metadata, cargo_args):
     """The test programs cargo test runs for these arguments, from the packages' targets alone:
-    a Counter of (package id, kind, target name), and the libraries of the selection with doc tests."""
+    a Counter of (package id, kind, target name), and the libraries of the selection that can have
+    doc tests: (package name, library name, whether its doctest flag leaves them on)."""
     rest, targets = without_targets(cargo_args)
     by_name = {package["name"]: package for package in metadata["packages"]}
     by_id = {package["id"]: package for package in metadata["packages"]}
@@ -188,8 +225,8 @@ def expected_programs(metadata, cargo_args):
             if target.get("required-features"):
                 raise Failure(f"{package['name']} {kind} {target['name']} has required features: this runner"
                               " cannot tell whether cargo builds it")
-            if kind == "lib" and target.get("doctest", True):
-                doc_libraries.append(target["name"].replace("-", "_"))
+            if kind == "lib":
+                doc_libraries.append((package["name"], target["name"].replace("-", "_"), target.get("doctest", True)))
             if not targets:
                 chosen = tested and kind in ("lib", "bin", "test", "bench", "example")
             else:
@@ -786,12 +823,13 @@ def main():
     try:
         metadata = cargo_metadata(cargo_args)
         expected, doc_libraries = expected_programs(metadata, cargo_args)
+        _, targets = without_targets(cargo_args)
+        doc_args, doc_libraries = doc_selection(cargo_args, doc_libraries, explicit=bool(targets))
         built = build(cargo_args)
         print(f"\n==> Built in {time.monotonic() - started:.0f}s", flush=True)
         programs = split_parts(inventory(metadata, expected, built, recorded_runs(cargo_args, harness_args)), parts)
-        _, targets = without_targets(cargo_args)
         if (not targets or options.doc) and doc_libraries:
-            programs.append(doc_program(cargo_args, harness_args, doc_libraries))
+            programs.append(doc_program(doc_args, harness_args, doc_libraries))
     except (Failure, subprocess.CalledProcessError, OSError, ValueError, KeyError) as error:
         print(f"error: {error}", flush=True)
         return 1
