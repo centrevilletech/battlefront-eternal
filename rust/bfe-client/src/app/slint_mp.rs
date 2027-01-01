@@ -98,7 +98,7 @@ pub(super) struct MpModels {
     pub(super) preview_still: Option<(String, bool)>,
     /// Map count the filter's map options were built for: the extracted-map list only changes
     /// with the content index, so it is rebuilt when that count changes, not every frame.
-    pub(super) map_options_key: Option<(usize, Option<String>)>,
+    pub(super) map_options_key: Option<(usize, usize)>,
     /// Sponsored servers' logos, loaded off the interface thread.
     pub(super) logos: std::cell::RefCell<SponsorLogos>,
 }
@@ -1016,7 +1016,7 @@ impl SlintHost {
         let map_idx = extracted()
             .position(|m| m.has_browser_id(&filters.map))
             .map_or(0, |at| at + 1);
-        if self.mp_models.map_options_key != Some((shell.app.data.maps.len(), bfe_render::hud_model2::catalog::message_locale())) {
+        if self.mp_models.map_options_key != Some((shell.app.data.maps.len(), bfe_render::hud_model2::language::active().index())) {
             let choices = |labels: &[&str]| -> ModelRc<SharedString> {
                 ModelRc::new(VecModel::from(labels.iter().map(|label| browser_label(label)).collect::<Vec<_>>()))
             };
@@ -1028,7 +1028,7 @@ impl SlintHost {
                 .chain(extracted().map(|m| map_label(&m.name.to_uppercase(), m.mod_id.is_some())))
                 .collect();
             sync_rows(&self.mp_models.map_options, &labels);
-            self.mp_models.map_options_key = Some((shell.app.data.maps.len(), bfe_render::hud_model2::catalog::message_locale()));
+            self.mp_models.map_options_key = Some((shell.app.data.maps.len(), bfe_render::hud_model2::language::active().index()));
         }
         mp.set_map_index(map_idx as i32);
 
