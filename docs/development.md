@@ -375,10 +375,11 @@ by `build/native/fetch-toolchain.py`, and the legal notices in `LICENSE`,
 `.github/workflows/ci.yml` validates the workspace on GitHub-hosted Linux and Windows runners using scripts under `build/ci/` and Cargo registry/target caching keyed on `rust/rust-toolchain.toml` and `rust/Cargo.lock`:
 
 - **Linux x86_64** runs the workspace tests and the ALSA null-device check in
-  `build/ci/linux.sh tests`. The parallel lint job checks generated code,
-  formatting, [determinism](invariants.md), repository policy and Clippy budgets.
-  It also runs the script runtime's release tests, the server startup and
-  release gate checks, and the Python tests.
+  `build/ci/linux.sh tests`. Beside it, one lint job checks generated code,
+  formatting, repository policy, Clippy and its budget (`linux.sh clippy`), and
+  another the [determinism](invariants.md) budget, the script runtime's release
+  tests, the server startup and release gate checks and the Python tests
+  (`linux.sh determinism`).
 - **Linux ARM64** runs the published-bytes determinism test, builds the release
   client and starts it under software OpenGL on every code PR. On main and full
   manual runs, one job runs the determinism test, full workspace and script
@@ -386,6 +387,10 @@ by `build/native/fetch-toolchain.py`, and the legal notices in `LICENSE`,
   optimizations. Both jobs must pass for CI to mark that tree as tested.
 - **`windows` (`windows-latest`, MSVC):** Runs `build/ci/windows.sh`, building the native Windows executables (`bfe-client`, `bfeserver`, `bfe-online`) for `x86_64-pc-windows-msvc`, running all device-independent unit and integration tests, and checking `bfeserver.exe --version`.
 - **`renderer-smoke-native` (`ubuntu-24.04`):** Builds `render-smoke` and runs `python3 tools/renderer-smoke-native.py` over Mesa `llvmpipe`, compiling and linking all 1,395 shader variants and drawing one scene per family (see [docs/renderer-smoke.md](renderer-smoke.md)).
+- **Job times:** the last job of `ci.yml` and `release.yml` (`build/ci/job_times.py`) reads the run's
+  jobs from the GitHub API, writes each job's time, wait for a runner and slowest step to the run's
+  summary and warns for a job over its budget in `build/ci/job-times.txt`, a job without a budget and
+  a budgeted job that did not run. The goal is 10 minutes a job; it never fails a run.
 
 ### Cross-architecture determinism and local `aarch64` testing (`qemu-user`)
 
