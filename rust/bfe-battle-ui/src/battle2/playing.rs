@@ -3,7 +3,7 @@ use super::{
     Aim, AimRelation, BattleView, Caption, ChatEntry, Event, Gauge, Lock, Message, Mode, Role, Slot,
     SlotKind, Target, Team, MESSAGE_LEAVING_TICKS, MESSAGE_TICKS,
 };
-use bfe_render::hud_model2::{captions::{caption, KILL}, language, Widget, PLANE};
+use bfe_render::hud_model2::{captions::{caption, KILL, KILL_2005}, language, Widget, PLANE};
 use bfe_render::interface::{rotate_z, translate, Anchor, Color, Instrument, MessagePanel, UV};
 
 
@@ -2840,7 +2840,7 @@ fn message_text<'a>(
                 "game.infomsg.killed"
             } else { key };
             if catalog.preferred(key).is_none() {
-                let pattern = language::active().lookup(KILL[kind])
+                let pattern = language::active().lookup(KILL_2005[kind])
                     .or_else(|| catalog.localized(key).is_none().then_some(KILL[kind]));
                 if let Some(pattern) = pattern {
                     let killer = actor.unwrap_or("");

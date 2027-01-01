@@ -889,7 +889,12 @@ impl SlintHost {
                 .zip(menu_places(rows))
                 .map(|(r, (line, part))| MenuRowItem {
                     id: r.id.as_str().into(),
-                    label: r.label.as_str().into(),
+                    // Nobody has chosen this name yet, so it is the game's own word.
+                    label: if r.id == "player" && r.label == bfe_shell::profile::DEFAULT_PLAYER_NAME {
+                        super::text_language::shown(&r.label)
+                    } else {
+                        r.label.as_str().into()
+                    },
                     disabled: r.disabled,
                     line: line as i32,
                     place: match part {

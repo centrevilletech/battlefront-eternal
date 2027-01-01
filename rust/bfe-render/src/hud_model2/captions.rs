@@ -60,9 +60,27 @@ pub const KILL: [&str; 5] = [
     "{killer} KILLED {victim}", "{killer} defeated {victim}",
 ];
 
+/// The same lines for the 2005 feed, which writes them as sentences between names in mixed case.
+/// It never names a teammate's killer apart.
+pub const KILL_2005: [&str; 5] = [
+    "{victim} died", "{victim} killed himself", KILL[2], "{killer} killed {victim}", KILL[4],
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_2005_kill_lines_are_sentences_in_every_language() {
+        use crate::hud_model2::language::available;
+        for lang in available().filter(|lang| lang.code() != "en") {
+            for key in [0, 1, 3, 4].map(|kind| KILL_2005[kind]) {
+                let text = lang.lookup(key).unwrap_or_else(|| panic!("{}: {key}", lang.code()));
+                let words = text.replace("{killer}", "").replace("{victim}", "");
+                assert!(!words.contains(char::is_uppercase), "{}: {text}", lang.code());
+            }
+        }
+    }
 
     #[test]
     fn the_common_objectives_have_a_line_in_every_language() {

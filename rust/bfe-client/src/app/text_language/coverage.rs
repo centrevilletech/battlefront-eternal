@@ -34,7 +34,6 @@ const UNSEEN: [&str; 34] = [
     "Enter one line for the reviewing",
     "Invitation issued.",
     "ANGLE (",
-    "PLAYER 1",
     "Unsupported binary VDF",
     "Unsupported ZIP compression method",
     "Unsupported archive compression method",
