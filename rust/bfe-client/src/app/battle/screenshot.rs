@@ -193,7 +193,7 @@ mod tests {
 
     #[test]
     fn every_notice_fits_the_stats_line_in_letters_the_game_fonts_have() {
-        // Both games' fonts stop at Latin-1: a typographic apostrophe draws nothing.
+        // Both games' fonts stop at Latin-1: a typographic apostrophe would come from ours.
         for file in [
             include_str!("../catalogue-de.json"),
             include_str!("../catalogue-fr.json"),

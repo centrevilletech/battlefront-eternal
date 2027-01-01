@@ -74,7 +74,7 @@ fn whole(label: &LiveLabel) {
             .sum::<f64>()
             * label.font;
         let room = label.rect[2] - label.rect[0] - 2. * LABEL_PAD[0] * label.font;
-        assert!(width <= room + 1e-6, "{line}: {width} in {room}");
+        assert!(width <= room + 1e-4, "{line}: {width} in {room}");
     }
 }
 

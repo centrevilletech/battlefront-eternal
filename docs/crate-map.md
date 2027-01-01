@@ -35,7 +35,7 @@ layer or the layers above it in this list, never on a layer below it:
               bfe-transport  basis-transcode  bfe-ui  sim-gen  bfe-vectorize
       |
  Data and     content  bfe-script  bfe-pose  audio  audio-decode
- kernels      audio-control  bfe-environment  bfe-render
+ kernels      audio-control  bfe-environment  bfe-text  bfe-render
       |
  Simulation   bfe-presentation  sim
       |
@@ -62,7 +62,7 @@ audio              -> v8math
 audio-decode       -> v8math
 audio-control      -> bfe-family, v8math
 bfe-environment    -> jsrt, three, v8math
-bfe-render         -> three, v8math, jsrt
+bfe-render         -> bfe-text, three, v8math, jsrt
 bfe-fsr            -> bfe-upscale
 bfe-metalfx        -> bfe-upscale
 bfe-xess           -> bfe-upscale
@@ -72,14 +72,14 @@ sim                -> bfe-family, bfe-presentation, bfe-script, bfe-wide, bfe-po
 bfe-content-native -> bfe-family, content, bfe-render, bfe-presentation, bfe-pose,
                       basis-transcode, three, jsrt, sim
 bfe-interface      -> bfe-family, bfe-storage, bfe-render
-bfe-battle-ui      -> bfe-family, bfe-render
+bfe-battle-ui      -> bfe-family, bfe-render, bfe-text
 bfe-online         -> bfe-family, bfe-storage, content, bfe-transport
 bfe-video          -> bfe-family, content
 bfe-desktop        -> basis-transcode, bfe-family, bfe-storage, bfe-transport,
                       bfe-online, content
 bfe-shell          -> bfe-battle-ui, bfe-family, audio, audio-control, audio-decode,
                       bfe-content-native, bfe-online, bfe-interface, bfe-render,
-                      content, jsrt, bfe-video
+                      bfe-text, content, jsrt, bfe-video
 bfe-client         -> every crate above except sim-gen
 bfe-server         -> content, bfe-content-native, bfe-family, bfe-online,
                       bfe-script, bfe-storage, sim, bfe-transport
@@ -333,10 +333,16 @@ the OPTIONS pages (`option_pages`) and key bindings (`hotkeys`). It depends on
 `bfe-family`, `bfe-storage` and `bfe-render`. It must not depend on the
 simulation. Tests are in `src/`. Serves both games. See [menus.md](menus.md).
 
+**`bfe-text`** draws and measures text in every display language for the menus
+and both games' battle HUDs: the typefaces beside Saira, one texture of glyphs
+drawn when a text first needs them, upper and lower case by language, and line
+breaks in Thai, Chinese and Japanese. It has no workspace dependencies. Tests:
+`rust/bfe-text/tests/`. Serves both games. See [hud.md](hud.md).
+
 **`bfe-battle-ui`** owns the screens over a battle: the spawn screen
 (`spawn`), scoreboard (`scoreboard`), pause menu (`pause`), chat, HUD input
 publishing (`hud_input`) and the 2005 battle screens (`battle2`). It depends
-on `bfe-family` and `bfe-render`. It must not depend on the simulation; it
+on `bfe-family`, `bfe-render` and `bfe-text`. It must not depend on the simulation; it
 reads published state. Tests are in `src/`. Serves both games. See
 [spawn-screen.md](spawn-screen.md), [scoreboard.md](scoreboard.md).
 
@@ -371,7 +377,7 @@ the released build). Serves both games. See [desktop.md](desktop.md),
 (`loading.rs`; the 2005 loading presentation in `loading2.rs`), shell music and
 sounds, screen transitions and the version line (`version`). It depends on
 `bfe-battle-ui`, `bfe-interface`, `bfe-online`, `bfe-video`,
-`bfe-content-native`, `bfe-render`, the three audio crates, `content`, `jsrt`
+`bfe-content-native`, `bfe-render`, `bfe-text`, the three audio crates, `content`, `jsrt`
 and `bfe-family`. Tests: `src/` and `rust/bfe-shell/tests/`. Serves both
 games.
 

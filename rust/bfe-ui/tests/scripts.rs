@@ -78,7 +78,7 @@ fn every_language_is_drawn_in_our_own_fonts() {
         theme.set_menu_theme(look.into());
         ui.set_theme_index(match look { "bf1" => 0, "bf2" => 1, _ => 2 });
         // Every language drawn as its own menu of two rows, which are cut out below each other.
-        let (w, h, band) = (1280, 720, 310..392);
+        let (w, h, band) = (1280, 720, 356..438);
         window.set_size(PhysicalSize::new(w, h));
         theme.set_viewport_width(w as f32);
         theme.set_viewport_height(h as f32);
