@@ -170,8 +170,9 @@ impl Pipeline {
             render.set_bind_group(0, picture, &[]);
             render.set_bind_group(1, mask, &[]);
             let start = draw.first as u32;
-            let masked = u32::from(draw.mask != 0);
-            render.draw_indexed(start..start + draw.count as u32, 0, masked..masked + 1);
+            let glyphs = u32::from(draw.texture == crate::glyph_page::SHELL);
+            let flags = u32::from(draw.mask != 0) | glyphs << 1;
+            render.draw_indexed(start..start + draw.count as u32, 0, flags..flags + 1);
         }
     }
 }

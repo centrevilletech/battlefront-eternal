@@ -49,9 +49,9 @@ impl Live {
         self.page_chat.last = None;
         let game = &self.font_atlas.coverage;
         let own = self.art.fonts[0].own.map_or(0, |own| own.page);
-        let ink = bfe_text::read_pixels(|side, pixels| raster(batch, size, &[
+        let ink = bfe_text::read_pixels(|pixels| raster(batch, size, &[
             Ink { page: self.font_atlas.handle, size: [game.width() as usize, game.height() as usize], coverage: game.as_raw() },
-            Ink { page: own, size: [side; 2], coverage: pixels },
+            Ink { page: own, size: [bfe_text::SIDE; 2], coverage: pixels },
         ]))?;
         self.page_chat.last = Some((size, batch.count, ink.clone()));
         Some(ink)

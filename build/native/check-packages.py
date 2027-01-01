@@ -50,7 +50,18 @@ import tarfile
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from stage import MACOS_APP_NAME, normalize_platform, sha256_file
+from stage import MACOS_APP_NAME, REPO_ROOT, normalize_platform, sha256_file
+
+FONTS = REPO_ROOT / 'rust/bfe-client/assets/fonts'
+
+
+def check_collection(files: list[dict], resources: str) -> None:
+    # A manifest built from an incomplete tree can be internally consistent.
+    font = FONTS / 'noto-sans-cjk.ttc'
+    path = f'{resources}/fonts/{font.name}'
+    entries = [entry for entry in files if entry.get('path') == path]
+    if len(entries) != 1 or entries[0].get('sha256') != sha256_file(font):
+        raise RuntimeError(f'Missing or incorrect font: {path}')
 
 
 def format_mib(num_bytes: int) -> str:
@@ -67,6 +78,9 @@ def verify_tree_manifest(root: Path, tree_path: Path, allow_extra_root: set[str]
     if not isinstance(files, list) or not files:
         raise RuntimeError(f'Empty or invalid files list in {tree_path}')
     is_windows_manifest = str(manifest.get('platform', '')).startswith('win32-')
+
+    if tree_path.parent != root:  # The dedicated server has a root-level index and no UI.
+        check_collection(files, 'resources')
 
     expected_paths: set[str] = set()
     for entry in files:
@@ -187,13 +201,17 @@ def smoke_python(root: Path, platform: str, tools_subdir: str = 'resources/tools
 TEST_KEY_MARKER = b'bfe-update-test-key-build'
 
 
-def refuse_test_key_bytes(data: bytes, label: str) -> None:
+def check_client_bytes(data: bytes, label: str) -> None:
     if TEST_KEY_MARKER in data:
         raise RuntimeError(f'{label} was built with the update-test-key feature and trusts a test update key')
+    # The small fonts ship inside bfe-client, including in a new update blob.
+    for font in sorted(FONTS.glob('*.ttf')):
+        if font.read_bytes() not in data:
+            raise RuntimeError(f'{label} lacks the embedded font {font.name}')
 
 
-def refuse_test_key(binary: Path) -> None:
-    refuse_test_key_bytes(binary.read_bytes(), str(binary))
+def check_client(binary: Path) -> None:
+    check_client_bytes(binary.read_bytes(), str(binary))
 
 
 def check_staged_dir(staged_dir: Path, platform: str) -> None:
@@ -201,7 +219,7 @@ def check_staged_dir(staged_dir: Path, platform: str) -> None:
     manifest = verify_tree_manifest(staged_dir, staged_dir / 'resources' / 'bfe-tree.json', allow_extra_root=set())
     client_bin = staged_dir / ('bfe-client.exe' if is_windows else 'bfe-client')
     server_bin = staged_dir / ('bfeserver.exe' if is_windows else 'bfeserver')
-    refuse_test_key(client_bin)
+    check_client(client_bin)
     smoke_binary(client_bin, 'staged bfe-client')
     if 'server_executable' in manifest:
         smoke_binary(server_bin, 'staged bfeserver')
@@ -255,7 +273,7 @@ def check_deb(deb_path: Path, platform: str, install_deb: bool = False) -> None:
         opt_app = root / 'opt' / 'Battlefront Eternal'
         check_glibc_dependency(depends, [opt_app / 'bfe-client', opt_app / 'bfeserver'])
         manifest = verify_tree_manifest(opt_app, opt_app / 'resources' / 'bfe-tree.json', allow_extra_root=set())
-        refuse_test_key(opt_app / 'bfe-client')
+        check_client(opt_app / 'bfe-client')
         has_server = 'server_executable' in manifest
 
         required_links = [
@@ -326,7 +344,7 @@ def check_appimage(appimage_path: Path, platform: str) -> None:
         extra = {'AppRun', 'battlefront-eternal.desktop', 'battlefront-eternal.png', '.DirIcon', 'usr', 'lib'}
         manifest = verify_tree_manifest(sq, sq / 'resources' / 'bfe-tree.json', allow_extra_root=extra)
         check_host_display_libraries(sq)
-        refuse_test_key(sq / 'bfe-client')
+        check_client(sq / 'bfe-client')
         smoke_binary(sq / 'AppRun', 'AppImage AppRun')
         if 'server_executable' in manifest:
             smoke_binary(sq / 'bfeserver', 'AppImage bfeserver')
@@ -389,7 +407,7 @@ def verify_extracted_windows_tree(extracted_dir: Path, platform: str, run_smoke:
         tree_path,
         allow_extra_root={'$PLUGINSDIR', '$TEMP', '$R0', 'Uninstall Battlefront Eternal.exe'},
     )
-    refuse_test_key(payload_root / 'bfe-client.exe')
+    check_client(payload_root / 'bfe-client.exe')
     should_smoke = (os.name == 'nt') if run_smoke is None else run_smoke
     if should_smoke:
         smoke_binary(payload_root / 'bfe-client.exe', 'extracted bfe-client.exe')
@@ -436,7 +454,7 @@ def sign_macos(*args: str) -> None:
 
 def check_macos_app(app: Path, platform: str, notarized: bool = False, run_programs: bool = True) -> dict:
     contents = app / 'Contents'
-    refuse_test_key(contents / 'MacOS' / 'bfe-client')
+    check_client(contents / 'MacOS' / 'bfe-client')
     with (contents / 'Info.plist').open('rb') as handle:
         info = plistlib.load(handle)
     expected = {
@@ -559,6 +577,8 @@ def check_update_payload(payload_path: Path, platform: str) -> None:
             if links.get(f'{MACOS_APP_NAME}/Contents/MacOS/resources') != '../Resources':
                 raise RuntimeError(f'{manifest_name} lacks the Contents/MacOS/resources link')
 
+        resources = f'{MACOS_APP_NAME}/Contents/Resources' if platform.startswith('darwin-') else 'resources'
+        check_collection(manifest['files'], resources)
         exe_sha256 = str(matching[0].get('sha256', '')).lower()
         blobs_dir = work / 'blobs'
         if blobs_dir.is_dir():
@@ -569,7 +589,7 @@ def check_update_payload(payload_path: Path, platform: str) -> None:
                 if actual != digest:
                     raise RuntimeError(f'Corrupt blob {blob_path.name} in {payload_path}: sha256={actual}')
                 if digest.lower() == exe_sha256:
-                    refuse_test_key_bytes(raw, f'{payload_path.name}:{exe_name}')
+                    check_client_bytes(raw, f'{payload_path.name}:{exe_name}')
 
 
 def main() -> None:

@@ -12,27 +12,38 @@ The games' bitmap fonts hold ASCII and the Western European letters.
 `interface::Font::complete` puts our own typefaces behind one: Saira for the
 other Latin letters, Exo 2 for Cyrillic, Chakra Petch for Thai and Noto Sans CJK
 for Han, kana and Hangul. They take the height of the game's capitals, its
-baseline and, for Latin and Cyrillic, its width. A word never mixes the two: one
-the game's font can spell keeps the game's pictures, except in a language that
-font cannot write (Polish, Turkish), where every word is in ours. Names and chat may hold any of these scripts
-in every language.
+baseline and, for Latin and Cyrillic, its width. The HUD switches alphabetic
+words to the bundled face when the game lacks a required letter beyond Latin-1.
+For Polish and Turkish it checks the language's letters even in words spelled
+with ASCII alone. Names and chat may use these scripts in every language.
 
 `bfe-text` draws a glyph when a text first needs it, at the size it is shown,
-into one texture of 1024 pixels a side. The texture grows once, to 2048, and is
-then started again with the letters still in use. Each renderer copies only the
-rows that changed. Text on screen costs no allocation after its first frame. The
-CJK collection (`resources/fonts/noto-sans-cjk.ttc`) is mapped when a text first
-has such a character.
+into one 2048 × 2048 single-channel texture. Renderers copy only the rows that
+changed. When the texture is full, the shelves that no text used for the longest
+time are emptied for new glyphs; letters on the screen keep their places. If one
+frame asks for more than fits, its remaining letters use a reserved strip at a
+smaller size, and the atlas starts afresh in the next frame. Reusing cached glyphs
+and line breaks with a retained HUD batch avoids allocations. Blank glyphs use a
+separate cache of up to 512 entries. Slint scans the CJK collection
+(`resources/fonts/noto-sans-cjk.ttc`) during setup. The HUD maps it on demand.
+
+Names and chat may hold anything. A letter keeps at most two different visible
+marks, which is what Vietnamese and Thai need, and none reaches further than Thai's own
+tones, so a pile of marks stays in its line. Writing direction controls and zero-width characters draw nothing. A
+character without a glyph, also because the CJK file is missing or damaged, draws
+the game font's replacement character or a question mark. The log names the file
+once.
 
 Rules for new text:
 
-- Measure with the font that draws: `Font::width`, `Font::step`, and
-  `bfe_text::width` for the page labels.
+- Measure with the font that draws: `Font::width`, `Font::reader` for single
+  letters of a text, and `bfe_text::width` for the page labels.
 - Wrap with `bfe_text::breaks` or `bfe_text::words`. Thai has no spaces between
   words, and Chinese and Japanese may not start a line with a closing mark.
-- Change case with `bfe_text::upper`, `lower` and `title`, which know Turkish and
-  leave scripts without case alone. Dictionary keys keep the plain
-  `to_uppercase`.
+- Use `bfe_text::upper` and `bfe_text::lower` for display text, or
+  `bfe_text::upper_char` and `bfe_text::lower_char` for individual letters.
+  For menu button titles use `bfe_ui::format_label`. Keep dictionary keys
+  independent of the display language with `to_uppercase`.
 - A letter and its marks are one picture (`bfe_text::cluster`); never draw half.
 
 `tools/prepare-page-font.py` prepares the typefaces from their official releases

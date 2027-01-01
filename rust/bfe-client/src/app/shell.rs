@@ -1332,7 +1332,8 @@ impl ShellHost {
         core.add_texture(solid_tex);
 
         // Slot 2 = built-in 5x7 ASCII fallback font texture.
-        let (font_rgba, fw, fh, fonts) = build_fallback_ascii_font(2);
+        let (font_rgba, fw, fh, mut fonts) = build_fallback_ascii_font(2);
+        fonts.complete(glyph_page::SHELL, HUD_WEIGHT, f64::from(size[1]) / 768.);
         let font_tex = Self::upload_rgba(&core.gl, fw as i32, fh as i32, &font_rgba)?;
         core.add_texture(font_tex);
 
@@ -4264,7 +4265,7 @@ impl ShellHost {
         gl: &glow::Context,
         alpha: &[u8],
     ) -> Result<glow::Texture, String> {
-        glyph_page::coverage(gl, None, 1024, alpha, true, None)
+        glyph_page::coverage(gl, None, 1024, Some(alpha), true)
     }
 
     /// Creates a linear-filtered `CLAMP_TO_EDGE` 2D OpenGL texture from raw RGBA8 bytes.

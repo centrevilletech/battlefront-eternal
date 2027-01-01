@@ -74,12 +74,7 @@ fn chinese_and_japanese_have_their_own_forms() {
         set_language(code);
         let found = glyph(&units(ch), 500, 48., 1.).unwrap();
         set_language("en");
-        let mut pixels = Vec::new();
-        bfe_text::with_pixels(&mut 0, |side, all, _| {
-            let [l, t, r, b] = found.uv.map(|v| (v * side as f64).round() as usize);
-            (t..b).for_each(|y| pixels.extend_from_slice(&all[y * side + l..y * side + r]));
-        });
-        pixels
+        self::picture(found)
     };
     for ch in ["直", "骨"] {
         let [ja, hans, hant] = ["ja", "zh-Hans", "zh-Hant"].map(|code| picture(code, ch));
@@ -134,7 +129,7 @@ fn case_follows_the_language() {
 }
 
 #[test]
-fn a_warm_frame_allocates_nothing_and_a_full_texture_recovers() {
+fn a_warm_frame_allocates_nothing() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let lines = ["ยินดีต้อนรับสู่สนามรบ", "「戦場」へ、ようこそ。", "ЗАХВАТИТЕ ПОСТ", "전장에 오신"].map(units);
     let frame = || {
@@ -157,18 +152,116 @@ fn a_warm_frame_allocates_nothing_and_a_full_texture_recovers() {
     let before = bfe_test_alloc::thread_allocations();
     frame();
     assert_eq!(bfe_test_alloc::thread_allocations(), before);
-    // Far more letters than the texture holds, as a long list at a great size would ask for.
-    let began = std::time::Instant::now();
-    let mut short = 0;
-    for code in 0x4e00..0x5e00u16 {
-        if glyph(&[code], 600, 80., 1.).is_none() {
-            short += 1;
-            bfe_text::begin_frame();
-            assert!(glyph(&[code], 600, 80., 1.).is_some());
+}
+
+/// The coverage a letter's `uv` names.
+fn picture(found: bfe_text::Drawn) -> Vec<u8> {
+    let [l, t, r, b] = found.uv.map(|v| (v * bfe_text::SIDE as f64).round() as usize);
+    bfe_text::read_pixels(|all| (t..b).flat_map(|y| all[y * bfe_text::SIDE + l..y * bfe_text::SIDE + r].to_vec()).collect())
+}
+
+#[test]
+fn long_chat_in_mixed_scripts_never_loses_a_letter() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    // A battle's own words stay on the screen while 1,500 new lines of chat pass, twenty at a
+    // time and each of other letters: many times what the texture holds.
+    let own = units("지휘 초소를 점령하라 탄약 체력 증원군");
+    let letter = |n: usize| match n % 3 {
+        0 => 0x4e00 + (n * 7919 % 20000) as u16,
+        1 => 0xac00 + (n * 7907 % 11000) as u16,
+        _ => 0x410 + (n * 31 % 64) as u16,
+    };
+    let (mut first, mut seen, mut slowest) = (None, 0, 0.);
+    for line in 0..1500 {
+        let began = std::time::Instant::now();
+        bfe_text::begin_frame();
+        let chat = (line * 40..(line + 20) * 40).map(letter);
+        let shown: Vec<_> = own.iter().copied().filter(|&c| c > 32).chain(chat)
+            .map(|c| (c, glyph(&[c], 600, 34., 1.).unwrap())).collect();
+        slowest = f64::max(slowest, began.elapsed().as_secs_f64() * 1000.);
+        assert!(shown.iter().all(|(_, g)| g.uv[0] < g.uv[2]), "line {line}");
+        // The letters of this frame hold their own pictures, and those drawn for good stay sharp.
+        let mut places: Vec<_> = shown.iter().map(|(c, g)| (g.uv.map(|v| (v * 2048.) as u32), *c)).collect();
+        places.sort_unstable();
+        places.dedup();
+        assert!(places.windows(2).all(|two| two[0].0 != two[1].0), "line {line}");
+        let now: Vec<_> = shown[..8].iter().map(|(_, g)| picture(*g)).collect();
+        assert!(*first.get_or_insert_with(|| now.clone()) == now, "line {line}");
+        bfe_text::with_pixels(&mut seen, |row, rows| assert!(row * bfe_text::SIDE + rows.len() <= bfe_text::SIDE * bfe_text::SIDE));
+    }
+    eprintln!("slowest of 1500 frames of chat: {slowest:.2} ms");
+}
+
+#[test]
+fn one_frame_with_too_many_large_letters_shows_them_all_and_the_next_ones_rest() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut seen = 0;
+    let mut last = 0;
+    for frame in 0..6 {
+        let began = std::time::Instant::now();
+        bfe_text::begin_frame();
+        let lost = (0..256).filter(|n| glyph(&[0x4e00 + n * 11], 600, 200., 1.).is_none_or(|g| g.uv[0] >= g.uv[2])).count();
+        eprintln!("256 letters of 160 pixels, frame {frame}: {:.2} ms", began.elapsed().as_secs_f64() * 1000.);
+        assert_eq!(lost, 0, "frame {frame}");
+        last = 0;
+        bfe_text::with_pixels(&mut seen, |_, rows| last += rows.len());
+    }
+    assert_eq!(last, 0, "the same letters are not drawn again in every frame");
+}
+
+#[test]
+fn stacked_marks_stay_in_their_line() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let letter = |text: &str| {
+        let text = units(text);
+        assert_eq!(cluster(&text, 0), text.len(), "one picture");
+        (glyph(&text, 600, 32., 1.).unwrap(), advance(&text, 600).unwrap())
+    };
+    // What Thai and Vietnamese write, and how far that reaches.
+    for (marked, bare) in [
+        ("ที่", "ท"), ("ปี่", "ป"), ("กู้", "ก"), ("สิ์", "ส"), ("e\u{302}\u{301}", "e"), ("a\u{323}\u{302}", "a"), ("A\u{308}", "A"),
+    ] {
+        let (got, plain) = (letter(marked), letter(bare));
+        assert!(got.0 != plain.0 && (got.1 - plain.1).abs() < 0.02, "{marked}");
+    }
+    assert!(letter("น้ำ").1 > letter("น").1 + 0.2, "sara am keeps its own width");
+    assert!(letter("A\u{302}\u{303}").0 != letter("A\u{302}").0, "a Vietnamese capital keeps both");
+    // Every Thai letter with every vowel and tone: no mark is left out.
+    let mut reach = [0f64, 0f64];
+    for base in ('ก'..='ฮ').filter(|c| !"ฤฦ".contains(*c)) {
+        bfe_text::begin_frame();
+        for vowel in ['\u{e31}', '\u{e34}', '\u{e35}', '\u{e36}', '\u{e37}', '\u{e38}', '\u{e39}'] {
+            let low = letter(&format!("{base}{vowel}")).0;
+            assert!(low != letter(&base.to_string()).0, "{base}{vowel}");
+            reach[1] = reach[1].max(low.rect[3]);
+            for tone in '\u{e48}'..='\u{e4c}' {
+                let high = letter(&format!("{base}{vowel}{tone}")).0;
+                assert!(high.rect[1] < low.rect[1], "{base}{vowel}{tone}");
+                reach[0] = reach[0].min(high.rect[1]);
+            }
         }
     }
-    eprintln!("4096 large letters: {:.1} ms, {short} times full", began.elapsed().as_secs_f64() * 1000.);
-    assert!(short > 1);
-    frame();
-    bfe_text::with_pixels(&mut 0, |side, pixels, _| assert_eq!((side, pixels.len()), (2048, 2048 * 2048)));
+    eprintln!("Thai reaches {reach:?}");
+    let marks = ['\u{300}', '\u{301}', '\u{302}', '\u{303}', '\u{308}', '\u{30a}', '\u{323}', '\u{e34}', '\u{e35}', '\u{e37}', '\u{e39}', '\u{e48}', '\u{e49}', '\u{e4a}', '\u{e4c}'];
+    for base in "aAÅÂgĄТйทปฎญ戦가 ".chars() {
+        bfe_text::begin_frame();
+        let plain = advance(&units(&base.to_string()), 600).unwrap();
+        for first in marks {
+            for second in marks {
+                for times in [1, 5] {
+                    let text: String = std::iter::once(base).chain([first, second].repeat(times)).collect();
+                    let (found, moved) = letter(&text);
+                    assert!((moved - plain).abs() < 0.1, "{text:?} moves the pen by {moved}, not {plain}");
+                    reach = [reach[0].min(found.rect[1]), reach[1].max(found.rect[3])];
+                }
+            }
+        }
+        let many: String = std::iter::once(base).chain(std::iter::repeat_n('\u{301}', 200)).collect();
+        assert_eq!(letter(&many), letter(&format!("{base}\u{301}")));
+    }
+    eprintln!("marks reach {reach:?}");
+    assert!(reach[0] > -1.3 && reach[1] < 0.62, "{reach:?}");
+    for none in ["\u{202e}", "\u{2066}", "\u{200b}", "\u{200d}", "\u{feff}"] {
+        assert_eq!((advance(&units(none), 600), glyph(&units(none), 600, 32., 1.)), (Some(0.), Some(Default::default())));
+    }
 }
