@@ -252,7 +252,7 @@ fn facts(list: &[Fact], named_mods: bool) -> Vec<ModFact> {
             let label = if named_mods { f.label.as_str() } else { caption(&f.label) };
             let value = match f.label.as_str() {
                 "NOTES" | "PROBLEM" | "OUT OF DATE" | "NOT PREPARED" | "TO UPDATE" |
-                "TO PREPARE" | "TO PREPARE AGAIN" | "NEEDS" if !named_mods => told(&f.value).into(),
+                "TO PREPARE" | "TO PREPARE AGAIN" if !named_mods => told(&f.value).into(),
                 _ => f.value.as_str().into(),
             };
             ModFact { label: label.into(), value, warn: f.warn }
@@ -1182,6 +1182,16 @@ pub(super) fn hide(root: &GameUi) {
 mod tests {
     use super::{applicable, format_conflict_detail, ModsAction};
     use bfe_desktop::mods::{ModConflict, ModConflictOver, ModKind};
+
+    #[test]
+    fn a_dependency_named_like_an_archive_error_survives() {
+        crate::app::text_language::in_german(|| {
+            let name = "Archive is truncated. {name}";
+            let value = bfe_render::say!("{name} (installed)", name);
+            let fact = super::Fact { label: "NEEDS".into(), value, warn: false };
+            assert!(super::facts(&[fact], false)[0].value.as_str().contains(name));
+        });
+    }
 
     #[test]
     fn mod_fields_do_not_become_menu_text_or_error_messages() {

@@ -2024,7 +2024,7 @@ impl ModsManager {
         facts.push(fact("SIZE", counted!("{size} in {n} files", "{size} in {n} file", inspection.file_count, size = size_text(inspection.total_bytes))));
         let needs = self.ctx.install_needs(inspection);
         if let Some(needs) = &needs {
-            facts.push(fact("NEEDS", needs.text()));
+            facts.push(fact("NEEDS", super::text_language::told(&needs.text())));
         }
         let authors: &[String] = catalogue_entry
             .as_ref()
