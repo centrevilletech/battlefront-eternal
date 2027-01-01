@@ -124,33 +124,54 @@ pub fn told(text: &str) -> String {
         }
         if let Some(known) = seen.get(text) { return known.clone(); }
         let out = told_in(lang, text);
-        seen.insert(text.to_owned(), out.clone());
+        if text.len() <= 4096 { seen.insert(text.to_owned(), out.clone()); }
         out
     })
 }
 
 fn told_in(lang: Language, text: &str) -> String {
-    if let Some(whole) = recognised(lang, text, 0) { return whole; }
+    if let Some(whole) = lang.lookup(text) { return whole.to_owned(); }
     if text.contains('\n') {
+        if let Some(whole) = recognised(lang, text, 0) { return whole; }
         return text.split('\n').map(|line| told_in(lang, line)).collect::<Vec<_>>().join("\n");
     }
-    if let Some(item) = text.strip_prefix("\u{2022} ") {
-        return format!("\u{2022} {}", told_in(lang, item));
-    }
-    // Facts in a row, each its own text.
-    if text.contains(" \u{b7} ") {
-        return text.split(" \u{b7} ").map(|part| told_in(lang, part)).collect::<Vec<_>>().join(" \u{b7} ");
-    }
-    // Several sentences in one line: the longest known start, then the rest. A sentence no
-    // key covers (or one translated before) stays as it is.
+    let (bullet, text) = text.strip_prefix("\u{2022} ").map_or(("", text), |item| ("\u{2022} ", item));
+    // Try only a bounded number of sentence endings at a time. A long list of
+    // unknown messages must not try every prefix of every suffix or exhaust the stack.
     let ends: Vec<usize> = text.match_indices(['.', '?', '!', ':', '。', '？', '！'])
-        .map(|(at, mark)| at + mark.len()).filter(|&end| text[end..].starts_with(' ')).collect();
-    let known = ends.iter().rev().find_map(|&end| Some((end, recognised(lang, &text[..end], 0)?)));
-    let head = known.or_else(|| ends.first().map(|&end| (end, text[..end].to_owned())));
-    match head {
-        Some((end, head)) => sentences([head, told_in(lang, text[end..].trim_start())]),
-        None => text.to_owned(),
+        .map(|(at, mark)| at + mark.len()).filter(|&end| text[end..].starts_with(' '))
+        .chain([text.len()]).collect();
+    let mut out = bullet.to_owned();
+    let mut start = 0;
+    let mut rest = ends.as_slice();
+    while !rest.is_empty() {
+        let window = &rest[..rest.len().min(8)];
+        // A trailing message must not end up inside a filename or error value.
+        let split = window.iter().rev().find_map(|&end| {
+            if end == text.len() || rest.len() > 8 { return None; }
+            lang.lookup(text[end..].trim_start())?;
+            Some((end, recognised(lang, &text[start..end], 0)?))
+        });
+        let known = split.or_else(|| window.iter().rev().find_map(|&end| {
+            Some((end, recognised(lang, &text[start..end], 0)?))
+        }));
+        let end = if let Some((end, shown)) = known {
+            out.push_str(&shown);
+            end
+        } else {
+            let part = &text[start..rest[0]];
+            if part.contains(" \u{b7} ") {
+                out.push_str(&part.split(" \u{b7} ").map(|v| recognised(lang, v, 0).unwrap_or_else(|| v.to_owned())).collect::<Vec<_>>().join(" \u{b7} "));
+            } else {
+                out.push_str(part);
+            }
+            rest[0]
+        };
+        start = text.len() - text[end..].trim_start().len();
+        if !matches!(lang.code(), "ja" | "zh-Hans" | "zh-Hant") { out.push_str(&text[end..start]); }
+        rest = &rest[rest.partition_point(|&at| at <= end)..];
     }
+    out
 }
 
 /// Values that are themselves sentences of the program, so they are translated too.
@@ -219,13 +240,9 @@ type Fields<'a> = Vec<(&'a str, &'a str)>;
 fn recognised(lang: Language, text: &str, depth: usize) -> Option<String> {
     if let Some(known) = lang.lookup(text) { return Some(known.to_owned()); }
     if let Some((_, key)) = CAUSES.iter().find(|(start, _)| text.starts_with(start)) { return lang.lookup(key).map(str::to_owned); }
-    let mut best: Option<(usize, &str, Fields)> = None;
-    let patterns = patterns(lang).iter().map(|(key, letters)| (key.as_str(), key.as_str(), *letters));
-    for (pattern, key, letters) in patterns.chain(WRITTEN.iter().map(|(said, key)| (*said, *key, fixed(said)))) {
-        if best.as_ref().is_some_and(|(most, ..)| *most >= letters) { continue; }
-        if let Some(values) = values_of(pattern, text) { best = Some((letters, key, values)); }
-    }
-    let (_, key, values) = best?;
+    let (key, values) = patterns(lang).iter().find_map(|&(pattern, key)| {
+        Some((key, values_of(pattern, text)?))
+    })?;
     let spoken: Vec<(&str, String)> = values.into_iter().map(|(name, value)| {
         let shown = if depth < 3 && SPOKEN.contains(&name) { spoken(lang, value, depth + 1) } else { value.to_owned() };
         (name, shown)
@@ -254,14 +271,18 @@ fn fixed(pattern: &str) -> usize {
     }).count()
 }
 
-/// The chosen catalogue's keys that hold values, with how many letters each fixes.
-fn patterns(lang: Language) -> &'static [(String, usize)] {
-    static TABLES: [OnceLock<Vec<(String, usize)>>; language::ALL.len()] = [const { OnceLock::new() }; language::ALL.len()];
+/// Borrow keys from the selected dictionary. Try the most specific first, in stable
+/// order even when several keys have the same number of fixed letters.
+type Pattern = (&'static str, &'static str);
+
+fn patterns(lang: Language) -> &'static [Pattern] {
+    static TABLES: [OnceLock<Vec<Pattern>>; language::ALL.len()] = [const { OnceLock::new() }; language::ALL.len()];
     TABLES[lang.index()].get_or_init(|| {
-        lang.keys().filter(|key| key.contains('{') && !key.contains('|'))
-            .map(|key| (key.to_owned(), fixed(key)))
-            .filter(|(key, letters)| *letters > 4 || NUMBERS.iter().any(|name| key.contains(&format!("{{{name}}}"))))
-            .collect()
+        let mut keys: Vec<_> = lang.keys().filter(|key| key.contains('{') && !key.contains('|'))
+            .filter(|key| fixed(key) > 4 || NUMBERS.iter().any(|name| key.contains(&format!("{{{name}}}"))))
+            .map(|key| (key, key)).chain(WRITTEN).collect();
+        keys.sort_by_cached_key(|&(pattern, key)| (std::cmp::Reverse(fixed(pattern)), pattern, key));
+        keys
     })
 }
 
@@ -283,6 +304,7 @@ fn values_of<'a>(pattern: &'a str, text: &'a str) -> Option<Fields<'a>> {
         };
         let value = &text[..end];
         if value.is_empty() || (NUMBERS.contains(&name) && !value.bytes().all(|b| b.is_ascii_digit())) { return None; }
+        if values.iter().any(|&(previous, first)| previous == name && first != value) { return None; }
         values.push((name, value));
         text = &text[end + literal.len()..];
         match next {
@@ -397,5 +419,29 @@ mod tests {
     fn english_hears_every_part_of_the_program_unchanged() {
         language::preview(language::ALL[0]);
         assert_eq!(told("Anything at all."), "Anything at all.");
+    }
+
+    #[test]
+    fn a_filename_does_not_take_the_next_sentence() {
+        let de = language::ALL[2];
+        let key = "Game install is missing {file}.";
+        let second = "Keep it zipped.";
+        let file = "A. B.{n}.lvl";
+        assert_eq!(told_in(de, &format!("{} {second}", key.replace("{file}", file))),
+            format!("{} {}", de.lookup(key).unwrap().replace("{file}", file), de.lookup(second).unwrap()));
+    }
+    #[test]
+    fn a_repeated_name_must_match_both_times() {
+        let de = language::ALL[2];
+        let text = "First has what it needs: turn Second on.";
+        assert!(told_in(de, text).contains("Second"));
+    }
+
+    #[test]
+    fn long_lists_keep_their_last_sentence_and_all_unknown_words() {
+        let de = language::ALL[2];
+        let list = "Unknown. ".repeat(128);
+        let last = "Keep it zipped.";
+        assert_eq!(told_in(de, &format!("{list}{last}")), format!("{list}{}", de.lookup(last).unwrap()));
     }
 }
