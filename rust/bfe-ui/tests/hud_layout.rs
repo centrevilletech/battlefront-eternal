@@ -120,6 +120,7 @@ impl Stage {
         bfe_text::set_language(code);
         bfe_ui::follow_language(&self.ui);
         let theme = self.ui.global::<Theme>();
+        theme.on_format_label(move |text, upper| bfe_ui::format_label(&text, upper, code).into());
         theme.set_menu_theme(look.into());
         theme.set_viewport_width(w as f32 / scale);
         theme.set_viewport_height(h as f32 / scale);
@@ -472,18 +473,19 @@ fn team_badges_keep_their_ends() {
 /// shares of the smaller side.
 #[test]
 fn touch_captions_stay_in_their_discs() {
-    let places: [(&str, [f32; 2], f32); 11] = [
-        ("FIRE", [3.2, 4.2], 1.5),
-        ("ALT FIRE", [6.3, 3.2], 1.15),
-        ("JUMP", [1.4, 1.6], 1.),
-        ("RELOAD", [3.9, 1.4], 1.),
-        ("CROUCH", [8.4, 2.1], 0.9),
-        ("TAKE OFF", [8.6, 4.2], 0.95),
-        ("ZOOM", [1.3, 6.4], 0.9),
-        ("WEAPON", [3.7, 7.], 0.9),
-        ("NEXT ALT", [6.1, 6.], 0.9),
-        ("TARGET", [8.6, 6.9], 0.9),
-        ("PAUSE", [0., 0.], 0.8),
+    // Default 2005 bindings on foot and in a starfighter, in the order of touch.rs.
+    let places: [([&str; 2], [f32; 2], f32); 11] = [
+        (["FIRE"; 2], [3.2, 4.2], 1.5),
+        (["ALT FIRE"; 2], [6.3, 3.2], 1.15),
+        (["JUMP", "TAKE OFF"], [1.4, 1.6], 1.),
+        (["CROUCH", "EVADE"], [3.9, 1.4], 1.),
+        (["RELOAD", "TARGET"], [8.4, 2.1], 0.9),
+        (["USE"; 2], [8.6, 4.2], 0.95),
+        (["ZOOM", "BOOST"], [1.3, 6.4], 0.9),
+        (["WEAPON", "SEAT"], [3.7, 7.], 0.9),
+        (["NEXT ALT", "LOOP"], [6.1, 6.], 0.9),
+        (["SPRINT", "ZOOM"], [8.6, 6.9], 0.9),
+        (["PAUSE"; 2], [0., 0.], 0.8),
     ];
     let stage = Stage::new();
     let touch = stage.ui.global::<TouchModel>();
@@ -495,24 +497,30 @@ fn touch_captions_stay_in_their_discs() {
             stage.show(lang, "eternal", size);
             let (w, h) = (size.0 as f32, size.1 as f32);
             let unit = (0.06 * h.min(w * 0.75)).min(48.);
-            let discs = places.map(|(label, [x, y], radius)| {
-                let at = if label == "PAUSE" { [0.75 * w, 1.3 * unit] } else { [w - x * unit, h - y * unit] };
-                (label, at, radius * unit)
-            });
-            touch.set_buttons(ModelRc::new(VecModel::from(
-                discs.map(|(label, [x, y], radius)| TouchButtonItem { x, y, radius, label: label.into(), held: false }).to_vec(),
-            )));
-            let page = stage.render();
-            stage.save("touch", &page);
-            for (label, [x, y], radius) in discs {
-                let own = format!("TOUCH: {label}");
-                let key = if real_lookup(lang, &own).is_some() { own.as_str() } else { label };
-                let Some(ink) = stage.key_ink(&page, key, true) else { continue };
-                // Square ink in a round button may just touch the ring with its corners.
-                let reach = [ink.left - x, ink.right - x].map(f32::abs).into_iter().fold(0., f32::max);
-                let tall = [ink.top - y, ink.bottom - y].map(f32::abs).into_iter().fold(0., f32::max);
-                if reach > radius || tall > radius || reach.hypot(tall) > radius * 1.12 {
-                    stage.fail(format!("{label} reaches {reach} by {tall} in a disc of {radius}"));
+            for (seat, name) in ["touch", "flight"].into_iter().enumerate() {
+                let discs = places.map(|(labels, [x, y], radius)| {
+                    let label = labels[seat];
+                    let at = if label == "PAUSE" { [0.75 * w, 1.3 * unit] } else { [w - x * unit, h - y * unit] };
+                    (label, at, radius * unit)
+                });
+                touch.set_buttons(ModelRc::new(VecModel::from(
+                    discs.map(|(label, [x, y], radius)| TouchButtonItem { x, y, radius, label: label.into(), held: false }).to_vec(),
+                )));
+                let page = stage.render();
+                stage.save(name, &page);
+                for (i, (label, [x, y], radius)) in discs.into_iter().enumerate() {
+                    if seat == 1 && label == places[i].0[0] {
+                        continue;
+                    }
+                    let own = format!("TOUCH: {label}");
+                    let key = if real_lookup(lang, &own).is_some() { own.as_str() } else { label };
+                    let Some(ink) = stage.key_ink(&page, key, true) else { continue };
+                    // Square ink in a round button may just touch the ring with its corners.
+                    let reach = [ink.left - x, ink.right - x].map(f32::abs).into_iter().fold(0., f32::max);
+                    let tall = [ink.top - y, ink.bottom - y].map(f32::abs).into_iter().fold(0., f32::max);
+                    if reach > radius || tall > radius || reach.hypot(tall) > radius * 1.12 {
+                        stage.fail(format!("{label} reaches {reach} by {tall} in a disc of {radius}"));
+                    }
                 }
             }
         }

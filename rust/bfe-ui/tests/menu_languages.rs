@@ -289,6 +289,8 @@ fn translated_menus_keep_their_words() {
             }
         }
     }
+    check_visible_rows(&stage);
+    check_small_button(&stage);
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
@@ -331,4 +333,59 @@ fn check_menus(stage: &Stage, problems: &mut Vec<String>, look: &str) {
     }
     stage.ui.global::<MpModel>().set_host_active(false);
     stage.ui.global::<MpModel>().set_browser_active(false);
+}
+
+// Turkish uppercasing goes through the label callback. Count the distinct values requested
+// when opening a long list and jumping to its end, including the first and last visible rows.
+fn check_visible_rows(stage: &Stage) {
+    stage.open(18, "eternal", (1280, 720, 1.));
+    let calls = Rc::new(RefCell::new(std::collections::BTreeSet::new()));
+    let seen = calls.clone();
+    stage.ui.global::<Theme>().on_format_label(move |text, upper| {
+        if let Some(n) = text.strip_prefix("sample-") {
+            seen.borrow_mut().insert(n.parse::<usize>().unwrap());
+        }
+        bfe_ui::format_label(&text, upper, "tr").into()
+    });
+    let items: Vec<_> = (0..150).map(|i| format!("sample-{i}")).collect();
+    let check = |name: &str| {
+        let seen = calls.take();
+        assert!(seen.contains(&0) && seen.contains(&149) && !seen.contains(&75) && seen.len() < 40,
+            "{name} formatted {seen:?}");
+    };
+    browser(stage);
+    let mp = stage.ui.global::<MpModel>();
+    mp.set_map_options(words(&items));
+    mp.set_map_open(true);
+    stage.draw();
+    mp.set_map_index(149);
+    stage.draw();
+    check("map filter");
+    mp.set_map_open(false);
+    mp.set_browser_active(false);
+
+    option_rows(stage);
+    let options = stage.ui.global::<OptionsModel>();
+    options.set_selected_option(0);
+    options.set_first_option(0);
+    options.set_option_rows(list(items.iter().map(|item| OptionsRowItem {
+        label: "Choice".into(), value_text: item.into(), kind: OptionKind::Choice, ..Default::default()
+    }).collect()));
+    stage.draw();
+    options.set_selected_option(149);
+    stage.draw();
+    check("options");
+}
+
+// Force a button down to its minimum at double scale. Compare capital letters at the
+// same fixed button width so only the glyphs change.
+fn check_small_button(stage: &Stage) {
+    stage.open(11, "eternal", (1280, 720, 2.));
+    instant_action(stage);
+    stage.draw();
+    stage.draw();
+    let a = stage.with("ADD MAPS", "H".repeat(32), &instant_action);
+    let b = stage.with("ADD MAPS", "N".repeat(32), &instant_action);
+    let (_, top, _, bottom) = stage.difference(&a, &b).expect("ADD MAPS is visible");
+    assert!(bottom + 1 - top >= 11, "small button capitals at {top}..={bottom}");
 }

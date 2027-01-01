@@ -30,6 +30,7 @@ export component OptionArrow inherits Interaction {
 export component OptionRow inherits Interaction {
     in property <string> label;
     in property <string> value-text;
+    in property <bool> in-view: true;
     in property <OptionKind> kind: OptionKind.choice;
     in property <bool> dim-value: false;
     in-out property <float> fraction: 0.5;
@@ -103,7 +104,7 @@ export component OptionRow inherits Interaction {
         opacity: root.row-alpha;
     }
     // A translated label or value keeps the row's height: every row's place follows from it.
-    if !root.bare && Theme.fit-text: FitText {
+    if !root.bare && Theme.fit-text && root.in-view: FitText {
         x: Theme.option-padding + root.motion-x;
         y: 1px;
         width: max((root.width - 2 * Theme.option-padding - Theme.row-gap) / 2.1,
@@ -160,7 +161,7 @@ export component OptionRow inherits Interaction {
             selected => { root.selected(); }
             activated => { root.stepped(-1); }
         }
-        if root.kind != OptionKind.action && Theme.fit-text: FitText {
+        if root.kind != OptionKind.action && Theme.fit-text && root.in-view: FitText {
             min-width: (root.kind == OptionKind.slider || root.kind == OptionKind.fixed ? 4.5 : 9) * Theme.option-font-size;
             text: Theme.upper(root.value-text);
             size: Theme.option-font-size;

@@ -78,7 +78,7 @@ export component PageListRow inherits Interaction {
                 ink: root.row-ink;
                 fade: 0.78;
             }
-            if !root.fitted: Text {
+            if !Theme.fit-text: Text {
                 x: 0px; y: parent.height * 0.54; width: parent.width; height: parent.height * 0.44;
                 text: Theme.upper(root.cells[0] + " · " + root.cells[2] + " · " + root.cells[3] + (root.badge != "" ? " · " + root.badge : ""));
                 font-family: Theme.font-family;
@@ -144,7 +144,7 @@ export component PageListRow inherits Interaction {
                 // Column weights decide the widths, not the text's own size.
                 preferred-width: 0px;
                 horizontal-stretch: index < root.columns.length ? root.columns[index] : 1;
-                text: root.fitted ? "" : root.uppercase ? Theme.upper(cell) : cell;
+                text: Theme.fit-text ? "" : root.uppercase ? Theme.upper(cell) : cell;
                 font-family: Theme.font-family;
                 font-size: Theme.list-font-size;
                 font-weight: 700;
@@ -233,6 +233,9 @@ export component PageScroll inherits Rectangle {
     property <length> row-top: root.selected-index * (root.row-height + root.row-spacing);
     function clamp-offset() {
         root.content-y = clamp(root.content-y, min(0px, root.height - root.content-height), 0px);
+    }
+    public pure function in-view(top: length, extent: length) -> bool {
+        return top + extent > -root.content-y && top < root.height - root.content-y;
     }
     public function show-region(top: length, extent: length) {
         let bottom = top + min(extent, root.height);
@@ -333,7 +336,7 @@ export component PageList inherits FocusScope {
             for entry[index] in root.entries: row := PageListRow {
                 height: scroll.row-height;
                 property <length> top: index * (scroll.row-height + root.row-spacing);
-                in-view: !Theme.fit-text || (self.top + self.height > -scroll.content-y && self.top < scroll.height - scroll.content-y);
+                in-view: scroll.in-view(self.top, self.height);
                 cells: entry.cells;
                 columns: root.columns;
                 badge: entry.badge;

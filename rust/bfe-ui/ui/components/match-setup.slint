@@ -184,6 +184,7 @@ component ArrowButton inherits Interaction {
 // One settings control: a slider or a choice; greyed with "NOT YET" when this build does not honour it.
 component SettingLine inherits Rectangle {
     in property <SettingRow> item;
+    in property <bool> in-view;
     callback stepped(int);
     callback moved(float);
     callback hovered();
@@ -192,6 +193,7 @@ component SettingLine inherits Rectangle {
     // position back whenever the row's value changes (another page's control, or the stepped value).
     changed item => { line.fraction = root.item.fraction; }
     line := OptionRow {
+        in-view: root.in-view;
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         label: root.item.label;
         value-text: root.item.value;
@@ -639,6 +641,7 @@ export component MatchSetup inherits Rectangle {
                 height: settings-page.list-h;
                 content-height: root.settings.length * settings-page.stride;
                 for row[i] in root.settings: SettingLine {
+                    in-view: settings-scroll.in-view(i * settings-page.stride, settings-page.row-h);
                     x: 0px;
                     y: i * settings-page.stride;
                     width: settings-scroll.row-width;

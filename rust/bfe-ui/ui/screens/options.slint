@@ -230,6 +230,7 @@ component OptionsRowsPanel inherits Rectangle {
                 height: root.rows-height;
                 spacing: 0px;
                 for item[index] in OptionsModel.option-rows: OptionRow {
+                    in-view: scroll.in-view(index * Theme.option-height, Theme.option-height);
                     width: scroll.width;
                     label: item.label;
                     value-text: item.value-text;
@@ -373,6 +374,7 @@ component ControlsOptionsPanel inherits Rectangle {
                 height: root.rows-height;
                 spacing: 0px;
                 for item[index] in OptionsModel.option-rows: OptionRow {
+                    in-view: scroll.in-view(index * Theme.option-height, Theme.option-height);
                     width: scroll.width;
                     label: item.label;
                     value-text: item.value-text;

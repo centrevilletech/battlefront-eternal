@@ -221,7 +221,7 @@ export component SelectField inherits Interaction {
     // Never drawn: a layout's preferred width is its widest child, which is the widest option text.
     widest := VerticalLayout {
         x: 0px; y: 0px; width: 0px; height: 0px;
-        for choice in root.choices: Text {
+        for choice in root.fit-widest || !Theme.fit-text ? root.choices : []: Text {
             opacity: 0;
             text: root.uppercase ? Theme.upper(choice) : choice;
             font-family: Theme.font-family;
@@ -288,6 +288,7 @@ export component SelectField inherits Interaction {
                 x: 0px; y: 0px; width: choices-scroll.row-width;
                 spacing: 0px;
                 for choice[index] in root.choices: PageListRow {
+                    in-view: choices-scroll.in-view(index * Theme.list-row-height, Theme.list-row-height);
                     cells: [choice];
                     uppercase: root.uppercase;
                     disabled: index < root.disabled-choices.length ? root.disabled-choices[index] : false;
