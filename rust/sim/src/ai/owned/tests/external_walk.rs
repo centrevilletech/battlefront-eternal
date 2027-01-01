@@ -662,3 +662,30 @@ fn swbf2_observation_marks_failed_walk_arrived() {
     })
     .unwrap();
 }
+
+#[test]
+fn only_the_planned_step_can_look_through_a_door_it_would_open() {
+    use crate::ai::nav::math::Vec3;
+    use crate::ai::owned::walk::{exit_wall, wall_toward};
+    use crate::battle::ground_doors::tests::shutter;
+
+    let (scene, nav_json) = wall_and_corner_mesh();
+    let mut door = Mesh::new();
+    door.solid_box(11.8, 0.0, 4.0, 12.2, 4.0, 12.0);
+    let bounds = [11.8, 0.0, 4.0, 12.2, 4.0, 12.0];
+    let (ctx, cw, place) = install_world(scene, Some((door.into_collision(), bounds)), nav_json, true);
+    ctx.world(|world| {
+        let body = world.collision.state.worlds[cw].order[place.unwrap()];
+        let trigger = [12., 0., 8.];
+        let a = Vec3::new(11.6, 0., 8.);
+        let b = Vec3::new(12.4, 0., 8.);
+        world.battle.ground_doors = Some(shutter(body, trigger, false));
+        assert!(wall_toward(world, a, b, f64::INFINITY));
+        assert!(!exit_wall(world, a, b, a));
+        assert!(wall_toward(world, a, b, f64::INFINITY));
+        assert!(exit_wall(world, a, b, Vec3::new(11.6, 5., 8.)));
+        world.battle.ground_doors = Some(shutter(body, trigger, true));
+        assert!(exit_wall(world, a, b, a));
+    })
+    .unwrap();
+}

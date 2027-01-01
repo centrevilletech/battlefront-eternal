@@ -311,13 +311,16 @@ fn exit_step(world: &mut dyn Swbf2GotoWorld, from: Vec3, to: Vec3, wide: bool) -
             return ExitCheck::Blocked;
         }
     }
-    if world.corner_wall(from, at, f64::INFINITY) {
+    if !wide && world.corner_wall(from, at, f64::INFINITY) {
         return ExitCheck::Blocked;
     }
     if wide {
+        if world.exit_wall(from, at, from) {
+            return ExitCheck::Blocked;
+        }
         for side in [CORNER_ROOM, -CORNER_ROOM] {
             let offset = |p: Vec3| Vec3::new(p.x - side * dz / length, p.y, p.z + side * dx / length);
-            if world.corner_wall(offset(from), offset(at), f64::INFINITY) {
+            if world.exit_wall(offset(from), offset(at), from) {
                 return ExitCheck::Blocked;
             }
         }
@@ -506,6 +509,10 @@ pub trait Swbf2GotoWorld: GotoWorld {
     /// room.
     fn corner_wall(&mut self, from: Vec3, to: Vec3, within: f64) -> bool {
         self.wall_between(from, to, within)
+    }
+    /// A planning ray. Both shoulders use the same foot position for door triggers.
+    fn exit_wall(&mut self, from: Vec3, to: Vec3, _feet: Vec3) -> bool {
+        self.corner_wall(from, to, f64::INFINITY)
     }
     fn crosses(&mut self, from: Vec3, to: Vec3, unit: &NavUnit, _movement: u8) -> bool {
         self.line_of_walk(from, to, unit)
@@ -1252,7 +1259,10 @@ impl super::super::route::MapNavigation {
                 .as_ref()
                 .and_then(|s| s.legs.get(control))
                 .and_then(|l| *l)
-                .filter(|l| l.movement == 0 && l.mask != 0);
+                .filter(|l| l.movement == 0 && l.mask != 0)
+                // Do not turn back from the very panel this leg was checked
+                // to cross. The approach and later arcs keep their lookahead.
+                .filter(|l| !(l.checked_crossing && l.exit == Exit::Guarded && executor.waypoint == l.queued_end));
             if let Some(l) = check {
                 let p = unit.position;
                 let wp = executor.waypoint;
@@ -2122,6 +2132,7 @@ impl super::super::route::MapNavigation {
             check_body: false,
             local: true,
             final_leg: true,
+            checked_crossing: false,
             barrier_blocked: false,
         });
         let path = self.common.store.make();
@@ -2570,6 +2581,7 @@ impl super::super::route::MapNavigation {
             check_body: false,
             local,
             final_leg,
+            checked_crossing: false,
             barrier_blocked: false,
         });
         self.common
@@ -3099,6 +3111,7 @@ impl super::super::route::MapNavigation {
             && active.is_some()
             && self.post_exit(h, unit, world);
         let state = self.swbf2.as_mut().unwrap();
+        let mut crossing = false;
         let n = if continued {
             h.guarded_post = true;
             if !state.exits.finish(
@@ -3115,11 +3128,23 @@ impl super::super::route::MapNavigation {
                 self.hold_exit(h.control, unit);
                 return;
             }
-            let Some(n) = state.barrier_search.collect_path(&mut pts) else {
+            let search = &state.barrier_search;
+            if let Some(n) = search.collect_path(&mut pts) {
+                n
+            } else if !is_final && arc_flags == 0 && !search.success && !search.full()
+                && search.start == from && search.goal == wp
+            {
+                // The map can put a planning barrier across a walkable corridor.
+                // With no detour, try the same hub-to-hub leg as the ordinary
+                // walk. Keep the floor and wall checks before and during travel.
+                crossing = true;
+                pts[0] = from;
+                pts[1] = wp;
+                2
+            } else {
                 self.fail_walk(h, unit);
                 return;
-            };
-            n
+            }
         } else if waiting {
             self.replan_walk(h, unit, world);
             return;
@@ -3155,6 +3180,7 @@ impl super::super::route::MapNavigation {
         }
         self.common.control_append(h.control, path, unit);
         if let Some(leg) = self.swbf2.as_mut().unwrap().legs[h.control].as_mut() {
+            leg.checked_crossing = crossing;
             leg.queued_arc = arc;
             leg.queued_end = wp;
             leg.queued_movement = arc_flags;

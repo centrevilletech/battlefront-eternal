@@ -130,7 +130,12 @@ pub fn cast_static_masked_in(world_ctx: &mut crate::world::owner::World, world: 
     cast_shown_in(world_ctx, world, origin, direction, far, bodies, category)
 }
 
-enum CastBodies { Fixed, Scenery, All }
+enum CastBodies { Fixed, Approach([f64; 3]), Scenery, All }
+
+/// A planning ray from a future step, with the doors that step would open.
+pub(crate) fn cast_approach_in(world_ctx: &mut crate::world::owner::World, world: usize, origin: &Vector3, direction: &Vector3, far: f64, feet: [f64; 3]) -> Option<CastHit> {
+    cast_shown_in(world_ctx, world, origin, direction, far, CastBodies::Approach(feet), bfe_content::collision::mask::SOLDIER)
+}
 
 /// Ground a soldier can walk on now, including animated bridges but excluding vehicle hulls.
 pub(crate) fn scenery_below(world_ctx: &mut crate::world::owner::World, world: usize, origin: &Vector3, far: f64) -> Option<CastHit> {
@@ -142,12 +147,16 @@ fn cast_shown_in(world_ctx: &mut crate::world::owner::World, world: usize, origi
     let ray = collision::Ray { ox: origin.x, oy: origin.y, oz: origin.z, dx: direction.x, dy: direction.y, dz: direction.z };
     let candidates = &mut world_ctx.collision.candidates;
     let enabled = &mut world_ctx.collision.enabled;
-    let count = broad::world_candidates_near_into(s, world, &ray, far, -1, matches!(bodies, CastBodies::Fixed), false, candidates);
+    let count = broad::world_candidates_near_into(s, world, &ray, far, -1, matches!(bodies, CastBodies::Fixed | CastBodies::Approach(_)), false, candidates);
     let flags = world_ctx.movement.flags_mut();
     for (i, flag) in enabled.iter_mut().enumerate().take(count) {
         let place = candidates[i] as usize;
         *flag = flags[place];
-        if matches!(bodies, CastBodies::Scenery) {
+        if let CastBodies::Approach(feet) = bodies {
+            if *flag != 0 && world_ctx.battle.ground_doors.as_ref().is_some_and(|doors| doors.opens_at(s.worlds[world].order[place], feet)) {
+                *flag = 0;
+            }
+        } else if matches!(bodies, CastBodies::Scenery) {
             let body = &s.bodies[s.worlds[world].order[place] as usize];
             if body.moving && !body.prop { *flag = 0; }
         }

@@ -132,6 +132,12 @@ stop in the water even when it crossed a target earlier in the same step.
 This affects bullets, shells, rockets, missiles and fat rays in both games.
 Battle results can change. The wire layout is unchanged.
 
+**Reaching command posts after Preview 508.** In `bfe-sim-71`, Enhanced
+Battlefront II soldiers walking to a distant post can follow the map's
+route through a clear corridor when they find no way around a planning
+barrier. They account for doors their approach will open. This can change
+battle results and replay checkpoints. The wire layout stays the same.
+
 **Capture the Flag region names after Preview 508.** In `bfe-sim-71`, in an
 Enhanced Battlefront II Capture the Flag or One Flag battle, a mission script
 and its bot goals may use a region's short name when the map supplies exactly

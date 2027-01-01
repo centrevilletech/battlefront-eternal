@@ -1826,6 +1826,9 @@ impl GotoWorld for World<'_> {
 }
 
 impl Swbf2GotoWorld for World<'_> {
+    fn exit_wall(&mut self, from: Vec3, to: Vec3, feet: Vec3) -> bool {
+        super::walk::exit_wall(self.w, from, to, feet)
+    }
     fn crosses(&mut self, a:Vec3,b:Vec3,unit:&NavUnit,m:u8)->bool {
         if m==0 {self.line_of_walk(a,b,unit)} else {super::live::crosses(self.w,a,b,m)}
     }
