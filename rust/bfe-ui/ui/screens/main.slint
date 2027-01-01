@@ -1,6 +1,6 @@
 import { Theme, ControlState, MenuSound } from "../theme.slint";
 import { Motion } from "../motion.slint";
-import { PageButton, ButtonVariant } from "../components/button.slint";
+import { PageButton, MenuButtonRuler, ButtonVariant } from "../components/button.slint";
 import { InputField, SelectField } from "../components/field.slint";
 import { PageText, Wordmark, TextRole } from "../components/typography.slint";
 import { PopupBox, PageDialog, OfferDialog } from "../components/dialog.slint";
@@ -15,6 +15,22 @@ export struct MenuRowItem {
     // 1 for its left half or 2 for its right half.
     line: int,
     place: int,
+}
+
+// Shared invisible width ruler for menu button lists so screens share one lightweight
+// Text repeater instead of creating a hidden PageButton repeater per screen.
+export component MenuRowsRuler inherits Rectangle {
+    in property <[MenuRowItem]> rows;
+    in property <bool> literal-player: false;
+    x: 0px; y: 0px;
+    preferred-width: list.preferred-width;
+    list := VerticalLayout {
+        visible: false;
+        for item in root.rows: MenuButtonRuler {
+            literal-label: root.literal-player && item.id == "player";
+            label: item.label;
+        }
+    }
 }
 
 // Top-right look selector.
@@ -123,7 +139,7 @@ export component MainMenuScreen inherits Rectangle {
     // The earlier build's .bfe-rows is as wide as its widest button (never under min(400px, 30vw), never over 86vw), and
     // every button fills it: a layout's preferred width is its widest child's. It is also wide
     // enough for two buttons to share a line.
-    m-main := VerticalLayout { visible: false; x: 0px; y: 0px; for item in root.rows: PageButton { label: item.label; } }
+    m-main := MenuRowsRuler { rows: root.rows; }
     Rectangle {
         property <length> half-gap: max(6px, root.row-gap);
         x: (parent.width - self.width) / 2;
@@ -187,7 +203,7 @@ export component ProfileScreen inherits Rectangle {
         left-label: Theme.localized("BACK");
         brand-visible: true;
         left-activated => { root.back-activated(); }
-        m-profile := VerticalLayout { visible: false; x: 0px; y: 0px; for item in root.rows: PageButton { literal-label: item.id == "player"; label: item.label; } }
+        m-profile := MenuRowsRuler { rows: root.rows; literal-player: true; }
         VerticalLayout {
             x: (frame.body-width - self.width) / 2;
             y: 4px;

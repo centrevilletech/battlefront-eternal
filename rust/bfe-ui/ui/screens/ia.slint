@@ -8,7 +8,7 @@ import { PageList, ListEntry } from "../components/list.slint";
 import { SelectField } from "../components/field.slint";
 import { PreviewFrame } from "../components/media.slint";
 import { PageBackdrop } from "../components/scrim.slint";
-import { MenuRowItem } from "main.slint";
+import { MenuRowItem, MenuRowsRuler } from "main.slint";
 import { MatchSetup, PickTick, SettingRow } from "../components/match-setup.slint";
 
 export global IaModel {
@@ -118,7 +118,7 @@ export component SingleplayerScreen inherits Rectangle {
         brand-visible: true;
         left-selected => { IaModel.sp-back-focused = true; }
         left-activated => { IaModel.sp-back(); }
-        m-sp := VerticalLayout { visible: false; x: 0px; y: 0px; for item in IaModel.sp-rows: PageButton { label: item.label; } }
+        m-sp := MenuRowsRuler { rows: IaModel.sp-rows; }
         VerticalLayout {
             x: (sp-frame.body-width - self.width) / 2;
             y: 4px;
