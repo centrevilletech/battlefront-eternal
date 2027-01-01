@@ -136,14 +136,14 @@ jobs:
           rustup toolchain install
           rustup target add x86_64-unknown-linux-gnu
 
-      - name: Restore Cargo's downloads
-        uses: actions/cache@v6
+      # Without it every dependency is compiled again: the first 5 to 6 of the Linux build's 25
+      # minutes, and the user interface library cannot start before the Slint crates are done.
+      - name: Restore compiled release dependencies
+        id: deps
+        uses: ./.github/actions/restore-release-deps
         with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-          key: rust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}
-          restore-keys: rust-${{ runner.os }}-${{ runner.arch }}-
+          name: linux-x64
+          target: x86_64-unknown-linux-gnu
 
       - name: Assign monotonically increasing preview version
         id: meta
@@ -270,6 +270,16 @@ jobs:
             release/compatibility.json
             release/size-report-linux-x64.md
 
+      - name: Save compiled release dependencies
+        if: ${{ github.ref == 'refs/heads/main' && (steps.deps.outputs.hit != 'true' || steps.deps.outputs.downloads-hit != 'true') }}
+        uses: ./.github/actions/save-release-deps
+        with:
+          name: linux-x64
+          key: ${{ steps.deps.outputs.key }}
+          target: x86_64-unknown-linux-gnu
+          hit: ${{ steps.deps.outputs.hit }}
+          downloads-hit: ${{ steps.deps.outputs.downloads-hit }}
+
   linux-arm64:
     name: Build & Package (Linux ARM64)
     needs: tested
@@ -307,14 +317,14 @@ jobs:
           rustup toolchain install
           rustup target add aarch64-unknown-linux-gnu
 
-      - name: Restore Cargo's downloads
-        uses: actions/cache@v6
+      # Without it every dependency is compiled again: the first 5 to 6 of the Linux build's 25
+      # minutes, and the user interface library cannot start before the Slint crates are done.
+      - name: Restore compiled release dependencies
+        id: deps
+        uses: ./.github/actions/restore-release-deps
         with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-          key: rust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}
-          restore-keys: rust-${{ runner.os }}-${{ runner.arch }}-
+          name: linux-arm64
+          target: aarch64-unknown-linux-gnu
 
       - name: Assign monotonically increasing preview version
         id: meta
@@ -422,6 +432,16 @@ jobs:
             release/update-linux-arm64.tar
             release/size-report-linux-arm64.md
 
+      - name: Save compiled release dependencies
+        if: ${{ github.ref == 'refs/heads/main' && (steps.deps.outputs.hit != 'true' || steps.deps.outputs.downloads-hit != 'true') }}
+        uses: ./.github/actions/save-release-deps
+        with:
+          name: linux-arm64
+          key: ${{ steps.deps.outputs.key }}
+          target: aarch64-unknown-linux-gnu
+          hit: ${{ steps.deps.outputs.hit }}
+          downloads-hit: ${{ steps.deps.outputs.downloads-hit }}
+
   windows:
     name: Build & Package (Windows x64 MSVC)
     needs: tested
@@ -439,14 +459,14 @@ jobs:
           rustup toolchain install
           rustup target add x86_64-pc-windows-msvc
 
-      - name: Restore Cargo's downloads
-        uses: actions/cache@v6
+      # Without it every dependency is compiled again: the first 5 to 6 of the Linux build's 25
+      # minutes, and the user interface library cannot start before the Slint crates are done.
+      - name: Restore compiled release dependencies
+        id: deps
+        uses: ./.github/actions/restore-release-deps
         with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-          key: rust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}
-          restore-keys: rust-${{ runner.os }}-${{ runner.arch }}-
+          name: windows-x64
+          target: x86_64-pc-windows-msvc
 
       - name: Assign monotonically increasing preview version
         id: meta
@@ -562,6 +582,16 @@ jobs:
             release/update-win32-x64.tar
             release/size-report-win32-x64.md
 
+      - name: Save compiled release dependencies
+        if: ${{ github.ref == 'refs/heads/main' && (steps.deps.outputs.hit != 'true' || steps.deps.outputs.downloads-hit != 'true') }}
+        uses: ./.github/actions/save-release-deps
+        with:
+          name: windows-x64
+          key: ${{ steps.deps.outputs.key }}
+          target: x86_64-pc-windows-msvc
+          hit: ${{ steps.deps.outputs.hit }}
+          downloads-hit: ${{ steps.deps.outputs.downloads-hit }}
+
   macos:
     name: Build & Package (macOS arm64)
     # GitHub's standard Apple silicon runner: three cores, 7 GB of memory.
@@ -578,14 +608,14 @@ jobs:
           rustup toolchain install
           rustup target add aarch64-apple-darwin
 
-      - name: Restore Cargo's downloads
-        uses: actions/cache@v6
+      # Without it every dependency is compiled again: the first 5 to 6 of the Linux build's 25
+      # minutes, and the user interface library cannot start before the Slint crates are done.
+      - name: Restore compiled release dependencies
+        id: deps
+        uses: ./.github/actions/restore-release-deps
         with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-          key: rust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}
-          restore-keys: rust-${{ runner.os }}-${{ runner.arch }}-
+          name: mac-arm64
+          target: aarch64-apple-darwin
 
       - name: Assign monotonically increasing preview version
         id: meta
@@ -631,6 +661,16 @@ jobs:
           retention-days: 3
           if-no-files-found: error
           path: release/macos-arm64-unsigned-build-input.tar.zst
+
+      - name: Save compiled release dependencies
+        if: ${{ github.ref == 'refs/heads/main' && (steps.deps.outputs.hit != 'true' || steps.deps.outputs.downloads-hit != 'true') }}
+        uses: ./.github/actions/save-release-deps
+        with:
+          name: mac-arm64
+          key: ${{ steps.deps.outputs.key }}
+          target: aarch64-apple-darwin
+          hit: ${{ steps.deps.outputs.hit }}
+          downloads-hit: ${{ steps.deps.outputs.downloads-hit }}
 
   release:
     # One release with every platform's files, created only on main when all

@@ -21,6 +21,12 @@ profile="${3:-release}"
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${repo_root}"
+# Cargo runs from the repository root here, where rust/rust-toolchain.toml does not apply: use
+# its pin for every rustup call below, as the dependency cache's key does.
+if [[ -z "${RUSTUP_TOOLCHAIN:-}" ]]; then
+  RUSTUP_TOOLCHAIN="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust/rust-toolchain.toml | head -n 1)"
+  export RUSTUP_TOOLCHAIN
+fi
 
 case "${platform}" in
   darwin-arm64) target=aarch64-apple-darwin; arch=arm64 ;;

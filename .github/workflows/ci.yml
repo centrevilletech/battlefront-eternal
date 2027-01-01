@@ -195,10 +195,19 @@ jobs:
         run: bash build/ci/install-rust.sh --minimal
 
       - name: Restore compiled dependencies
+        if: ${{ matrix.mode != 'app' }}
         id: deps
         uses: ./.github/actions/restore-cargo-deps
         with:
           name: linux-arm64
+
+      # The app builds what the release ships, with the release build's dependencies.
+      - name: Restore compiled release dependencies
+        if: ${{ matrix.mode == 'app' }}
+        uses: ./.github/actions/restore-release-deps
+        with:
+          name: linux-arm64
+          target: aarch64-unknown-linux-gnu
 
       - name: Run arm64 native determinism gate (and on main the workspace tests)
         if: ${{ matrix.mode != 'app' }}
@@ -291,6 +300,15 @@ jobs:
         env:
           CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
         run: bash build/ci/install-rust.sh --minimal
+
+      # On main the app builds what the release ships, with the release build's dependencies. A pull
+      # request's build has other settings (below), which those dependencies do not match.
+      - name: Restore compiled release dependencies
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: ./.github/actions/restore-release-deps
+        with:
+          name: windows-x64
+          target: x86_64-pc-windows-msvc
 
       # A pull request's build has the release profile's optimisation without its link-time
       # optimisation, which takes three times as long; main builds the programs as they ship.
