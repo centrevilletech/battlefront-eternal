@@ -951,12 +951,22 @@ impl ModContext {
         cancel: &CancelToken,
         mut on_progress: impl FnMut(&ModInstallProgress),
     ) -> Result<InstalledMod, String> {
+        self.install_from_path_inner(path, metadata, cancel, &mut on_progress)
+    }
+
+    fn install_from_path_inner(
+        &self,
+        path: &Path,
+        metadata: Option<ModInstallMetadata>,
+        cancel: &CancelToken,
+        on_progress: &mut dyn FnMut(&ModInstallProgress),
+    ) -> Result<InstalledMod, String> {
         if cancel.is_cancelled() {
             return Err(CANCELLED_MSG.to_string());
         }
         if let Some(layers) = package::open_layers(path, 1, cancel)? {
             let meta = metadata.unwrap_or_default();
-            return self.install_package(path, layers, None, meta, Vec::new(), &BTreeMap::new(), cancel, &mut on_progress);
+            return self.install_package(path, layers, None, meta, Vec::new(), &BTreeMap::new(), cancel, on_progress);
         }
         let prepared = self.prepared_games();
         let (mut inspection, _) = detect::inspect_with_cancel(path, prepared, cancel)?;
@@ -966,7 +976,7 @@ impl ModContext {
             return Err(format!("Prepare {} before installing this mod.", inspection.game.title()));
         }
         let (archive_bytes, archive_sha256) = if path.is_file() {
-            let (size, sha) = check_download(path, &inspection.suggested_id, cancel, &mut on_progress)?;
+            let (size, sha) = check_download(path, &inspection.suggested_id, cancel, on_progress)?;
             (size, Some(sha))
         } else {
             (inspection.total_bytes, None)
@@ -1048,7 +1058,7 @@ impl ModContext {
                 return Err(err);
             }
         };
-        self.place_install(&staging, record, true, inspection.total_bytes, started, cancel, &mut on_progress)
+        self.place_install(&staging, record, true, inspection.total_bytes, started, cancel, on_progress)
     }
 
     /// Moves a finished staging folder into place as its record's mod (an earlier install of
@@ -1401,10 +1411,10 @@ impl ModContext {
         &self,
         mod_id: &str,
         cancel: &CancelToken,
-        on_progress: impl FnMut(&ModInstallProgress),
+        mut on_progress: impl FnMut(&ModInstallProgress),
     ) -> Result<InstalledMod, String> {
         let mut tools_finished = false;
-        let result = self.prepare_and_land(mod_id, cancel, on_progress, &mut tools_finished);
+        let result = self.prepare_and_land(mod_id, cancel, &mut on_progress, &mut tools_finished);
         // What goes wrong after the tools is the record's to say too.
         if let Some(err) = result.as_ref().err().filter(|err| tools_finished && *err != CANCELLED_MSG) {
             let mod_dir = self.mods_dir.join(mod_id);
@@ -1422,7 +1432,7 @@ impl ModContext {
         &self,
         mod_id: &str,
         cancel: &CancelToken,
-        mut on_progress: impl FnMut(&ModInstallProgress),
+        on_progress: &mut dyn FnMut(&ModInstallProgress),
         tools_finished: &mut bool,
     ) -> Result<InstalledMod, String> {
         validate_mod_id(mod_id)?;
@@ -1930,6 +1940,16 @@ impl ModContext {
         cancel: &CancelToken,
         mut on_progress: impl FnMut(&ModInstallProgress),
     ) -> Result<PathBuf, String> {
+        self.download_catalogue_entry_inner(entry, dest, cancel, &mut on_progress)
+    }
+
+    fn download_catalogue_entry_inner(
+        &self,
+        entry: &CatalogueEntry,
+        dest: &Path,
+        cancel: &CancelToken,
+        on_progress: &mut dyn FnMut(&ModInstallProgress),
+    ) -> Result<PathBuf, String> {
         if !entry.is_one_click_with(self.allow_loopback()) {
             return Err(format!("'{}' has no one-click download: get it from its page.", entry.name));
         }
@@ -1953,7 +1973,7 @@ impl ModContext {
                 cap,
                 self.allow_loopback(),
                 cancel,
-                &mut on_progress,
+                &mut *on_progress,
             ) {
                 Ok((path, _, _)) => return Ok(path),
                 Err(err) if err == CANCELLED_MSG => return Err(err),
@@ -1971,11 +1991,20 @@ impl ModContext {
         cancel: &CancelToken,
         mut on_progress: impl FnMut(&ModInstallProgress),
     ) -> Result<InstalledMod, String> {
+        self.install_from_catalogue_inner(entry, cancel, &mut on_progress)
+    }
+
+    fn install_from_catalogue_inner(
+        &self,
+        entry: &CatalogueEntry,
+        cancel: &CancelToken,
+        on_progress: &mut dyn FnMut(&ModInstallProgress),
+    ) -> Result<InstalledMod, String> {
         validate_mod_id(&entry.id)?;
         let metadata = catalogue_metadata(entry);
         let first = entry.download_urls.first().cloned().unwrap_or_default();
-        self.install_downloaded(&first, Some(metadata), cancel, &mut on_progress, |dest, progress| {
-            self.download_catalogue_entry(entry, dest, cancel, progress)
+        self.install_downloaded(&first, Some(metadata), cancel, on_progress, |dest, progress| {
+            self.download_catalogue_entry_inner(entry, dest, cancel, progress)
         })
     }
 
@@ -2041,13 +2070,23 @@ impl ModContext {
         cancel: &CancelToken,
         mut on_progress: impl FnMut(&ModInstallProgress),
     ) -> Result<InstalledMod, String> {
+        self.install_catalogue_file_inner(entry, path, cancel, &mut on_progress)
+    }
+
+    fn install_catalogue_file_inner(
+        &self,
+        entry: &CatalogueEntry,
+        path: &Path,
+        cancel: &CancelToken,
+        on_progress: &mut dyn FnMut(&ModInstallProgress),
+    ) -> Result<InstalledMod, String> {
         validate_mod_id(&entry.id)?;
         if let Some(files) = catalogue_parts_beside(entry, path) {
-            return self.install_package_files(entry, &files, cancel, &mut on_progress);
+            return self.install_package_files(entry, &files, cancel, on_progress);
         }
         not_the_main_zip(entry)?;
         if let Some(pinned) = entry.sha256.as_deref() {
-            let (_, sha) = check_download(path, &entry.id, cancel, &mut on_progress)?;
+            let (_, sha) = check_download(path, &entry.id, cancel, on_progress)?;
             if !sha.eq_ignore_ascii_case(pinned) {
                 return Err(format!(
                     "This file is not the one the catalogue lists for {}. Download it again from the mod's page.",
@@ -2055,7 +2094,7 @@ impl ModContext {
                 ));
             }
         }
-        self.install_from_path(path, Some(catalogue_metadata(entry)), cancel, on_progress)
+        self.install_from_path_inner(path, Some(catalogue_metadata(entry)), cancel, on_progress)
     }
 
     /// What a file downloaded from a catalogue mod's page will install as: for a part of a
@@ -2132,11 +2171,23 @@ impl ModContext {
         cancel: &CancelToken,
         mut on_progress: impl FnMut(&ModInstallProgress),
     ) -> Result<InstalledMod, String> {
+        self.install_from_url_inner(url, expected_sha256, max_bytes, metadata, cancel, &mut on_progress)
+    }
+
+    fn install_from_url_inner(
+        &self,
+        url: &str,
+        expected_sha256: Option<&str>,
+        max_bytes: Option<f64>,
+        metadata: Option<ModInstallMetadata>,
+        cancel: &CancelToken,
+        on_progress: &mut dyn FnMut(&ModInstallProgress),
+    ) -> Result<InstalledMod, String> {
         let clean = catalogue::validate_url(url, self.allow_loopback())?;
         let mut meta = metadata.unwrap_or_default();
         meta.source_url.get_or_insert_with(|| clean.clone());
         let id = meta.id.clone();
-        self.install_downloaded(&clean, Some(meta), cancel, &mut on_progress, |dest, progress| {
+        self.install_downloaded(&clean, Some(meta), cancel, on_progress, |dest, progress| {
             let cap = max_bytes.unwrap_or(catalogue::MAX_DOWNLOAD_BYTES);
             catalogue::download_file_verified(
                 &clean, dest, id.as_deref(), expected_sha256, max_bytes, cap, self.allow_loopback(), cancel, progress,
@@ -2159,7 +2210,7 @@ impl ModContext {
         let folder = self.mods_dir.join(format!(".download-{}", random_hex_suffix()));
         fs::create_dir_all(&folder).map_err(|e| format!("Failed creating {}: {e}", folder.display()))?;
         let result = download(&folder.join(archive_file_name(url)), on_progress)
-            .and_then(|archive| self.install_from_path(&archive, metadata, cancel, &mut *on_progress));
+            .and_then(|archive| self.install_from_path_inner(&archive, metadata, cancel, on_progress));
         let _ = fs::remove_dir_all(&folder);
         result
     }

@@ -267,11 +267,11 @@ pub(crate) fn read_receipt(dir: &Path) -> Result<(bool, Vec<ModMission>, Vec<Str
 /// of how it plays online left out, and so are the Enhanced sound, which a player may leave out
 /// and whose encoded bytes differ from system to system, and the record of what the mod changed,
 /// made from the rest) and its bytes.
-fn prepared_digest(dir: &Path, cancel: &CancelToken, progress: impl FnMut(usize, usize)) -> Result<(String, f64), String> {
+fn prepared_digest(dir: &Path, cancel: &CancelToken, progress: &mut dyn FnMut(usize, usize)) -> Result<(String, f64), String> {
     let skip = [RECEIPT, LOCK, crate::mods::options::OPTIONS_RECEIPT, bfe_content::mods::MOD_PLAY_FILE];
     let mut files = BTreeMap::new();
     list_files(dir, dir, &skip, &mut files)?;
-    hash_files(files, |rel| rel.starts_with("audio/enhanced/") || rel == bfe_content::mods_changes::CHANGES_FILE, cancel, progress)
+    hash_files(files, &|rel| rel.starts_with("audio/enhanced/") || rel == bfe_content::mods_changes::CHANGES_FILE, cancel, progress)
 }
 
 /// The SHA-256 of the files a mod plays with: each file under its add-on folders and data
@@ -283,7 +283,13 @@ fn prepared_digest(dir: &Path, cancel: &CancelToken, progress: impl FnMut(usize,
 /// under any spelling of its folders and under any id. A mod with neither hashes every file of
 /// its `source/` folder the same way, by its path in lower case.
 pub(crate) fn source_digest_with_progress(
-    source: &Path, addon_dirs: &[String], data_roots: &[String], cancel: &CancelToken, progress: impl FnMut(usize, usize),
+    source: &Path, addon_dirs: &[String], data_roots: &[String], cancel: &CancelToken, mut progress: impl FnMut(usize, usize),
+) -> Result<String, String> {
+    source_digest_inner(source, addon_dirs, data_roots, cancel, &mut progress)
+}
+
+fn source_digest_inner(
+    source: &Path, addon_dirs: &[String], data_roots: &[String], cancel: &CancelToken, progress: &mut dyn FnMut(usize, usize),
 ) -> Result<String, String> {
     fn ordered(dirs: &[String]) -> Vec<&String> {
         let mut dirs: Vec<&String> = dirs.iter().collect();
@@ -315,7 +321,7 @@ pub(crate) fn source_digest_with_progress(
         everything.into_iter().filter_map(|(rel, path)| Some((mod_setting(&rel)?, rel.to_lowercase(), path))).collect();
     settings.sort();
     files.extend(settings.into_iter().map(|(leaf, _, path)| (format!("setting/{leaf}"), path)));
-    hash_files(files, |_| false, cancel, progress).map(|(hash, _)| hash)
+    hash_files(files, &|_| false, cancel, progress).map(|(hash, _)| hash)
 }
 
 #[cfg(test)]
@@ -368,7 +374,7 @@ fn list_files(base: &Path, at: &Path, skip: &[&str], out: &mut BTreeMap<String, 
 
 /// Each file's path, size and SHA-256, in path order, and their bytes.
 fn hash_files(
-    files: BTreeMap<String, PathBuf>, unhashed: impl Fn(&str) -> bool, cancel: &CancelToken, mut progress: impl FnMut(usize, usize),
+    files: BTreeMap<String, PathBuf>, unhashed: &dyn Fn(&str) -> bool, cancel: &CancelToken, progress: &mut dyn FnMut(usize, usize),
 ) -> Result<(String, f64), String> {
     let mut whole = Sha256::new();
     let mut bytes = 0.0;
@@ -412,9 +418,17 @@ fn stop(child: &mut Child) {
 /// Runs the tools, hands each line they print to `on_line`, and stops them when `cancel` is
 /// set. Returns how they ended and the last lines they printed.
 pub(crate) fn run_tools(
-    mut cmd: Command,
+    cmd: Command,
     cancel: &CancelToken,
     mut on_line: impl FnMut(&str),
+) -> Result<(ExitStatus, Vec<String>), String> {
+    run_tools_inner(cmd, cancel, &mut on_line)
+}
+
+fn run_tools_inner(
+    mut cmd: Command,
+    cancel: &CancelToken,
+    on_line: &mut dyn FnMut(&str),
 ) -> Result<(ExitStatus, Vec<String>), String> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     cmd.env(crate::prepare::CLIENT_PID_ENV, std::process::id().to_string());
@@ -919,7 +933,13 @@ pub(crate) fn report(mod_id: &str, progress: &RunProgress, now: Instant) -> ModI
 
 /// The record of a mod after a complete preparation into `dir` for `generation`.
 pub(crate) fn prepared_record(
-    mut record: ModRecord, dir: &Path, generation: u32, cancel: &CancelToken, progress: impl FnMut(usize, usize),
+    record: ModRecord, dir: &Path, generation: u32, cancel: &CancelToken, mut progress: impl FnMut(usize, usize),
+) -> Result<ModRecord, String> {
+    prepared_record_inner(record, dir, generation, cancel, &mut progress)
+}
+
+fn prepared_record_inner(
+    mut record: ModRecord, dir: &Path, generation: u32, cancel: &CancelToken, progress: &mut dyn FnMut(usize, usize),
 ) -> Result<ModRecord, String> {
     let (_, missions, problems, _) = read_receipt(dir)?;
     let (hash, bytes) = prepared_digest(dir, cancel, progress)?;
@@ -967,7 +987,7 @@ mod tests {
         fs::write(dir.join("a.lvl"), b"ucfb").unwrap();
         let cancel = CancelToken::new();
         cancel.cancel();
-        assert_eq!(prepared_digest(&dir, &cancel, |_, _| {}).unwrap_err(), CANCELLED_MSG);
+        assert_eq!(prepared_digest(&dir, &cancel, &mut |_, _| {}).unwrap_err(), CANCELLED_MSG);
         assert_eq!(source_digest_with_progress(&dir, &[], &[], &cancel, |_, _| {}).unwrap_err(), CANCELLED_MSG);
         assert_eq!(fill_from_library(&dir, &library, GameFamily::Swbf1, &[], &cancel).unwrap_err(), CANCELLED_MSG);
         let _ = fs::remove_dir_all(base);
@@ -1451,15 +1471,15 @@ mod tests {
         }));
         assert_eq!(problems.len(), 1);
         let mut checks = Vec::new();
-        let (hash, bytes) = prepared_digest(&dir, &CancelToken::new(), |done, total| checks.push((done, total))).unwrap();
+        let (hash, bytes) = prepared_digest(&dir, &CancelToken::new(), &mut |done, total| checks.push((done, total))).unwrap();
         assert_eq!(checks, [(0, 1), (1, 1)]);
         fs::write(dir.join(RECEIPT), b"{\"complete\":true,\"game\":\"elsewhere\"}").unwrap();
-        assert_eq!(prepared_digest(&dir, &CancelToken::new(), |_, _| {}).unwrap(), (hash.clone(), bytes), "the record is not part of the content");
+        assert_eq!(prepared_digest(&dir, &CancelToken::new(), &mut |_, _| {}).unwrap(), (hash.clone(), bytes), "the record is not part of the content");
         assert_eq!(bytes, 2.0);
         fs::write(dir.join(bfe_content::mods::MOD_PLAY_FILE), b"{}").unwrap();
-        assert_eq!(prepared_digest(&dir, &CancelToken::new(), |_, _| {}).unwrap(), (hash.clone(), bytes), "how it plays online is not part of it");
+        assert_eq!(prepared_digest(&dir, &CancelToken::new(), &mut |_, _| {}).unwrap(), (hash.clone(), bytes), "how it plays online is not part of it");
         fs::write(dir.join("maps/qq1/map.json"), b"{ }").unwrap();
-        assert_ne!(prepared_digest(&dir, &CancelToken::new(), |_, _| {}).unwrap().0, hash);
+        assert_ne!(prepared_digest(&dir, &CancelToken::new(), &mut |_, _| {}).unwrap().0, hash);
         let _ = fs::remove_dir_all(&dir);
     }
 

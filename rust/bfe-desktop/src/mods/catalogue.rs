@@ -1033,6 +1033,31 @@ pub fn download_file_verified(
     cancel: &CancelToken,
     mut on_progress: impl FnMut(&ModInstallProgress),
 ) -> Result<(PathBuf, f64, String), String> {
+    download_file_verified_inner(
+        url,
+        dest,
+        mod_id,
+        expected_sha256,
+        expected_size_bytes,
+        max_bytes,
+        allow_loopback,
+        cancel,
+        &mut on_progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn download_file_verified_inner(
+    url: &str,
+    dest: &Path,
+    mod_id: Option<&str>,
+    expected_sha256: Option<&str>,
+    expected_size_bytes: Option<f64>,
+    max_bytes: f64,
+    allow_loopback: bool,
+    cancel: &CancelToken,
+    on_progress: &mut dyn FnMut(&ModInstallProgress),
+) -> Result<(PathBuf, f64, String), String> {
     let clean_url = validate_url(url, allow_loopback)?;
     let expected_hash = match expected_sha256 {
         Some(h) => {
