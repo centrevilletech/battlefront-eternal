@@ -8,6 +8,8 @@ enum Source {
     Pixels { image: Option<Image>, clamp: bool },
     Material { index: usize, clamp: bool },
     Shared { view: TextureView, clamp: bool },
+    /// Glyphs drawn when a text first needs them, copied straight from `bfe_text`.
+    Glyphs(super::glyphs::Glyphs),
 }
 
 #[derive(Default)]
@@ -16,6 +18,7 @@ pub(crate) struct Images {
     entries: HashMap<i32, Source>,
     pending: Vec<i32>,
     replaced: Vec<i32>,
+    glyphs: Option<i32>,
 }
 
 impl Images {
@@ -34,6 +37,23 @@ impl Images {
         if self.enabled && handle >= 0 {
             self.register(handle, Source::Material { index, clamp });
             self.pending.push(handle);
+        }
+    }
+
+    pub(crate) fn glyphs(&mut self, handle: i32) {
+        if self.enabled && handle >= 0 {
+            self.register(handle, Source::Glyphs(Default::default()));
+            self.glyphs = Some(handle);
+        }
+    }
+
+    /// Bring the glyph texture up to date before its quads are drawn.
+    pub(super) fn upload_glyphs(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let Some(handle) = self.glyphs else { return };
+        if let Some(Source::Glyphs(glyphs)) = self.entries.get_mut(&handle) {
+            if glyphs.update(device, queue) {
+                self.replaced.push(handle);
+            }
         }
     }
 
@@ -72,14 +92,19 @@ impl Images {
     pub(super) fn shared(&self, handle: i32) -> Option<&TextureView> {
         match self.entries.get(&handle)? {
             Source::Shared { view, .. } => Some(view),
+            Source::Glyphs(glyphs) => glyphs.view.as_ref(),
             _ => None,
         }
+    }
+
+    pub(super) fn is_glyphs(&self, handle: i32) -> bool {
+        self.glyphs == Some(handle)
     }
 
     pub(super) fn clamp(&self, handle: i32) -> bool {
         matches!(
             self.entries.get(&handle),
-            Some(Source::Pixels { clamp: true, .. } | Source::Material { clamp: true, .. } | Source::Shared { clamp: true, .. })
+            Some(Source::Pixels { clamp: true, .. } | Source::Material { clamp: true, .. } | Source::Shared { clamp: true, .. } | Source::Glyphs(_))
         )
     }
 

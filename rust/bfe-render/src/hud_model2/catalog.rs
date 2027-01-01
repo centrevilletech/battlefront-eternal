@@ -60,6 +60,12 @@ fn json<T: DeserializeOwned>(path: &Path, limit: usize) -> Result<T, String> {
     serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
 
+/// What a text says below its first line.
+fn below_title(text: &str) -> Option<String> {
+    let text = text.replace("\r\n", "\n");
+    text.split_once('\n').map(|(_, rest)| rest.trim().to_owned()).filter(|rest| !rest.is_empty())
+}
+
 pub fn text_id(key: &str) -> u32 {
     if key.len() == 8 {
         if let Ok(n) = u32::from_str_radix(key, 16) {
@@ -71,55 +77,10 @@ pub fn text_id(key: &str) -> u32 {
     })
 }
 
-/// Menu, loading and battle captions use the same message locale.
-use std::sync::{OnceLock, RwLock};
-static TEXT_LANGUAGE: OnceLock<RwLock<String>> = OnceLock::new();
-
-fn language_setting() -> &'static RwLock<String> {
-    TEXT_LANGUAGE.get_or_init(|| RwLock::new(initial_language()))
-}
-
-static PREFERENCE: OnceLock<PathBuf> = OnceLock::new();
-
-pub fn init_language_preference(user_data: &Path) {
-    let _ = PREFERENCE.set(user_data.join("text-language"));
-}
-
-fn preference_path() -> Option<PathBuf> {
-    PREFERENCE.get().cloned()
-}
-
-pub fn cycle_text_language() -> std::io::Result<()> {
-    let next = if french_text() { "de" } else if german_text() { "en" } else { "fr" };
-    let path = preference_path().ok_or(std::io::ErrorKind::NotFound)?;
-    std::fs::create_dir_all(path.parent().unwrap())?;
-    std::fs::write(path, next)?;
-    *language_setting().write().unwrap_or_else(|e| e.into_inner()) = next.into();
-    Ok(())
-}
-
-fn active_language_is(short: &str, full: &str) -> bool {
-    let value = language_setting().read().unwrap_or_else(|e| e.into_inner());
-    let tag = value.split(['-', '_']).next().unwrap_or("");
-    tag.eq_ignore_ascii_case(short) || tag.eq_ignore_ascii_case(full)
-}
-
-pub fn german_text() -> bool { active_language_is("de", "german") }
-
-pub fn french_text() -> bool { active_language_is("fr", "french") }
+pub use super::language::init_language_preference;
 
 pub fn message_locale() -> Option<String> {
-    Some(language_setting().read().unwrap_or_else(|e| e.into_inner()).clone())
-}
-
-fn initial_language() -> String {
-    if let Some(value) = preference_path().and_then(|p| std::fs::read_to_string(p).ok()) {
-        if matches!(value.as_str(), "en" | "fr" | "de") { return value; }
-    }
-    ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter()
-        .filter_map(|key| std::env::var(key).ok())
-        .find(|value| !value.is_empty())
-        .map(|value| value.split(['.', '@']).next().unwrap_or_default().to_owned()).unwrap_or_else(|| "en".into())
+    Some(super::language::active().code().to_owned())
 }
 
 fn locale(name: &str) -> String {
@@ -142,6 +103,13 @@ fn locale(name: &str) -> String {
     }
 }
 
+/// A command and the line below a map title can use the same words in different senses.
+#[derive(Default)]
+pub struct MenuTranslations {
+    pub captions: HashMap<String, String>,
+    pub descriptions: HashMap<String, String>,
+}
+
 #[derive(Default)]
 pub struct Catalog {
     pub layout: Layout,
@@ -158,6 +126,11 @@ pub struct Catalog {
     /// The language whose texts come first (a localized picture is named after it).
     pub language: String,
     languages: Vec<HashMap<u32, String>>,
+    // Keep the prepared table names so a change during play only reorders tables.
+    table_names: Vec<String>,
+    selected: String,
+    preferred: usize,
+    stock_objectives: bool,
 }
 
 impl Catalog {
@@ -253,28 +226,10 @@ impl Catalog {
         if !(1..=32).contains(&paths.len()) {
             return Err("oversized or empty battle languages".into());
         }
-        let mut locales: Vec<_> = paths.into_iter().collect();
-        let exact = language.to_ascii_lowercase().replace('_', "-");
-        let requested = locale(language);
-        let base = requested.split('-').next().unwrap_or(&requested);
-        locales.sort_by_key(|(name, _)| {
-            let tag = locale(name);
-            let rank = if name.to_ascii_lowercase().replace('_', "-") == exact {
-                0
-            } else if tag == requested {
-                1
-            } else if tag == base {
-                2
-            } else if tag == "english" {
-                3
-            } else {
-                4
-            };
-            (rank, name.clone())
-        });
-        let language = locales.first().map(|(name, _)| name.to_ascii_lowercase()).unwrap_or_default();
+        let locales: Vec<_> = paths.into_iter().collect();
         let mut languages = Vec::with_capacity(locales.len());
         let mut budget: usize = 32 << 20;
+        let table_names = locales.iter().map(|(name, _)| name.clone()).collect();
         for (_, rel) in locales {
             let path = child(folder, &rel)?;
             let bytes = path.metadata().map_err(|e| e.to_string())?.len();
@@ -298,12 +253,14 @@ impl Catalog {
             }
             languages.push(table);
         }
-        Ok(Self { language, languages, ..Default::default() })
+        let mut catalog = Self { languages, table_names, ..Default::default() };
+        catalog.select_language(language);
+        Ok(catalog)
     }
 
     /// Pair untranslated menu captions with the selected languages by prepared ID.
     /// Ambiguous English phrases fall back to the caller's own caption.
-    pub fn menu_translations<const N: usize>(root: &Path, names: [&str; N]) -> Result<[HashMap<String, String>; N], String> {
+    pub fn menu_translations<const N: usize>(root: &Path, names: [&str; N]) -> Result<[MenuTranslations; N], String> {
         #[derive(Deserialize)]
         struct TextIndex { languages: BTreeMap<String, String> }
         let folder = confined(root, "common/hud")?;
@@ -313,19 +270,27 @@ impl Catalog {
             json(&child(&folder, path)?, 8 << 20)
         };
         let english = read("en")?;
-        let mut result = std::array::from_fn(|_| HashMap::new());
+        let mut result = std::array::from_fn(|_| MenuTranslations::default());
         for (i, name) in names.into_iter().enumerate() {
             let Ok(local) = read(name) else { continue };
-            let mut candidates: HashMap<String, Option<String>> = HashMap::new();
+            type Pairs = HashMap<String, Option<String>>;
+            fn pair(pairs: &mut Pairs, key: String, translation: String) {
+                pairs.entry(key).and_modify(|previous| {
+                    if previous.as_ref() != Some(&translation) { *previous = None; }
+                }).or_insert(Some(translation));
+            }
+            let (mut candidates, mut descriptions) = (Pairs::new(), Pairs::new());
             for (id, label) in &english {
                 let Some(value) = local.get(id).filter(|v| !v.trim().is_empty()) else { continue };
-                for (key, translation) in [(label.clone(), value.clone()), (label.to_uppercase(), value.to_uppercase())] {
-                    candidates.entry(key).and_modify(|previous| {
-                        if previous.as_ref() != Some(&translation) { *previous = None; }
-                    }).or_insert(Some(translation));
+                pair(&mut candidates, label.clone(), value.clone());
+                pair(&mut candidates, label.to_uppercase(), value.to_uppercase());
+                // A map's or a mode's description stands below its title, and menus show the two apart.
+                if let (Some(label), Some(value)) = (below_title(label), below_title(value)) {
+                    pair(&mut descriptions, label, value);
                 }
             }
-            result[i] = candidates.into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
+            let known = |pairs: Pairs| pairs.into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
+            result[i] = MenuTranslations { captions: known(candidates), descriptions: known(descriptions) };
         }
         Ok(result)
     }
@@ -340,11 +305,73 @@ impl Catalog {
         );
     }
 
-    pub fn localized(&self, key: &str) -> Option<&str> {
+    /// Switch prepared labels without reloading artwork or touching game state.
+    pub fn select_language(&mut self, code: &str) {
+        self.selected = code.to_owned();
+        let wanted = locale(code);
+        let base = wanted.split('-').next().unwrap_or(&wanted);
+        let rank = |name: &str| {
+            let tag = locale(name);
+            if name.eq_ignore_ascii_case(code) { 0 }
+            else if tag == wanted { 1 }
+            else if tag == base { 2 }
+            else if tag == "english" { 3 }
+            else { 4 }
+        };
+        self.preferred = self.table_names.iter().filter(|name| rank(name) < 3).count();
+        for i in 0..self.table_names.len() {
+            let next = (i..self.table_names.len()).min_by_key(|&j| {
+                let name = &self.table_names[j];
+                (rank(name), name)
+            }).unwrap_or(i);
+            self.table_names.swap(i, next);
+            self.languages.swap(i, next);
+        }
+        if let Some(name) = self.table_names.first() {
+            self.language = name.to_ascii_lowercase();
+        }
+    }
+
+    pub fn selected_language(&self) -> &str { &self.selected }
+
+    pub fn preferred(&self, key: &str) -> Option<&str> {
         let id = text_id(key);
-        self.languages
-            .iter()
-            .find_map(|locale| locale.get(&id).map(String::as_str))
+        self.languages[..self.preferred].iter().find_map(|t| t.get(&id).map(String::as_str))
+    }
+
+    /// Only an unmodified library battle in one of the standard modes uses the
+    /// shared objective wording. An overlay can replace even a familiar map.
+    pub fn set_mission(&mut self, library: bool, map: &str, mode: &str) {
+        self.stock_objectives = library && bfe_family::swbf2::map_title(map).is_some()
+            && matches!(mode, "con" | "conquest" | "ctf" | "1flag" | "eli" | "ass" | "hunt" | "xl");
+    }
+
+    pub fn objective<'a>(&'a self, key: &'a str) -> &'a str {
+        self.objective_in(super::language::active(), key)
+    }
+
+    fn objective_in<'a>(&'a self, lang: super::language::Language, key: &'a str) -> &'a str {
+        let id = text_id(key);
+        let Some((i, label)) = self.languages.iter().enumerate().find_map(|(i, table)| Some((i, table.get(&id)?.as_str()))) else {
+            return key;
+        };
+        if self.stock_objectives && i >= self.preferred && self.selected == lang.code() {
+            let text = label.trim();
+            return lang.lookup(text).or_else(|| super::captions::objective(lang, text)).unwrap_or(label);
+        }
+        label
+    }
+
+    pub fn localized(&self, key: &str) -> Option<&str> { self.localized_in(super::language::active(), key) }
+
+    fn localized_in(&self, lang: super::language::Language, key: &str) -> Option<&str> {
+        let id = text_id(key);
+        let (i, label) = self.languages.iter().enumerate().find_map(|(i, table)| Some((i, table.get(&id)?.as_str())))?;
+        if i >= self.preferred && self.selected == lang.code() {
+            Some(super::captions::caption_in(lang, label))
+        } else {
+            Some(label)
+        }
     }
 }
 
@@ -373,17 +400,30 @@ mod tests {
         if let Some(dir) = std::env::var_os("BFE_TEST_LANGUAGE_DIR") {
             init_language_preference(Path::new(&dir));
             let expected = std::env::var("BFE_TEST_LANGUAGE_BEFORE").unwrap();
+            // A player without a saved choice keeps English. Only the question asks the system.
+            if !Path::new(&dir).join("text-language").exists() {
+                assert_eq!(message_locale().as_deref(), Some("en"));
+                crate::hud_model2::language::suggest_system_language();
+                assert!(!Path::new(&dir).join("text-language").exists());
+            }
             assert_eq!(message_locale().as_deref(), Some(expected.as_str()));
-            cycle_text_language().unwrap();
             let after = std::env::var("BFE_TEST_LANGUAGE_AFTER").unwrap();
+            use crate::hud_model2::language;
+            language::save(language::available().find(|l| l.code() == after).unwrap()).unwrap();
             assert_eq!(message_locale().as_deref(), Some(after.as_str()));
             return;
         }
         let dir = std::env::temp_dir().join(format!("bfe-locale-test-{}", std::process::id()));
-        for (before, after) in [("en", "fr"), ("fr", "de"), ("de", "en")] {
+        std::fs::create_dir_all(&dir).unwrap();
+        // Exercise the real Linux provider without changing the parent process's locale.
+        // Other platforms use OS preferences, so give the first child a known saved value.
+        #[cfg(not(target_os = "linux"))]
+        std::fs::write(dir.join("text-language"), "de").unwrap();
+        for (before, after) in [("de", "en"), ("en", "fr"), ("fr", "de"), ("de", "en")] {
             let result = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", TEST])
-                .env("LC_ALL", "en")
+                .env("LANGUAGE", "zz:de_AT.UTF-8:fr")
+                .env_remove("LC_ALL").env_remove("LC_MESSAGES").env("LANG", "es_ES.UTF-8")
                 .env("BFE_TEST_LANGUAGE_DIR", &dir)
                 .env("BFE_TEST_LANGUAGE_BEFORE", before)
                 .env("BFE_TEST_LANGUAGE_AFTER", after)
@@ -414,21 +454,61 @@ mod tests {
     }
 
     #[test]
+    fn wording_ambiguous_descriptions_and_broken_tables_fall_back() {
+        let root = std::env::temp_dir().join(format!("bfe-description-pairs-{}", std::process::id()));
+        let hud = root.join("common/hud");
+        std::fs::create_dir_all(&hud).unwrap();
+        for (file, contents) in [
+            ("presentation.json", r#"{"languages":{"english":"en.json","french":"fr.json","italian":"it.json"}}"#),
+            ("en.json", r#"{"1":"Bay\nRow.","2":"Row.","3":"Cove\nGo."}"#),
+            ("fr.json", r#"{"1":"Baie\nRamez.","2":"Rangée.","3":"Crique\nAllez."}"#),
+            ("it.json", "{"),
+        ] { std::fs::write(hud.join(file), contents).unwrap(); }
+        let [fr, it, es] = Catalog::menu_translations(&root, ["fr", "it", "es"]).unwrap();
+        std::fs::write(hud.join("en.json"), "{").unwrap();
+        assert!(Catalog::menu_translations(&root, ["fr"]).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(it.descriptions.is_empty() && es.descriptions.is_empty());
+        assert_eq!(fr.descriptions["Go."], "Allez.");
+        assert_eq!(fr.descriptions["Row."], "Ramez.");
+        assert_eq!(fr.captions["Row."], "Rangée.");
+    }
+
+    #[test]
     fn menu_text_uses_prepared_ids_and_skips_ambiguous_labels() {
         let root = std::env::temp_dir().join(format!("bfe-text-pairs-{}", std::process::id()));
         let hud = root.join("common/hud");
         std::fs::create_dir_all(&hud).unwrap();
         for (file, contents) in [
             ("presentation.json", r#"{"languages":{"english":"en.json","french":"fr.json"}}"#),
-            ("en.json", r#"{"1":"Sample A","2":"Sample B","3":"Sample B"}"#),
-            ("fr.json", r#"{"1":"Exemple A","2":"B1","3":"B2"}"#),
+            ("en.json", r#"{"1":"Sample A","2":"Sample B","3":"Sample B","4":"Bay\r\nHold the tide.\r\n","5":"Cove\nRow."}"#),
+            ("fr.json", r#"{"1":"Exemple A","2":"B1","3":"B2","4":"Baie\nTenez la marée.","5":"Crique"}"#),
         ] { std::fs::write(hud.join(file), contents).unwrap(); }
         let [fr, de] = Catalog::menu_translations(&root, ["fr", "de"]).unwrap();
-        assert_eq!(fr.get("Sample A").map(String::as_str), Some("Exemple A"));
-        assert_eq!(fr.get("SAMPLE A").map(String::as_str), Some("EXEMPLE A"));
-        assert!(!fr.contains_key("Sample B"));
-        assert!(de.is_empty());
+        assert_eq!(fr.captions.get("Sample A").map(String::as_str), Some("Exemple A"));
+        assert_eq!(fr.captions.get("SAMPLE A").map(String::as_str), Some("EXEMPLE A"));
+        assert!(!fr.captions.contains_key("Sample B"));
+        assert_eq!(fr.descriptions.get("Hold the tide.").map(String::as_str), Some("Tenez la marée."));
+        assert!(!fr.descriptions.contains_key("Row."), "a translation without a line below its title says nothing of it");
+        assert!(de.captions.is_empty() && de.descriptions.is_empty());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires BFE_CONTENT_DIR, a prepared 2005 game"]
+    fn every_prepared_map_description_has_its_translations() {
+        let root = std::path::PathBuf::from(std::env::var_os("BFE_CONTENT_DIR").unwrap());
+        let english = Catalog::open_languages(&root, "english").unwrap();
+        let codes = ["de", "fr", "es", "it"];
+        let tables = Catalog::menu_translations(&root, codes).unwrap();
+        let (mut checked, mut missing) = (0, Vec::new());
+        for map in std::fs::read_dir(root.join("maps")).unwrap().flatten() {
+            let map = map.file_name().into_string().unwrap();
+            let Some(line) = english.localized(&format!("mapname.description.{map}")).and_then(below_title) else { continue };
+            checked += 1;
+            missing.extend(codes.iter().zip(&tables).filter(|(_, table)| !table.descriptions.contains_key(&line)).map(|(code, _)| format!("{map} {code}")));
+        }
+        assert!(checked > 15 && missing.is_empty(), "{checked} maps, without a translation: {missing:?}");
     }
 
     #[test]
@@ -465,6 +545,71 @@ mod tests {
     }
 
     #[test]
+    fn switching_tables_keeps_prepared_wording_and_per_key_fallbacks() {
+        let mut catalog = Catalog {
+            languages: vec![
+                [(text_id("unit"), "Scout".into()), (text_id("mission"), "A long mission description.".into())].into(),
+                [(text_id("unit"), "Éclaireur".into())].into(),
+            ],
+            table_names: vec!["english".into(), "french".into()],
+            ..Default::default()
+        };
+        for (code, unit) in [("fr", "Éclaireur"), ("zh-Hant", "Scout"), ("en", "Scout"), ("fr", "Éclaireur")] {
+            catalog.select_language(code);
+            assert_eq!(catalog.selected_language(), code);
+            assert_eq!(catalog.localized("unit"), Some(unit));
+            assert_eq!(catalog.localized("mission"), Some("A long mission description."));
+            assert_eq!(catalog.preferred("mission").is_some(), code == "en");
+        }
+    }
+
+    /// The game's files write "Tank Buster" where the catalogues have the scoreboard's capitals. A
+    /// language the files do not have takes the catalogue's words, one they have keeps theirs.
+    #[test]
+    fn a_language_the_games_files_lack_takes_the_catalogues_words() {
+        use crate::hud_model2::language;
+        let awards = ["Tank Buster", "Killing Spree", "Camper", "Survivalist", "Traitor", "Public Enemy", "Bantha Fodder", "Dead Eye"];
+        for lang in language::available().filter(|lang| lang.code() != "en") {
+            let english = awards.iter().chain(&["Capture all the Command Posts"]).map(|text| (text_id(text), text.to_string())).collect();
+            let mut catalog = Catalog {
+                languages: vec![english, [(text_id("Camper"), "The files' own word".into())].into()],
+                table_names: vec!["english".into(), "german".into()],
+                ..Default::default()
+            };
+            catalog.select_language(lang.code());
+            for text in awards {
+                let shown = catalog.localized_in(lang, text).unwrap();
+                if lang.code() == "de" && text == "Camper" { assert_eq!(shown, "The files' own word"); continue; }
+                assert_eq!(bfe_family::casing::uppercase(shown, lang.code()), lang.lookup(&text.to_uppercase()).unwrap().to_uppercase(), "{}", lang.code());
+            }
+            catalog.set_mission(true, "kam1", "con");
+            assert_ne!(catalog.objective_in(lang, "Capture all the Command Posts"), "Capture all the Command Posts", "{}", lang.code());
+        }
+    }
+
+    #[test]
+    fn authored_lines_do_not_inherit_mode_objectives() {
+        let lang = super::super::language::available().find(|lang| lang.code() == "de").unwrap();
+        let keys = ["level.kamino1.objectives.campaign.1", "level.custom.objectives.1", "label"];
+        let mut catalog = Catalog {
+            languages: vec![keys.map(|key| (text_id(key), "Survive".into())).into()],
+            table_names: vec!["english".into()],
+            ..Default::default()
+        };
+        catalog.select_language(lang.code());
+        for (library, map, mode) in [(true, "kam1", "c"), (false, "kam1", "con"), (true, "custom", "con")] {
+            catalog.set_mission(library, map, mode);
+            for key in keys {
+                assert_eq!(catalog.localized_in(lang, key), Some("Survive"), "{key}");
+                assert_eq!(catalog.objective_in(lang, key), "Survive", "{key}");
+            }
+            assert_eq!(catalog.objective_in(lang, "SPACE"), "SPACE");
+        }
+        catalog.set_mission(true, "kam1", "con");
+        assert_eq!(catalog.localized_in(lang, "label"), Some("Survive"));
+    }
+
+    #[test]
     fn fallback_applies_per_string_and_accepts_a_prepared_id() {
         let catalog = Catalog {
             layout: Layout::default(),
@@ -478,6 +623,7 @@ mod tests {
                 [(text_id("loom.row"), "Trame".into())].into(),
                 [(text_id("loom.edge"), "Hem".into())].into(),
             ],
+            ..Default::default()
         };
         assert_eq!(catalog.localized("LOOM.row"), Some("Trame"));
         assert_eq!(

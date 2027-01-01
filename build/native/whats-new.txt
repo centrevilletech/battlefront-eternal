@@ -4,11 +4,9 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Start playing as soon as a game's core files are ready, while the rest prepares in the background (thanks nalyDzzz).
-New: Kamino has heavy rain, lightning and thunder. LIGHTNING FLASHES in the video options turns the flashing off (thanks DregSmoker Dixie).
-New: In Battlefront II, soldiers step as they turn on the spot and settle onto one knee when they rest in a crouch (thanks DregSmoker Dixie).
-New: XL battles you start yourself field more soldiers, such as 34 a side on Dune Sea instead of 25 (thanks DregSmoker Dixie).
-Fixed: The Clone Marine and Captain Rex from the Remaster's space add-on no longer stand with a twisted leg (thanks Michael).
-Fixed: Engineer shotgun blasts appear the moment you fire, and online the pellets you see match the ones that count.
-Fixed: Mines and seismic charges go off when an enemy touches them, and time bombs tick (thanks DregSmoker Dixie).
-Fixed: Guns on Conversion Pack maps such as Citadel have their weapon and sight in first person (thanks Sheogorath).
+New: Play in 11 more languages: Portuguese, Spanish, Italian, Polish, Russian, Ukrainian, Turkish, Thai, Korean, Japanese and Chinese (Simplified and Traditional).
+New: Choose your language in the main menu under OPTIONS, TEXT LANGUAGE. A new install asks for it first.
+New: Chat and player names show Cyrillic, Thai, Korean, Japanese and Chinese letters.
+Fixed: French and German now cover every menu and the whole battle screen.
+Fixed: Your own grenade stays on the moving vehicle it stuck to instead of hanging in the air.
+Fixed: Enhanced Sound files that passed their check stay checked after a read error or a move of your game library (thanks nalyDzzz).

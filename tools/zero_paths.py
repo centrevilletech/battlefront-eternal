@@ -383,8 +383,8 @@ def shared_lock(name):
 
 
 @contextmanager
-def file_lock(path):
-    """Holds the lock file at path exclusively across processes, waiting for another's to end."""
+def file_lock(path, *, blocking=True):
+    """Hold the file exclusively. Optional sound maintenance can decline to wait for another writer."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a+b") as handle:
         if os.name == "nt":
@@ -396,6 +396,8 @@ def file_lock(path):
                     msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
                     break
                 except OSError:
+                    if not blocking:
+                        raise
                     time.sleep(0.2)
             try:
                 yield
@@ -404,7 +406,7 @@ def file_lock(path):
                 msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
         else:
             import fcntl
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | (fcntl.LOCK_NB if not blocking else 0))
             try:
                 yield
             finally:

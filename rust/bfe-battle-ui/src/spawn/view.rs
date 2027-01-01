@@ -245,6 +245,7 @@ pub struct ClassicSpawnView {
     rings: Vec<(String, f64)>,
     /// Reusable UTF-16 text scratch buffer for zero-allocation drawing.
     scratch_utf16: Vec<u16>,
+    post_caption: (usize, String, String),
     /// Reusable wrapped-line slice ranges `(start, end)`.
     scratch_lines: Vec<(usize, usize)>,
     /// Reusable objectives paragraph buffer.
@@ -279,6 +280,7 @@ impl ClassicSpawnView {
             cached_layout: None,
             rings: Vec::with_capacity(16),
             scratch_utf16: Vec::with_capacity(256),
+            post_caption: Default::default(),
             scratch_lines: Vec::with_capacity(16),
             scratch_paragraphs: Vec::with_capacity(16),
         }
@@ -700,7 +702,7 @@ impl ClassicSpawnView {
         } else {
             &entry.class_name
         };
-        self.draw_title(surface, m, slot.w, slot.h, title, intro, strength, layout.fh);
+        self.draw_title(surface, m, slot.w, slot.h, bfe_render::hud_model2::captions::caption(title), intro, strength, layout.fh);
 
         let scale = layout.info_scale;
         let lh = surface.font_height(FONT_TINY) * scale;
@@ -712,7 +714,7 @@ impl ClassicSpawnView {
         };
         let color = alpha(WHITE, strength);
         for (i, weapon) in entry.weapons.iter().enumerate() {
-            encode_utf16_into(weapon, true, &mut self.scratch_utf16);
+            encode_utf16_into(bfe_render::hud_model2::captions::caption(weapon), true, &mut self.scratch_utf16);
             let y = -(count as f64 * lh) * 0.5 + (i as f64) * lh;
             let (batch, font) = surface.batch_and_font(FONT_TINY);
             font.draw(batch, m, 0.0, y, &self.scratch_utf16, color, 2, scale, 1.0, 0.0);
@@ -756,24 +758,17 @@ impl ClassicSpawnView {
             layout.fh,
         );
 
-        let objectives = port
-            .team_facts(model.team)
-            .map(|t| t.objectives)
-            .unwrap_or_default();
+        let facts = port.team_facts(model.team).unwrap_or_default();
         // Uppercase all objective paragraphs into `scratch_utf16` and wrap each
         // paragraph into `(start, end)` slice ranges without per-word heap allocations.
         let width = box_l.w - 16.0;
         self.scratch_utf16.clear();
         self.scratch_paragraphs.clear();
-        for obj in &objectives {
+        for obj in facts.objective_lines() {
             let start = self.scratch_utf16.len();
-            for u in obj.encode_utf16() {
-                let c = if (b'a' as u16..=b'z' as u16).contains(&u) {
-                    u - 32
-                } else {
-                    u
-                };
-                self.scratch_utf16.push(c);
+            let mut units = [0; 2];
+            for c in bfe_text::upper_chars(obj) {
+                self.scratch_utf16.extend_from_slice(c.encode_utf16(&mut units));
             }
             let end = self.scratch_utf16.len();
             self.scratch_paragraphs.push((start, end));
@@ -853,17 +848,27 @@ impl ClassicSpawnView {
             .and_then(|name| posts.iter().find(|p| p.name == name));
         if let Some(p) = post {
             // The post's player name, never its system name.
-            let title = &p.display_name;
-            if !title.trim().is_empty() {
+            let language = bfe_render::hud_model2::language::active().index();
+            if self.post_caption.0 != language || self.post_caption.1 != p.display_name {
+                self.post_caption = (language, p.display_name.clone(),
+                    bfe_render::hud_model2::captions::post_name(&p.display_name).into_owned());
+            }
+            if !self.post_caption.2.trim().is_empty() {
                 let intro = self.post_title;
-                self.draw_title(surface, m, box_l.w, box_l.h, title, &intro, 1.0, layout.fh);
+                let title = std::mem::take(&mut self.post_caption.2);
+                self.draw_title(surface, m, box_l.w, box_l.h, &title, &intro, 1.0, layout.fh);
+                self.post_caption.2 = title;
             }
         }
-        let vehicles_str = match post {
-            Some(p) if !p.vehicles.is_empty() => p.vehicles.join(", "),
-            _ => "NONE".to_string(),
-        };
-        encode_utf16_into(&vehicles_str, true, &mut self.scratch_utf16);
+        self.scratch_utf16.clear();
+        if let Some(post) = post.filter(|p| !p.vehicles.is_empty()) {
+            for (i, name) in post.vehicles.iter().enumerate() {
+                if i > 0 { self.scratch_utf16.extend(", ".encode_utf16()); }
+                append_caption(&mut self.scratch_utf16, name);
+            }
+        } else {
+            encode_utf16_into(bfe_render::hud_model2::captions::caption("NONE"), true, &mut self.scratch_utf16);
+        }
         let width = box_l.w - 16.0;
         let (batch, font) = surface.batch_and_font(FONT_TINY);
         wrap_lines_ranges(font, &self.scratch_utf16, width, 1.0, &mut self.scratch_lines);
@@ -1054,4 +1059,20 @@ impl ClassicSpawnView {
         }
         None
     }
+}
+
+fn append_caption(out: &mut Vec<u16>, name: &str) {
+    let mut units = [0; 2];
+    for c in bfe_text::upper_chars(bfe_render::hud_model2::captions::caption(name)) {
+        out.extend_from_slice(c.encode_utf16(&mut units));
+    }
+}
+
+#[test]
+fn post_vehicle_captions_keep_the_previous_vehicle_and_raise_every_letter() {
+    let mut text = Vec::new();
+    append_caption(&mut text, "ışık");
+    text.extend(", ".encode_utf16());
+    append_caption(&mut text, "літак");
+    assert_eq!(String::from_utf16(&text).unwrap(), "IŞIK, ЛІТАК");
 }

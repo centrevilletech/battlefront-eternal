@@ -25,7 +25,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -104,11 +104,11 @@ fn fresh(records: &Path, key: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The record at `path`. Empty when there is none or it does not read as one, an error when it is
-/// there and cannot be read now.
+/// Only a missing file means no record. Leave damaged or temporarily unreadable records
+/// in place so the tools can recover on the next verification.
 fn read(path: &Path) -> io::Result<Map<String, Value>> {
     match busy::retry(|| fs::read(path)) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Map::new()),
         Err(error) => Err(error),
     }
@@ -130,38 +130,45 @@ fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
     Ok(())
 }
 
+/// How long the swap waits for another writer. A save on a slow or busy drive can take many
+/// seconds, and giving up here puts off a whole preparation.
+const LOCK_WAIT: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 30 });
+
 /// Serialized with the tools' save, across the swap and the whole handover. The lock is outside
 /// the folders being renamed. A read-only cache cannot participate in a handover.
 pub(crate) fn lock(records: &Path) -> io::Result<fs::File> {
     fs::create_dir_all(records)?;
     let file = fs::OpenOptions::new().create(true).truncate(false).write(true).read(true).open(records.with_file_name("sound.lock"))?;
-    file.lock()?;
-    Ok(file)
+    let start = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) if start.elapsed() < LOCK_WAIT => std::thread::sleep(Duration::from_millis(20)),
+            Err(fs::TryLockError::WouldBlock) => return Err(io::ErrorKind::TimedOut.into()),
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+        }
+    }
 }
 
 /// A library can be copied with a pending note. Only the local receipt for this destination
-/// authorizes use or cleanup of the staged record. A missing destination inherits the physical
-/// path of its closest existing parent.
-fn receipt(records: &Path, root: &Path, note: &Handoff) -> io::Result<PathBuf> {
-    let parent = root.ancestors().find(|p| p.exists()).ok_or(io::ErrorKind::NotFound)?;
-    let mut resolved = fs::canonicalize(parent)?;
-    if parent != root {
-        resolved.push(root.strip_prefix(parent).unwrap());
-    }
-    let own = key_of(&resolved).ok_or(io::ErrorKind::InvalidInput)?;
+/// authorizes use or cleanup of the staged record.
+fn receipt(records: &Path, resolved: &Path, note: &Handoff) -> io::Result<PathBuf> {
+    let own = key_of(resolved).ok_or(io::ErrorKind::InvalidInput)?;
     Ok(records.join(format!("{own}.{}.move", note.id)))
 }
 
-pub(crate) fn bind(records: &Path, root: &Path, note: &Handoff) -> io::Result<()> {
-    write(&receipt(records, root, note)?, note)
+pub(crate) fn bind(records: &Path, destination: &Path, note: &Handoff) -> io::Result<PathBuf> {
+    let path = receipt(records, destination, note)?;
+    write(&path, note)?;
+    Ok(path)
 }
 
 pub(crate) fn bound(records: &Path, root: &Path, note: &Handoff) -> bool {
-    receipt(records, root, note).ok().and_then(|path| read_note(&path)).as_ref() == Some(note)
+    fs::canonicalize(root).and_then(|dir| receipt(records, &dir, note)).ok().and_then(|path| read_note(&path)).as_ref() == Some(note)
 }
 
 pub(crate) fn unbind(records: &Path, root: &Path, note: &Handoff) {
-    if let Ok(path) = receipt(records, root, note) {
+    if let Ok(path) = fs::canonicalize(root).and_then(|dir| receipt(records, &dir, note)) {
         remove(&path);
     }
 }
@@ -224,16 +231,19 @@ pub(crate) fn offer(root: &Path) -> io::Result<Option<Handoff>> {
 /// sound is read again.
 pub(crate) fn accept(records: &Path, root: &Path, note: &Handoff) {
     let Some(own) = key(root).filter(|own| *own != note.record) else { return };
-    let there = offered(root);
-    if there.as_ref().is_some_and(|other| other != note) || !bound(records, root, note) {
+    if offered(root).as_ref() != Some(note) || !bound(records, root, note) {
         return;
     }
     let (staged, live) = (record_file(records, &note.record), record_file(records, &own));
-    if read(&live).is_ok_and(|record| record.get("adopted").and_then(Value::as_str) == Some(note.id.as_str())) {
-        if there.is_none() {
-            return; // All of it was done before.
+    let there_record = match read(&live) {
+        Ok(record) => record,
+        Err(error) => {
+            eprintln!("game content: the library's sound record could not be read yet ({error})");
+            return;
         }
-    } else {
+    };
+    if there_record.get("adopted").and_then(Value::as_str) != Some(note.id.as_str()) {
+        drop(there_record);
         // Written also when it is empty: without a record under the name used now, the tools would
         // look for one of the replaced library's under an earlier spelling of the name.
         let given = read(&staged).and_then(|mut record| {
@@ -242,11 +252,6 @@ pub(crate) fn accept(records: &Path, root: &Path, note: &Handoff) {
         });
         if let Err(error) = given {
             eprintln!("game content: the rebuilt library's sound record could not be moved yet ({error})");
-            if offered(root).is_none() && write_note(root, note).is_err() {
-                // Nothing can say that the record is the old library's: neither is left.
-                forget(records, &own);
-                forget(records, &note.record);
-            }
             return;
         }
     }
@@ -263,8 +268,6 @@ pub(crate) fn accept(records: &Path, root: &Path, note: &Handoff) {
                 }
             }
         }
-    } else if offered(root).is_none() {
-        let _ = write_note(root, note);
     }
 }
 
@@ -409,7 +412,7 @@ pub(crate) mod tests {
                 keys.push(key);
             }
             let note = offer(&stage).unwrap().unwrap();
-            bind(&records, &live, &note).unwrap();
+            bind(&records, &fs::canonicalize(&live).unwrap(), &note).unwrap();
             assert_eq!(offered(&stage).as_ref(), Some(&note));
             fs::remove_dir_all(&live).unwrap();
             fs::rename(&stage, &live).unwrap();
@@ -509,9 +512,9 @@ pub(crate) mod tests {
         }
     }
 
-    /// The record's new name is taken by something that cannot be replaced.
+    /// Wait until the destination can be read before deciding which record is current.
     #[test]
-    fn a_record_that_cannot_be_moved_is_still_the_one_the_tools_read() {
+    fn a_record_that_cannot_be_read_is_left_for_the_tools() {
         for record in [Some(STAGED), None] {
             let (swap, note) = Swap::new((record, true), (Some(REPLACED), false));
             let live = record_file(&swap.records, &swap.to);
@@ -520,11 +523,7 @@ pub(crate) mod tests {
             let expected = (record.map_or(blank(), parsed), vec!["stage".to_string()]);
             accept(&swap.records, &swap.live, &note);
             assert_eq!(offered(&swap.live).as_ref(), Some(&note), "left for the tools");
-            assert_eq!(swap.finds(), expected);
-            // The note was lost on the way: it is written again.
-            fs::remove_file(swap.live.join(NOTES[0])).unwrap();
-            accept(&swap.records, &swap.live, &note);
-            assert_eq!(swap.finds(), expected);
+            assert_eq!(swap.finds(), (blank(), expected.1.clone()));
             fs::remove_dir_all(&live).unwrap();
             accept(&swap.records, &swap.live, &note);
             assert_eq!(swap.finds(), expected);
@@ -532,6 +531,48 @@ pub(crate) mod tests {
             assert_eq!(swap.finds(), (with_saved(expected.0), vec![]));
             assert_eq!(offered(&swap.live), None);
         }
+    }
+
+    #[test]
+    fn a_damaged_record_keeps_the_move_pending_for_the_tools() {
+        for staged_damaged in [true, false] {
+            let (swap, note) = Swap::new((Some(STAGED), true), (Some(REPLACED), true));
+            let key = if staged_damaged { &swap.from } else { &swap.to };
+            fs::write(record_file(&swap.records, key), "{").unwrap();
+            let before = named(&swap.records);
+            accept(&swap.records, &swap.live, &note);
+            assert_eq!(named(&swap.records), before);
+            assert_eq!(offered(&swap.live), Some(note));
+            swap.tools_save(true);
+            let expected = if staged_damaged { blank() } else { parsed(STAGED) };
+            assert_eq!(swap.finds(), (with_saved(expected), vec![]));
+            assert_eq!(offered(&swap.live), None);
+        }
+    }
+
+    /// The tools gave the library its record already and saved more in it. Another program has it for a
+    /// moment so that it cannot be read, but could be replaced: it is not.
+    #[test]
+    fn a_record_that_cannot_be_read_now_is_not_replaced() {
+        let (swap, note) = Swap::new((Some(STAGED), true), (Some(REPLACED), false));
+        swap.tools_save(false);
+        let (live, before) = (record_file(&swap.records, &swap.to), named(&swap.records));
+        #[cfg(windows)]
+        let held = std::os::windows::fs::OpenOptionsExt::share_mode(fs::OpenOptions::new().read(true), 4).open(&live).unwrap(); // FILE_SHARE_DELETE
+        #[cfg(unix)]
+        let old = fs::metadata(&live).unwrap().permissions();
+        #[cfg(unix)]
+        fs::set_permissions(&live, std::os::unix::fs::PermissionsExt::from_mode(0o0)).unwrap();
+        if fs::read(&live).is_err() { // The superuser reads it all the same.
+            accept(&swap.records, &swap.live, &note);
+        }
+        #[cfg(windows)]
+        drop(held);
+        #[cfg(unix)]
+        fs::set_permissions(&live, old).unwrap();
+        assert_eq!(named(&swap.records), before);
+        assert_eq!(offered(&swap.live), Some(note));
+        assert_eq!(swap.finds(), (with_saved(parsed(STAGED)), vec!["stage".to_string()]));
     }
 
     /// Something the replaced library's encoders left, or the staged record itself, cannot be

@@ -54,6 +54,7 @@ pub fn atlas(bytes: &[u8]) -> Result<(Vec<u8>, Font), String> {
         Font {
             height: 64.,
             glyphs,
+            own: None,
         },
     ))
 }
@@ -68,6 +69,35 @@ mod tests {
         assert_eq!(pixels.len(), 1024 * 1024);
         assert!(pixels.iter().any(|&a| a > 0));
         assert!(font.glyphs[&0x2026].advance > 0.);
+    }
+
+    // English pages keep every pixel they had before the other alphabets came: these are the
+    // sums of preview 509's own pictures, widths and places, from its font files. On other
+    // processors fontdue adds the same coverage up in another order, so a value may round apart.
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn english_letters_are_the_ones_of_preview_509_to_the_pixel() {
+        let sum = |bytes: &[u8]| {
+            let (pixels, font) = super::atlas(bytes).unwrap();
+            let codes = (32..=255u16).chain([0x2013, 0x2014, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2026]);
+            let places = codes.flat_map(|code| {
+                let g = &font.glyphs[&code];
+                let [l, t, r, b] = g.bounds;
+                [g.advance, l, t, r, b].map(|v| (v as f32 + 0.).to_le_bytes()) // +0.: no negative zero
+            });
+            places.flatten().chain(pixels).fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
+        };
+        for (bytes, before) in [
+            (include_bytes!("../../assets/fonts/saira-700.ttf").as_slice(), 0x0f29_be3e),
+            (include_bytes!("../../assets/fonts/saira-900.ttf").as_slice(), 0x422c_fa3d),
+            (include_bytes!("../../assets/fonts/saira-800.ttf").as_slice(), 0xa253_a1b9),
+            (include_bytes!("../../assets/fonts/saira-800-normal.ttf").as_slice(), 0x5a53_36cc),
+            (include_bytes!("../../assets/fonts/saira-400.ttf").as_slice(), 0x3e12_975b),
+            (include_bytes!("../../assets/fonts/saira-600.ttf").as_slice(), 0xb98d_c103),
+            (include_bytes!("../../assets/fonts/saira-500.ttf").as_slice(), 0xb591_130b),
+        ] {
+            assert_eq!(sum(bytes), before);
+        }
     }
 
     // A label's width as the page button lays it out (theme.slint, button.slint): glyph advances
@@ -102,7 +132,7 @@ mod tests {
             let half = (column - f32::max(6., f32::clamp(0.009 * vh, 3., 11.))) / 2.;
             let bf2_size = (2.2 * vh / 100.).clamp(15., 23.);
             for label in ["EXPORT CONTENT", "IMPORT CONTENT", "GAME CONTENT", "ADD A GAME"] {
-                let bf2_label = bfe_ui::format_label(label, false);
+                let bf2_label = bfe_ui::format_label(label, false, "en");
                 // button_width pads 1.4 em a side; a compact button pads 0.6 em.
                 let compact = |font: &fontdue::Font, text: &str, base: f32, tracking: f32| {
                     let size = base * 0.82;
@@ -139,7 +169,7 @@ mod tests {
             for (vw, vh) in sizes {
                 let column = 0.86 * vw - 16.;
                 let bf2_size = (2.2 * vh / 100.).clamp(15., 23.);
-                let bf2_label = bfe_ui::format_label(&label, false);
+                let bf2_label = bfe_ui::format_label(&label, false, "en");
                 let looks = [
                     ("bf1", button_width(&w700, &label, 16., 0.16)),
                     ("eternal", button_width(&w700, &label, 16., 0.24)),

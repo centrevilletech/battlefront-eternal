@@ -129,6 +129,32 @@ fn complete_frames_retain_storage_and_emit_golden_geometry() {
     assert!(h.batch.count >= initial);
     let ((), allocations) = bfe_test_alloc::measure_thread(|| frames(&mut h));
     assert_eq!(allocations, 0, "native HUD allocated during frames");
+
+    // This integration binary owns the language preference. Keep a name with
+    // exactly the same spelling next to a caption across a live language switch.
+    use bfe_render::hud_model2::language;
+    let victory = h.add_caption("VICTORY", false) as usize;
+    let player = h.add_text("VICTORY", false) as usize;
+    let post = h.add_caption("Command Post 7", false) as usize;
+    for code in ["fr", "de", "en"] {
+        let lang = language::available().find(|lang| lang.code() == code).unwrap();
+        language::preview(lang);
+        assert!(h.refresh_captions());
+        assert_eq!(String::from_utf16(&h.texts[victory]).unwrap(), lang.lookup("VICTORY").unwrap_or("VICTORY"));
+        assert_eq!(String::from_utf16(&h.texts[player]).unwrap(), "VICTORY");
+        assert_eq!(String::from_utf16(&h.texts[post]).unwrap(),
+            lang.lookup("Command Post {number}").unwrap_or("Command Post {number}").replace("{number}", "7"));
+        h.update();
+        h.build(0);
+        let ((), allocations) = bfe_test_alloc::measure_thread(|| {
+            for _ in 0..60 {
+                assert!(!h.refresh_captions());
+                h.update();
+                h.build(0);
+            }
+        });
+        assert_eq!(allocations, 0, "warmed HUD allocated in {code}");
+    }
 }
 
 /// The frames that must not allocate.

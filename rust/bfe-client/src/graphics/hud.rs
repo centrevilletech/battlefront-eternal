@@ -180,6 +180,8 @@ struct Run {
     map: i32,
     mask: i32,
     masked: bool,
+    /// The map is the glyph texture, which has one channel.
+    glyphs: bool,
 }
 
 #[derive(Default)]
@@ -212,6 +214,7 @@ impl Frame {
                 map: map as i32,
                 mask: mask as i32,
                 masked: masked != 0.,
+                glyphs: false,
             });
         }
         if runs.is_empty() {
@@ -291,6 +294,7 @@ impl Resident {
     ) -> Option<(Frame, CommandEncoder)> {
         // A resized reticle can keep its handle. One binding per image
         // means replacement invalidates both map and mask references.
+        images.upload_glyphs(device, queue);
         for handle in images.replaced() {
             self.bindings.remove(&handle);
         }
@@ -304,7 +308,8 @@ impl Resident {
             return None;
         }
         let mut encoder = device.create_command_encoder(&Default::default());
-        for run in &self.runs {
+        for run in &mut self.runs {
+            run.glyphs = images.is_glyphs(run.map);
             for handle in [run.map, run.mask] {
                 if let Entry::Vacant(entry) = self.bindings.entry(handle) {
                     let Some(binding) = pipeline.bind(device, queue, &mut encoder, images, handle)
@@ -373,8 +378,8 @@ impl Resident {
                 pass.set_bind_group(1, &self.bindings[&run.map], &[]);
                 pass.set_bind_group(2, &self.bindings[&run.mask], &[]);
                 // One instance per run. Its first instance carries the
-                // masked flag without changing uniform storage per draw.
-                let first = u32::from(run.masked);
+                // flags without changing uniform storage per draw.
+                let first = u32::from(run.masked) | u32::from(run.glyphs) << 1;
                 pass.draw_indexed(run.indices.clone(), 0, first..first + 1);
             }
         }
@@ -549,6 +554,66 @@ mod tests {
         assert!(alphas[0][2] > 100, "repeating: {alphas:?}");
         assert_eq!((alphas[1][2], alphas[1][1], alphas[0][1]), (0, 0, 0), "{alphas:?}");
         assert_eq!(alphas[1][0], 255, "{alphas:?}");
+    }
+
+    /// The glyph texture reaches this renderer whole: the first letter, and one drawn later.
+    #[test]
+    #[ignore = "requires a Vulkan or Metal adapter, including software Vulkan"]
+    fn our_own_letters_are_copied_exactly_as_a_text_first_needs_them() {
+        let instance = Instance::new(InstanceDescriptor {
+            backends: if cfg!(target_os = "macos") { Backends::METAL } else { Backends::VULKAN },
+            ..InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let pipeline = Pipeline::new(&device);
+        let mut images = Images::default();
+        images.enable();
+        images.insert(3, 1, 1, &[255; 4]);
+        images.glyphs(8);
+        let mut resident = Resident::default();
+        let texture = materials::texture(
+            &device, "letters", [64, 64], materials::COLOR, TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC, 1,
+        );
+        let mut inked = 0;
+        for letter in ["ж", "戦"] {
+            let units: Vec<u16> = letter.encode_utf16().collect();
+            assert!(bfe_text::glyph(&units, 600, 30., 1.).is_some());
+            images.upload_glyphs(&device, &queue);
+            // One texel of the corner of the glyph texture to a pixel.
+            let side = bfe_text::SIDE;
+            let corner = bfe_text::read_pixels(|pixels| {
+                (0..64).flat_map(|y| pixels[y * side..y * side + 64].to_vec()).collect::<Vec<u8>>()
+            });
+            let now = corner.iter().filter(|&&a| a > 0).count();
+            assert!(now > inked, "{letter} is not in the corner");
+            inked = now;
+            let end = 64. / side as f32;
+            let mut data = input(&[[0., 6., 8., 3., 0.]]);
+            data[hud::IN_VIEWPORT + 1] = 64.;
+            let position = [-1., -1., -0.5, 1., -1., -0.5, -1., 1., -0.5, 1., 1., -0.5];
+            let uv = [0., 0., end, 0., 0., end, end, end];
+            let (mask, tint) = ([[0.5f32; 2]; 4], [[1f32; 4]; 4]);
+            let batch = Batch { input: &data, streams: [&position, &uv, mask.as_flattened(), tint.as_flattened()] };
+            assert!(resident.draw_batch(
+                &device, &queue, &pipeline, batch, &mut images, &texture.create_view(&Default::default()),
+            ));
+            let buffer = device.create_buffer(&BufferDescriptor {
+                label: Some("letter pixels"), size: 256 * 64, usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST, mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(
+                texture.as_image_copy(),
+                TexelCopyBufferInfo { buffer: &buffer, layout: TexelCopyBufferLayout { bytes_per_row: Some(256), ..Default::default() } },
+                texture.size(),
+            );
+            queue.submit([encoder.finish()]);
+            buffer.slice(..).map_async(MapMode::Read, |result| result.unwrap());
+            device.poll(PollType::wait_indefinitely()).unwrap();
+            let pixels = buffer.slice(..).get_mapped_range().unwrap();
+            let most = corner.iter().zip(pixels.iter().skip(3).step_by(4)).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(most.unwrap() <= 2, "{letter}: {most:?}");
+        }
     }
 
     #[test]

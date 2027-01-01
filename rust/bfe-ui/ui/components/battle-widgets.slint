@@ -338,7 +338,9 @@ export component BattleTeamCard inherits Rectangle {
             y: root.text-y + root.name-size - self.height;
             width: max(0px, root.name-room);
             // The display face's line box is about 1.4 times its size: room for two of them.
-            height: root.name-wraps ? 3 * root.name-fit : root.name-size;
+            height: root.name-wraps ? 3 * root.name-fit
+                // Thai lower strokes need the whole line box.
+                : Theme.text-language == "th" ? SpawnCss.line(root.name-size) : root.name-size;
             text: root.model.name;
             font-family: Theme.font-family;
             font-size: root.name-fit;
@@ -422,19 +424,33 @@ export component BattleTeamCard inherits Rectangle {
             }
         }
 
+        badge-ruler := Text {
+            visible: false;
+            text: Theme.fit-text && root.model.badge-mode == "auto" ? root.model.badge-text : "";
+            font-family: Theme.font-family;
+            font-size: root.badge-size;
+            font-weight: 800;
+        }
         if root.model.badge-mode == "auto" : Text {
+            // A longer badge gives up its letter spacing first, then size.
+            property <float> natural: badge-ruler.preferred-width / root.badge-size;
+            property <float> letters: max(1, root.model.badge-text.character-count);
+            property <float> spacing: Theme.fit-text
+                ? clamp((root.inner-w / root.badge-size - self.natural) / self.letters, 0, 0.22) : 0.22;
             x: root.inner-x;
             y: root.badge-y;
             width: root.inner-w;
             height: root.state-h;
             text: root.model.badge-text;
             font-family: Theme.font-family;
-            font-size: root.badge-size;
+            font-size: Theme.fit-text
+                ? clamp(0.98 * root.inner-w / max(1, self.natural), min(8px, root.badge-size), root.badge-size) : root.badge-size;
             font-weight: 800;
-            letter-spacing: 0.22 * root.badge-size;
+            letter-spacing: self.spacing * self.font-size;
             color: Theme.bfe-text-dim;
             horizontal-alignment: root.right-aligned ? right : left;
             vertical-alignment: center;
+            overflow: Theme.fit-text ? elide : clip;
         }
 
         Rectangle {
@@ -777,15 +793,23 @@ export component BattleClassCard inherits Rectangle {
             Text {
                 property <length> mark: parent.show-diamond ? 0.95 * root.wep-size
                     : root.model.picked && parent.has-icon ? 2 * root.wep-size : 0px;
+                // A translated name too wide for its column gives up its letter
+                // spacing first, then size down to 8px.
+                property <length> natural: max(0px, measure.preferred-width - 0.08 * root.wep-size * slot.text.character-count);
+                property <length> fit-size: self.natural <= self.width ? root.wep-size
+                    : max(8px, root.wep-size * 0.98 * self.width / max(1px, self.natural));
                 x: self.mark;
                 y: 0px;
                 width: parent.width - self.mark;
                 height: 100%;
                 text: slot.text;
                 font-family: Theme.font-family;
-                font-size: root.model.mission-weapons && root.model.picked ? root.wep-size * min(1, self.width / max(1px, measure.preferred-width)) : root.wep-size;
+                font-size: Theme.fit-text ? self.fit-size
+                    : root.model.mission-weapons && root.model.picked ? root.wep-size * min(1, self.width / max(1px, measure.preferred-width)) : root.wep-size;
                 font-weight: 700;
-                letter-spacing: 0.08 * self.font-size;
+                letter-spacing: !Theme.fit-text || measure.preferred-width <= self.width ? 0.08 * self.font-size
+                    : self.fit-size < root.wep-size ? 0px
+                    : max(0px, (self.width - self.natural) / max(1, slot.text.character-count));
                 color: root.model.picked ? Theme.bfe-text : Theme.bfe-text-faint;
                 vertical-alignment: center;
                 overflow: elide;
@@ -842,7 +866,7 @@ export component BattleTurntableArea inherits Rectangle {
             x: 1px + 0.8 * parent.f + parent.icon + 0.6 * parent.f;
             y: 0px;
             height: 100%;
-            text: Theme.controller-confirm != "" ? Theme.controller-confirm + " + R STICK" : (Theme.localized("DRAG TO TURN"));
+            text: Theme.controller-confirm != "" ? Theme.controller-confirm + " + " + Theme.localized("R STICK") : (Theme.localized("DRAG TO TURN"));
             font-family: Theme.font-family;
             font-size: parent.f;
             font-weight: 800;
@@ -879,6 +903,94 @@ export component BattleTurntableArea inherits Rectangle {
     }
 }
 
+component PostLineText inherits Text {
+    in property <bool> strong: false;
+    font-family: Theme.font-family;
+    font-weight: root.strong ? 900 : 700;
+    letter-spacing: (root.strong ? 0.1 : 0.16) * Theme.spaced * self.font-size;
+    vertical-alignment: top;
+}
+
+// The line under a translated class name: both captions, the post and its vehicles. It steps down
+// to 8px to stay in its room, then takes two rows, and only then are the two values shortened.
+component FittedPostLine inherits Rectangle {
+    in property <string> post;
+    in property <bool> picked;
+    in property <string> vehicles;
+    in property <length> meta-size;
+    in property <length> post-size;
+    in property <float> post-enter;
+
+    property <string> caption: Theme.localized("COMMAND POST");
+    property <string> cars: Theme.localized("VEHICLES");
+    property <length> gap: 0.7 * root.meta-size;
+    property <length> value-size: root.picked ? root.post-size : root.meta-size;
+    property <float> floor: 8px / root.meta-size;
+    property <length> room: 0.97 * root.width;
+    property <length> first: caption-ruler.preferred-width + root.gap;
+    property <length> second: cars-ruler.preferred-width + root.gap;
+    property <length> whole: root.first + post-ruler.preferred-width * (root.value-size / root.meta-size)
+        + root.gap + 0.9 * root.meta-size + root.second + vehicles-ruler.preferred-width;
+    property <bool> rows: root.whole * root.floor > root.room;
+    property <float> line-fit: min(1, root.room / max(1px, root.whole));
+    property <float> fit1: root.rows ? clamp(root.room / max(1px, root.first + post-ruler.preferred-width), root.floor, 1) : root.line-fit;
+    property <float> fit2: root.rows ? clamp(root.room / max(1px, root.second + vehicles-ruler.preferred-width), root.floor, 1) : root.line-fit;
+    property <length> post-font: (root.rows ? root.meta-size : root.value-size) * root.fit1;
+    // A pixel over the measure: a text exactly as wide as its box may round into an ellipsis.
+    property <length> post-w: min(post-ruler.preferred-width * (root.post-font / root.meta-size) + 1px, root.width - root.first * root.fit1);
+    property <length> vehicles-w: min(vehicles-ruler.preferred-width * root.fit2 + 1px, root.width - root.second * root.fit2);
+    property <length> row1-w: root.first * root.fit1 + root.post-w;
+    property <length> row2-w: root.second * root.fit2 + root.vehicles-w;
+    property <length> line-w: root.row1-w + (root.gap + 0.9 * root.meta-size) * root.line-fit + root.row2-w;
+    property <length> x1: (root.width - (root.rows ? root.row1-w : root.line-w)) * 0.5;
+    property <length> x2: root.rows ? (root.width - root.row2-w) * 0.5 : root.x1 + root.line-w - root.row2-w;
+    // Baselines under the top, by Saira's ascent.
+    property <length> base1: 1.05 * (root.rows ? root.meta-size : max(root.post-size, root.meta-size));
+    property <length> base2: root.base1 + (root.rows ? 1.25 * root.meta-size : 0px);
+
+    background: transparent;
+
+    caption-ruler := PostLineText { visible: false; text: root.caption; font-size: root.meta-size; }
+    post-ruler := PostLineText { visible: false; text: root.post; font-size: root.meta-size; strong: root.picked; }
+    cars-ruler := PostLineText { visible: false; text: root.cars; font-size: root.meta-size; }
+    vehicles-ruler := PostLineText { visible: false; text: root.vehicles; font-size: root.meta-size; }
+
+    PostLineText {
+        x: root.x1;
+        y: root.base1 - 1.05 * self.font-size;
+        text: root.caption;
+        font-size: root.meta-size * root.fit1;
+        color: Theme.bfe-text-faint;
+    }
+    PostLineText {
+        x: root.x1 + root.first * root.fit1;
+        y: root.base1 - 1.05 * self.font-size + 1.2 * Theme.vh * (1 - root.post-enter);
+        width: root.post-w;
+        opacity: root.post-enter;
+        text: root.post;
+        font-size: root.post-font;
+        strong: root.picked;
+        color: root.picked ? Theme.bfe-spawn-title : Theme.bfe-text-faint;
+        overflow: elide;
+    }
+    PostLineText {
+        x: root.x2;
+        y: root.base2 - 1.05 * self.font-size;
+        text: root.cars;
+        font-size: root.meta-size * root.fit2;
+        color: Theme.bfe-text-faint;
+    }
+    PostLineText {
+        x: root.x2 + root.second * root.fit2;
+        y: root.base2 - 1.05 * self.font-size;
+        width: root.vehicles-w;
+        text: root.vehicles;
+        font-size: root.meta-size * root.fit2;
+        color: Theme.bfe-text;
+        overflow: elide;
+    }
+}
+
 // .bfe-spawn-caption: the class's name (line height 1) with a 3px rule .3em under it, 60% of its width;
 // under that (.7vh) COMMAND POST, the post's name, VEHICLES and the list, on one baseline.
 export component BattleClassBanner inherits Rectangle {
@@ -897,7 +1009,12 @@ export component BattleClassBanner inherits Rectangle {
     property <length> at-y: root.title-size * 1.3 + 3px + 0.7 * Theme.vh;
     // Saira's ascent: the line's baseline sits this far under its top.
     property <length> baseline: root.at-y + 1.05 * max(root.post-size, root.meta-size);
-    property <length> title-w: min(root.width, title-measure.preferred-width);
+    property <length> title-w: min(root.room, title-measure.preferred-width);
+    // A small window leaves its middle column next to nothing: translated lines reach over its sides, as English does.
+    property <length> room: Theme.fit-text ? max(root.width, min(36 * Theme.vw, 320px)) : root.width;
+    // A longer class name is set smaller before it is cut.
+    property <length> title-fit: Theme.fit-text
+        ? clamp(root.title-size * 0.96 * root.room / max(1px, title-ruler.preferred-width), 11px, root.title-size) : root.title-size;
 
     height: root.at-y + SpawnCss.line(max(root.post-size, root.meta-size));
     background: transparent;
@@ -916,21 +1033,31 @@ export component BattleClassBanner inherits Rectangle {
         background: @radial-gradient(circle, rgba(0, 0, 0, 0.5) 0%, rgba(0, 0, 0, 0.25) 55%, transparent 75%);
     }
 
-    title-measure := Text {
-        x: 0px;
-        y: 0px;
-        width: 100%;
-        height: root.title-size;
-        text: root.class-title;
+    title-ruler := Text {
+        visible: false;
+        text: Theme.fit-text ? root.class-title : "";
         font-family: Theme.font-family;
         font-size: root.title-size;
         font-weight: 900;
+        letter-spacing: 0.064 * root.title-size;
+    }
+    title-measure := Text {
+        x: (root.width - root.room) * 0.5;
+        // Thai lower strokes stay clear of the rule.
+        y: Theme.text-language == "th" ? -0.45 * root.title-size : 0px;
+        width: root.room;
+        height: Theme.text-language == "th" ? SpawnCss.line(root.title-size) : root.title-size;
+        text: root.class-title;
+        font-family: Theme.font-family;
+        font-size: root.title-fit;
+        font-weight: 900;
         // The earlier build stretches this face to 116%; only the 125% face is baked (weight 900), so the tracking is
         // tightened from the CSS .1em until the caption measures the same width.
-        letter-spacing: 0.064 * root.title-size;
+        letter-spacing: 0.064 * root.title-fit;
         color: Theme.bfe-spawn-title;
         horizontal-alignment: center;
         vertical-alignment: center;
+        overflow: Theme.fit-text ? elide : clip;
     }
 
     Rectangle {
@@ -960,7 +1087,7 @@ export component BattleClassBanner inherits Rectangle {
     property <length> line-x: (root.width - root.line-w) * 0.5;
 
     l1 := Text {
-        visible: root.limit-text == "";
+        visible: root.limit-text == "" && !Theme.fit-text;
         x: root.line-x;
         y: root.baseline - 1.05 * root.meta-size;
         text: (Theme.localized("COMMAND POST"));
@@ -973,7 +1100,7 @@ export component BattleClassBanner inherits Rectangle {
     }
 
     l2 := Text {
-        visible: root.limit-text == "";
+        visible: root.limit-text == "" && !Theme.fit-text;
         x: l1.x + l1.preferred-width + root.gap;
         y: root.baseline - 1.05 * (root.post-name != "" ? root.post-size : root.meta-size) + 1.2 * Theme.vh * (1 - root.post-enter);
         opacity: root.post-enter;
@@ -987,7 +1114,7 @@ export component BattleClassBanner inherits Rectangle {
     }
 
     l3 := Text {
-        visible: root.limit-text == "";
+        visible: root.limit-text == "" && !Theme.fit-text;
         x: l2.x + l2.preferred-width + root.gap + 0.9 * root.meta-size;
         y: root.baseline - 1.05 * root.meta-size;
         text: (Theme.localized("VEHICLES"));
@@ -1000,16 +1127,29 @@ export component BattleClassBanner inherits Rectangle {
     }
 
     l4 := Text {
-        visible: root.limit-text == "";
+        visible: root.limit-text == "" && !Theme.fit-text;
         x: l3.x + l3.preferred-width + root.gap;
         y: root.baseline - 1.05 * root.meta-size;
-        text: root.vehicles != "" ? root.vehicles : "NONE";
+        text: root.vehicles != "" ? root.vehicles : Theme.localized("NONE");
         font-family: Theme.font-family;
         font-size: root.meta-size;
         font-weight: 700;
         letter-spacing: 0.16 * root.meta-size;
         color: Theme.bfe-text;
         vertical-alignment: top;
+    }
+
+    if Theme.fit-text && root.limit-text == "" : FittedPostLine {
+        x: (root.width - root.room) * 0.5;
+        y: root.at-y;
+        width: root.room;
+        height: root.height - root.at-y;
+        post: root.post-name != "" ? root.post-name : root.posts-unnamed ? "" : Theme.localized("PICK A COMMAND POST");
+        picked: root.post-name != "";
+        vehicles: root.vehicles != "" ? root.vehicles : Theme.localized("NONE");
+        meta-size: root.meta-size;
+        post-size: root.post-size;
+        post-enter: root.post-enter;
     }
 }
 
@@ -1022,7 +1162,42 @@ export component BattleSpawnButton inherits Rectangle {
     property <length> main-size: Theme.bf2 ? Theme.button-font-size : clamp(3.0 * Theme.vh, 20px, 32px);
     property <length> key-size: clamp(1.2 * Theme.vh, 9px, 12px);
 
+    // A translated label with its key stays on the button: first the letters close up, then both are
+    // set smaller (10px and 8px at least), and past that the key gives way. A small window's narrow
+    // middle column cannot hold any word, so there the label reaches over the button, as English does.
+    property <string> main-text: Theme.bf2 ? Theme.localized("Spawn") : Theme.localized("SPAWN");
+    property <string> key-text: Theme.controller-confirm != "" ? Theme.controller-confirm : Theme.localized-in("KEY", "ENTER");
+    property <float> main-spacing: Theme.bf2 ? 0.02 : 0.32;
+    property <length> room: max(root.width - root.main-size, min(17 * Theme.vw, 110px));
+    property <float> letters: max(1, root.main-text.character-count);
+    property <length> key-box: key-ruler.preferred-width + root.key-size + 2px;
+    property <length> tight: main-ruler.preferred-width + 0.02 * root.letters * root.main-size;
+    property <bool> key-fits: root.tight * (10px / root.main-size) + 10px + root.key-box * (8px / root.key-size) <= root.room;
+    property <length> beside: root.key-fits ? root.main-size + root.key-box : 0px;
+    property <float> spacing: Theme.fit-text
+        ? Theme.spaced * clamp((root.room - main-ruler.preferred-width - root.beside) / (root.letters * root.main-size), 0.02, root.main-spacing)
+        : root.main-spacing;
+    property <float> shrink: root.room / max(1px, root.tight + root.beside);
+    property <length> main-fit: Theme.fit-text ? clamp(root.main-size * root.shrink, 10px, root.main-size) : root.main-size;
+    property <length> key-fit: Theme.fit-text ? clamp(root.key-size * root.shrink, 8px, root.key-size) : root.key-size;
+
     background: transparent;
+
+    main-ruler := Text {
+        visible: false;
+        text: Theme.fit-text ? root.main-text : "";
+        font-family: Theme.font-family;
+        font-size: root.main-size;
+        font-weight: 900;
+    }
+    key-ruler := Text {
+        visible: false;
+        text: Theme.fit-text ? root.key-text : "";
+        font-family: Theme.font-family;
+        font-size: root.key-size;
+        font-weight: 700;
+        letter-spacing: 0.10 * root.key-size;
+    }
 
     PageButton {
         width: 100%;
@@ -1034,24 +1209,26 @@ export component BattleSpawnButton inherits Rectangle {
     }
 
     HorizontalLayout {
-        width: 100%;
+        x: (root.width - self.width) * 0.5;
+        width: Theme.fit-text ? max(root.width, root.room) : root.width;
         height: 100%;
         alignment: center;
-        spacing: root.main-size;
+        spacing: !Theme.fit-text || root.key-fits ? root.main-fit : 0px;
 
         Text {
-            text: Theme.bf2 ? "Spawn" : "SPAWN";
+            text: root.main-text;
             font-family: Theme.font-family;
-            font-size: root.main-size;
+            font-size: root.main-fit;
             font-weight: 900;
-            letter-spacing: (Theme.bf2 ? 0.02 : 0.32) * root.main-size;
+            letter-spacing: root.spacing * root.main-fit;
             color: Theme.bfe-accent-ink;
             vertical-alignment: center;
         }
 
         Rectangle {
-            width: key-lbl.preferred-width + root.key-size + 2px;
-            height: root.key-size * 1.875 + 2px;
+            visible: !Theme.fit-text || root.key-fits;
+            width: self.visible ? key-lbl.preferred-width + root.key-fit + 2px : 0px;
+            height: root.key-fit * 1.875 + 2px;
             y: (parent.height - self.height) * 0.5;
             border-radius: 3px;
             border-width: 1px;
@@ -1062,11 +1239,11 @@ export component BattleSpawnButton inherits Rectangle {
             key-lbl := Text {
                 width: 100%;
                 height: 100%;
-                text: Theme.controller-confirm != "" ? Theme.controller-confirm : "ENTER";
+                text: root.key-text;
                 font-family: Theme.font-family;
-                font-size: root.key-size;
+                font-size: root.key-fit;
                 font-weight: 700;
-                letter-spacing: 0.10 * root.key-size;
+                letter-spacing: 0.10 * root.key-fit;
                 color: Theme.bfe-accent-ink;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -1299,7 +1476,7 @@ export component ScoreTeamPanel inherits Rectangle {
     // the numbers keep the sort arrow's room (mark) so they end where their labels do.
     property <length> u: clamp(1.6 * Theme.vh, 12px, 16px);
     property <length> hs: clamp(1.75 * Theme.vh, 12px, 16px);
-    property <length> mark: root.hs * 1.2;
+    property <length> mark: root.compact ? 0px : root.hs * 1.2;
     property <length> pad: 1.1 * Theme.vw;
     property <length> inset: 0.3 * Theme.vw;
     property <length> scroll-gutter: 9.4px;
@@ -1307,16 +1484,24 @@ export component ScoreTeamPanel inherits Rectangle {
 
     property <length> content-l: root.pad + root.inset + 2px;
     property <length> content-r: root.width - root.pad - root.inset - root.scroll-gutter - 2px;
-    property <length> cp-w: root.u * 8.4;
-    property <length> deaths-w: root.u * 6.6;
-    property <length> kills-w: root.u * 5.4;
-    property <length> ping-w: root.show-ping ? root.u * 4.6 : 0px;
+    // What the numbers leave the names. A translated board keeps them at least 96px: below that the
+    // number columns take just their words' width and the headings go to small type on two lines,
+    // over the sort arrow. With room to spare the number columns grow for the longer headings.
+    property <length> name-left: root.content-r - root.content-l
+        - root.u * (root.show-ping ? 25 : 20.4) - root.col-gap * (root.show-ping ? 4 : 3);
+    property <bool> compact: Theme.fit-text && root.name-left < 96px;
+    property <length> gap: root.compact ? 4px : root.col-gap;
+    property <length> wide: Theme.fit-text ? clamp((root.name-left - 150px) / 20.4, 0px, 3px) : 0px;
+    property <length> cp-w: root.compact ? 54px : (root.u + root.wide) * 8.4;
+    property <length> deaths-w: root.compact ? 42px : (root.u + root.wide) * 6.6;
+    property <length> kills-w: root.compact ? 49px : (root.u + root.wide) * 5.4;
+    property <length> ping-w: root.show-ping ? (root.compact ? 40px : root.u * 4.6) : 0px;
     property <length> cp-x: root.content-r - root.cp-w;
-    property <length> deaths-x: root.cp-x - root.col-gap - root.deaths-w;
-    property <length> kills-x: root.deaths-x - root.col-gap - root.kills-w;
-    property <length> ping-x: root.kills-x - (root.show-ping ? root.col-gap + root.ping-w : 0px);
+    property <length> deaths-x: root.cp-x - root.gap - root.deaths-w;
+    property <length> kills-x: root.deaths-x - root.gap - root.kills-w;
+    property <length> ping-x: root.kills-x - (root.show-ping ? root.gap + root.ping-w : 0px);
     property <length> name-x: root.content-l;
-    property <length> name-w: root.ping-x - (root.show-ping ? root.col-gap : root.col-gap) - root.content-l;
+    property <length> name-w: root.ping-x - (root.show-ping ? root.gap : root.gap) - root.content-l;
 
     Rectangle {
         x: 0px;
@@ -1325,10 +1510,43 @@ export component ScoreTeamPanel inherits Rectangle {
         height: root.head-h;
         background: transparent;
 
+        name-ruler := Text {
+            visible: false;
+            text: Theme.fit-text ? root.team-name : "";
+            font-family: Theme.font-family;
+            font-size: root.team-font;
+            font-weight: 800;
+            letter-spacing: 0.12 * root.team-font;
+        }
+        caption-ruler := Text {
+            visible: false;
+            text: Theme.fit-text ? Theme.localized("REINFORCEMENTS") : "";
+            font-family: Theme.font-family;
+            font-size: root.sub-font;
+            font-weight: 700;
+        }
+        count-ruler := Text {
+            visible: false;
+            text: Theme.fit-text ? root.tickets : "";
+            font-family: Theme.font-family;
+            font-size: root.team-font;
+            font-weight: 800;
+            letter-spacing: 0.04 * root.team-font;
+        }
+        // A translated name takes what the tickets leave instead of a fixed share. Where the two
+        // need more than the panel, the tickets' caption closes up and takes small type first.
+        property <length> caption-wide: caption-ruler.preferred-width
+            + 0.2 * Theme.spaced * root.sub-font * Theme.localized("REINFORCEMENTS").character-count;
+        property <length> sides: 1.4 * Theme.vw + root.sub-font * 0.8 + root.team-font * 0.79 + count-ruler.preferred-width;
+        property <bool> caption-small: Theme.fit-text
+            && self.caption-wide + self.sides + name-ruler.preferred-width > self.width;
+        property <length> caption-room: self.caption-small ? caption-ruler.preferred-width * (8px / root.sub-font) : self.caption-wide;
+        property <length> name-room: max(0px, self.width - self.sides - self.caption-room);
+
         HorizontalLayout {
             x: 0.2 * Theme.vw;
             y: 0px;
-            width: parent.width * 0.55;
+            width: Theme.fit-text ? parent.name-room + root.team-font * 0.79 : parent.width * 0.55;
             height: 100%;
             alignment: start;
             spacing: root.team-font * 0.55;
@@ -1343,9 +1561,10 @@ export component ScoreTeamPanel inherits Rectangle {
             Text {
                 text: root.team-name;
                 font-family: Theme.font-family;
-                font-size: root.team-font;
+                font-size: Theme.fit-text
+                    ? clamp(root.team-font * 0.96 * name-room / max(1px, name-ruler.preferred-width), 9px, root.team-font) : root.team-font;
                 font-weight: 800;
-                letter-spacing: 0.12 * root.team-font;
+                letter-spacing: 0.12 * self.font-size;
                 color: root.team-color;
                 vertical-alignment: center;
                 overflow: elide;
@@ -1363,9 +1582,9 @@ export component ScoreTeamPanel inherits Rectangle {
             Text {
                 text: Theme.localized("REINFORCEMENTS");
                 font-family: Theme.font-family;
-                font-size: root.sub-font;
+                font-size: caption-small ? 8px : root.sub-font;
                 font-weight: 700;
-                letter-spacing: 0.2 * root.sub-font;
+                letter-spacing: caption-small ? 0px : 0.2 * root.sub-font;
                 color: Theme.bfe-text-dim;
                 vertical-alignment: center;
             }
@@ -1405,11 +1624,11 @@ export component ScoreTeamPanel inherits Rectangle {
             y: 1px;
             width: root.name-w;
             height: root.col-h;
-            text: (Theme.localized("NAME"));
+            text: (Theme.localized-in("PLAYER", "NAME"));
             font-family: Theme.font-family;
-            font-size: root.hs;
+            font-size: root.compact ? 8px : root.hs;
             font-weight: 600;
-            letter-spacing: 0.14 * root.hs;
+            letter-spacing: root.compact ? 0px : 0.14 * root.hs;
             color: Theme.bfe-stat-header-ink;
             vertical-alignment: center;
         }
@@ -1419,11 +1638,11 @@ export component ScoreTeamPanel inherits Rectangle {
             y: 1px;
             width: root.ping-w;
             height: root.col-h;
-            text: "PING";
+            text: Theme.localized("PING");
             font-family: Theme.font-family;
-            font-size: root.hs;
+            font-size: root.compact ? 8px : root.hs;
             font-weight: 600;
-            letter-spacing: 0.14 * root.hs;
+            letter-spacing: root.compact ? 0px : 0.14 * root.hs;
             color: Theme.bfe-stat-header-ink;
             horizontal-alignment: right;
             vertical-alignment: center;
@@ -1441,23 +1660,38 @@ export component ScoreTeamPanel inherits Rectangle {
             height: root.col-h;
             background: transparent;
 
-            col-label := Text {
-                x: 0px;
-                y: 0px;
-                width: parent.width - root.mark;
-                height: 100%;
-                text: col.label;
+            col-ruler := Text {
+                visible: false;
+                text: Theme.fit-text && !root.compact ? col.label : "";
                 font-family: Theme.font-family;
                 font-size: root.hs;
                 font-weight: 600;
-                letter-spacing: 0.14 * root.hs;
+            }
+            property <length> label-w: col.w - root.mark;
+            // A translated heading closes up, then is set smaller down to 8px, then takes two lines.
+            property <bool> label-tight: Theme.fit-text
+                && col-ruler.preferred-width + 0.14 * root.hs * col.label.character-count > self.label-w;
+            property <length> label-size: root.compact ? 8px : !self.label-tight ? root.hs
+                : clamp(root.hs * 0.97 * self.label-w / max(1px, col-ruler.preferred-width), 8px, root.hs);
+            col-label := Text {
+                x: 0px;
+                y: 0px;
+                width: col-box.label-w;
+                height: 100%;
+                text: col.label;
+                font-family: Theme.font-family;
+                font-size: col-box.label-size;
+                font-weight: 600;
+                letter-spacing: root.compact || col-box.label-tight ? 0px : 0.14 * root.hs;
+                wrap: Theme.fit-text ? word-wrap : no-wrap;
+                overflow: Theme.fit-text ? elide : clip;
                 color: Theme.bfe-stat-header-ink;
                 horizontal-alignment: right;
                 vertical-alignment: center;
             }
 
             // The earlier build underlines a hovered sort header (2px, .3em below the text).
-            if col-touch.has-hover : Rectangle {
+            if col-touch.has-hover && !root.compact : Rectangle {
                 x: parent.width - root.mark - col-label.preferred-width;
                 y: parent.height * 0.5 + root.hs * 0.7;
                 width: col-label.preferred-width;
@@ -1467,7 +1701,7 @@ export component ScoreTeamPanel inherits Rectangle {
 
             if col-box.active || col-touch.has-hover : Rectangle {
                 x: parent.width - root.hs * 0.15 - root.hs * 0.7;
-                y: (parent.height - root.hs * 0.45) * 0.5;
+                y: root.compact ? parent.height - root.hs * 0.45 : (parent.height - root.hs * 0.45) * 0.5;
                 width: root.hs * 0.7;
                 height: root.hs * 0.45;
                 opacity: col-box.active ? 0.9 : 0.35;

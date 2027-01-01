@@ -19,19 +19,21 @@ fn read_common(path: &Path) -> Option<CommonText> {
 pub(super) fn load(content_dir: &Path) -> HashMap<String, String> {
     // A caller can supply the shared content root (with swbf2/.content or swbf2/)
     // or an individual prepared game folder.
-    use bfe_render::hud_model2::catalog::{self, Catalog};
+    use bfe_render::hud_model2::{catalog::Catalog, language};
     let (root, pack) = match [content_dir.join("swbf2/.content"), content_dir.join("swbf2"), content_dir.to_owned()]
         .into_iter().find_map(|dir| read_common(&dir.join("common/common.json")).map(|pack| (dir, pack))) {
         Some(found) => found,
         None => return HashMap::new(),
     };
-    let localized = if catalog::german_text() {
+    let localized = if language::active().code() == "de" {
         Catalog::open_languages(&root, "de").ok()
-    } else if catalog::french_text() {
+    } else if language::active().code() == "fr" {
         Catalog::open_languages(&root, "fr").ok()
     } else { None };
-    let lookup = |key: &str| localized.as_ref().and_then(|table| table.localized(key))
-        .or_else(|| pack.strings.get(&bfe_content::odf::fnv(key)).map(String::as_str))
+    // Another language than the tables' has its words in the catalogue, by our own English.
+    let english = language::active().code() == "en";
+    let lookup = |key: &str| localized.as_ref().and_then(|table| table.preferred(key))
+        .or_else(|| pack.strings.get(&bfe_content::odf::fnv(key)).filter(|_| english).map(String::as_str))
         .map(str::trim).map(str::to_owned);
     let page_keys = [
         "ifs.GameOpt.pc_optionstitle", "ifs.GameOpt.pc_configbindings",
@@ -75,10 +77,10 @@ pub(super) fn flight_caption<'a>(
 }
 
 fn takeoff_hint<'a>(family: GameFamily, code: &str, localized: impl FnOnce(&str) -> Option<&'a str>) -> String {
-    match family {
+    super::text_language::binding_keys(&match family {
         GameFamily::Swbf1 => bfe_interface::key_name(code),
         GameFamily::Swbf2 => bfe_interface::hotkeys::swbf2_key_caption(code, localized),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -137,5 +139,21 @@ mod tests {
         std::fs::remove_dir_all(&game).unwrap();
         assert!(load(&root).is_empty());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_fallback_english_table_does_not_name_the_german_space_bar() {
+        crate::app::text_language::in_german(|| {
+            let root = std::env::temp_dir().join(format!("control-fallback-{}", std::process::id()));
+            let folder = root.join("common/hud");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(root.join("common/common.json"), r#"{"family":"swbf2","strings":{}}"#).unwrap();
+            std::fs::write(folder.join("presentation.json"), r#"{"languages":{"english":"en.json"}}"#).unwrap();
+            let hash = bfe_content::odf::fnv("ifs.controls.space");
+            std::fs::write(folder.join("en.json"), serde_json::json!({(&hash):"SPACEBAR"}).to_string()).unwrap();
+            let labels = load(&root);
+            std::fs::remove_dir_all(&root).unwrap();
+            assert!(!labels.contains_key("Space"), "{labels:?}");
+        });
     }
 }

@@ -60,6 +60,22 @@ pub struct ShellFonts {
 }
 
 impl ShellFonts {
+    /// Add our face for the letters these fonts lack ([`Font::complete`]).
+    pub fn complete(&mut self, page: u32, weight: u16, unit: f64) {
+        for font in [&mut self.large, &mut self.medium, &mut self.small, &mut self.tiny] {
+            font.complete(page, weight, unit);
+        }
+    }
+
+    /// Follow a resized window: `unit` is the size of an interface unit in device pixels.
+    pub fn set_unit(&mut self, unit: f64) {
+        for font in [&mut self.large, &mut self.medium, &mut self.small, &mut self.tiny] {
+            if let Some(own) = &mut font.own {
+                own.unit = unit;
+            }
+        }
+    }
+
     /// Returns the font matching `name`, falling back to `medium`.
     /// Looks up ``gamefont_large``, ``gamefont_medium``, ``gamefont_small``,
     /// or ``gamefont_tiny`` by name, defaulting to `self.medium`.

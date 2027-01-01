@@ -203,9 +203,8 @@ impl<'a> BattleUiSurface for HudBatchSurface<'a> {
 
     #[inline]
     fn string<'b>(&'b self, key: &str, fallback: &'b str) -> &'b str {
-        self.strings
-            .and_then(|m| m.get(key).map(|s| s.as_str()))
-            .unwrap_or(fallback)
+        let label = self.strings.and_then(|m| m.get(key)).map_or(fallback, String::as_str);
+        bfe_render::hud_model2::captions::caption(label)
     }
 
     #[inline]
@@ -304,6 +303,7 @@ impl OwnedUiSurface {
             Font {
                 height: line_h,
                 glyphs,
+                own: None,
             }
         };
         let fonts = [
@@ -374,7 +374,7 @@ impl BattleUiSurface for OwnedUiSurface {
 
     #[inline]
     fn string<'a>(&'a self, key: &str, fallback: &'a str) -> &'a str {
-        self.strings.get(key).map(|s| s.as_str()).unwrap_or(fallback)
+        bfe_render::hud_model2::captions::caption(self.strings.get(key).map_or(fallback, String::as_str))
     }
 
     #[inline]

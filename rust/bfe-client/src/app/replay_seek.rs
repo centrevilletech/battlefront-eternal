@@ -109,7 +109,7 @@ impl Seek {
                     self.world = Some(w);
                 }
                 Ok(Update::Error(e)) => return Err(e),
-                Err(TryRecvError::Disconnected) => return Err("Replay seek stopped.".into()),
+                Err(TryRecvError::Disconnected) => return Err(super::text_language::caption("Replay seek stopped.").into()),
                 Ok(_) | Err(TryRecvError::Empty) => {}
             }
         }

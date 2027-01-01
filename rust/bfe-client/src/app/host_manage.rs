@@ -62,7 +62,8 @@ fn words(entry: &str, maps: &[picker::PickMap]) -> (String, String, String) {
     }.map(str::to_uppercase)).unwrap_or_else(|| map.to_uppercase());
     let label = known.and_then(|m| m.modes.iter().find(|m| m.code == mode)).map(|m| m.label.clone())
         .or_else(|| bfe_family::swbf2::mode_name(mode).map(str::to_uppercase)).unwrap_or_else(|| mode.to_uppercase());
-    (caption(&title).to_string(), caption(&host::era_name(era)).to_string(), caption(&label).to_string())
+    let title = if known.is_some_and(|map| map.mod_name.is_some()) { title } else { caption(&title).to_string() };
+    (title, caption(&host::era_name(era)).to_string(), caption(&label).to_string())
 }
 
 fn variant(map: String, scenario: Option<&Scenario>) -> String {
@@ -88,7 +89,7 @@ fn playable(maps: &[picker::PickMap]) -> Vec<ManageMap> {
             (format!("{mode}, {era}"), entry)
         }).collect();
         let game = match map.family { _ if !both => "", GameFamily::Swbf1 => "2004", GameFamily::Swbf2 => "2005" };
-        (!battles.is_empty()).then(|| ManageMap { name: caption(&map.name).to_string(), game: game.into(), battles })
+        (!battles.is_empty()).then(|| ManageMap { name: if map.mod_name.is_some() { map.name.clone() } else { caption(&map.name).to_string() }, game: game.into(), battles })
     }).collect()
 }
 
@@ -109,7 +110,7 @@ fn person(player: &HostedPlayer, own: &str) -> Option<ManagePerson> {
         tag: format!("#{connection} {}", player.key_prefix().chars().take(8).collect::<String>()),
         team: team_name(player.team()),
         score: player.score().map_or(String::new(), |(_, _, points)| points.to_string()),
-        ping: player.rtt.map_or(String::new(), |ms| format!("{ms:.0} MS")),
+        ping: player.rtt.map_or(String::new(), |ms| say!("{n} MS", n = format_args!("{:.0}", ms))),
         own: player.id == own,
     })
 }
@@ -517,5 +518,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn managed_mod_maps_keep_their_own_titles() {
+        crate::app::text_language::in_german(|| {
+            let map = picker::PickMap {
+                family: GameFamily::Swbf1, id: "qq1".into(), name: "SPACE".into(), label_color: None,
+                title: String::new(), line: String::new(), eras: Vec::new(), modes: Vec::new(),
+                mod_name: Some("Example".into()), picture: None,
+            };
+            assert_eq!(words("qq1:rep", &[map]).0, "SPACE");
+        });
     }
 }

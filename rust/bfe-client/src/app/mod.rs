@@ -38,6 +38,7 @@ mod host_watch;
 mod instance;
 mod content_manage;
 mod first_run;
+mod language_picker;
 mod mac_steam;
 pub(crate) mod gamepad;
 mod touch;
@@ -343,6 +344,8 @@ pub fn run(with_audio: bool) {
             let player = opts.script.is_none() && opts.bake_icon.is_none() && std::env::var_os("BFE_BENCH").is_none();
             let handed_off = std::env::var_os("BFE_LAUNCH_TOKEN").is_some();
             let attended = player && !handed_off;
+            // Before the first dialog a start can show.
+            bfe_render::hud_model2::catalog::init_language_preference(&bfe_desktop::paths::user_data_dir());
             // One game at a time per player's data folder: a second start would prepare into the
             // same library as the one already running.
             if attended && !instance::claim(&bfe_desktop::paths::user_data_dir()) {
@@ -353,7 +356,7 @@ pub fn run(with_audio: bool) {
                     std::process::exit(0);
                 }
                 eprintln!("{}", instance::ALREADY_RUNNING);
-                folder_dialog::fatal_message(instance::ALREADY_RUNNING);
+                folder_dialog::fatal_message(&text_language::told(instance::ALREADY_RUNNING));
                 std::process::exit(0);
             }
             if player && handed_off {
@@ -361,7 +364,7 @@ pub fn run(with_audio: bool) {
             }
             if let Err(err) = run_standalone_game(opts, with_audio) {
                 eprintln!("{err}");
-                if attended { folder_dialog::fatal_message(&err); }
+                if attended { folder_dialog::fatal_message(&text_language::told(&err)); }
                 std::process::exit(1);
             }
         }
@@ -410,6 +413,9 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
     //    and `PersistedPlayerSettings`.
     let paths = current_desktop_paths();
     bfe_render::hud_model2::catalog::init_language_preference(&paths.user_data_dir);
+    let ask_language = opts.script.is_none() && std::env::var_os("BFE_BENCH").is_none()
+        && language_picker::first_start(&paths, opts.content_dir.as_deref());
+    if ask_language { language_picker::begin_question(&paths.user_data_dir); }
     let mut settings = AppSettingsStore::load(paths);
     if let Some(fullscreen) = opts.fullscreen_override(std::env::var_os("BFE_BENCH").is_some()) {
         settings.interface.override_value("fullscreen", fullscreen);
@@ -516,6 +522,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
     let unpaced = std::env::var_os("BFE_FRAME_UNPACED").is_some() || opts.script.is_some();
     let pad = gamepad::Pad::new(&settings.paths.user_data, &settings.player.profile_name);
     let mut app = StandaloneWindowApp {
+        ask_language,
         platform_smoke,
         folder_dialog: None,
         dialog_use: DialogUse::Folder,
@@ -684,6 +691,7 @@ fn content_is_current(dir: &Path) -> bool {
 }
 
 struct StandaloneWindowApp {
+    ask_language: bool,
     // Physical window coordinates are mapped once into the active interface plane.
     cursor_physical: [f64; 2],
     // Whether the pointer has been seen over the window, and the front-end screen it last lit a row on.
@@ -1200,10 +1208,10 @@ impl StandaloneWindowApp {
             let _ = self.settings.save_desktop();
             self.state = AppState::StartupLoader(StartupContentState::begin(None, &self.settings));
         } else {
-            let reason = bfe_desktop::discover::diagnose_unrecognized_folder(
+            let reason = text_language::told(&bfe_desktop::discover::diagnose_unrecognized_folder(
                 &folder,
                 bfe_family::GameFamily::Swbf2.is_available(),
-            );
+            ));
             if !self.choose_with_pad(gamepad::Purpose::Folder, Some(folder.clone()), reason.clone()) {
                 self.folder_dialog = Some(folder_dialog::warning(reason, folder));
             }
@@ -1799,8 +1807,10 @@ impl StandaloneWindowApp {
                                 mgr.confirm = None;
                                 mgr.start_verify();
                                 mgr.notice = Some(if changed > 0 {
-                                    format!(
-                                        "Updated {changed} Battlefront II file(s) in place to match the current format. No game copy was needed."
+                                    counted!(
+                                        "Updated {n} Battlefront II files in place to match the current format. No game copy was needed.",
+                                        "Updated {n} Battlefront II file in place to match the current format. No game copy was needed.",
+                                        changed
                                     )
                                 } else {
                                     "Battlefront II files already match the current format.".into()
@@ -2060,12 +2070,13 @@ impl StandaloneWindowApp {
         let graphics = format!("{}; {gpu_driver}", shell.map_or("", |shell| shell.gpu_renderer()));
         let look = settings.player.shell.menu_theme.as_str();
         let display = format!(
-            "{window_line}, menu look {}",
+            "{window_line}, menu look {}, text language {}",
             match look {
                 "bf1" => "Battlefront (2004)",
                 "bf2" => "Battlefront II (2005)",
                 _ => "Eternal",
             },
+            text_language::code(),
         );
         // Every setting with a short value (graphics, sound, play); key bindings are lists
         // and stay out, and so does anything that names the player.
@@ -2163,7 +2174,7 @@ impl StandaloneWindowApp {
         if let Some(shell) = &mut self.shell {
             shell.app.return_to_battle_menu(ScreenId::Multiplayer);
             if let Some(message) = reason {
-                shell.app.popup = Some(PopupState::Notice { message: format!("DISCONNECTED: {message}") });
+                shell.app.popup = Some(PopupState::NamedNotice { message: String::new(), names: battle_fault::disconnected(&message) });
             }
         }
         release_freed_memory();
@@ -2513,6 +2524,9 @@ impl ApplicationHandler for StandaloneWindowApp {
                 self.opts.server_target.clone(),
                 make_gl,
             )?);
+            if std::mem::take(&mut self.ask_language) {
+                shell.language_picker = Some(language_picker::Picker::new(true));
+            }
             shell.use_native_menu(context.clone(), name);
             shell.options_ctrl.context.can_restart_renderer = renderer_restart::available(&self.opts);
 
@@ -2603,6 +2617,7 @@ impl ApplicationHandler for StandaloneWindowApp {
                 }
             }
         }
+        if self.language_touch(&event, event_loop) { return; }
         if self.touch.enabled && self.touch_event(&event, event_loop) {
             return;
         }
@@ -2636,6 +2651,16 @@ impl ApplicationHandler for StandaloneWindowApp {
             if key.physical_key == PhysicalKey::Code(KeyCode::F11) {
                 if key.state == ElementState::Pressed && !key.repeat && !*is_synthetic {
                     self.toggle_fullscreen();
+                }
+                return;
+            }
+        }
+        if self.choosing_language() {
+            if let WindowEvent::KeyboardInput { event: key, is_synthetic, .. } = &event {
+                if !*is_synthetic && !key.repeat && key.state == ElementState::Pressed {
+                    if let Some(code) = map_shell_key(&key.logical_key) {
+                        self.language_key(&code, self.modifiers.shift_key());
+                    }
                 }
                 return;
             }
@@ -2828,7 +2853,15 @@ impl ApplicationHandler for StandaloneWindowApp {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_physical = [position.x, position.y];
+                let first_position = !self.cursor_seen;
                 self.cursor_seen = true;
+                if self.choosing_language() {
+                    // A parked pointer can appear over a choice on the first frame.
+                    if first_position {
+                        if let Some(ui) = &mut self.slint_ui { ui.set_keyboard_nav(true); }
+                    }
+                    return;
+                }
                 // The highlight goes to the pointer only after real movement (pointer_gate.rs,
                 // checked as the screen hears of the move).
                 let [x, y] = self.interface_cursor();
@@ -3215,7 +3248,7 @@ impl StandaloneWindowApp {
         }
         let now = Instant::now();
         // The restart into an update: once the new version's window is up, this one leaves.
-        if self.updates.poll() == updates::Next::Exit {
+        if !self.choosing_language() && self.updates.poll() == updates::Next::Exit {
             self.settings.flush_player_saves();
             if let Some(gate) = &self.gate {
                 let _ = gate.write_summary_report();
@@ -3955,8 +3988,11 @@ impl StandaloneWindowApp {
                     let stepped = Instant::now();
                     // A published update takes the start first: its screen shows the download
                     // and the game restarts into it; meanwhile the loader starts no step.
-                    let update_view = self.updates.startup_view();
-                    if update_view.is_none() {
+                    // Discovery keeps running. Leave its result on the channel until the
+                    // language is accepted, even if it found a game before the first frame.
+                    let choosing = self.shell.as_ref().is_some_and(|s| s.language_picker.is_some());
+                    let update_view = if choosing { None } else { self.updates.startup_view() };
+                    if !choosing && update_view.is_none() {
                         // PLAY NOW can return to an earlier game without completing this one.
                         let preparing = match loader_state {
                             StartupContentState::Preparing { queue, .. } if !queue.play_now => Some(queue.running),
@@ -3983,7 +4019,7 @@ impl StandaloneWindowApp {
                     };
                     let step_ms = stepped.elapsed().as_secs_f32() * 1000.;
                     let ready_dir = match loader_state {
-                        StartupContentState::Ready(dir) if update_view.is_none() => Some(dir.clone()),
+                        StartupContentState::Ready(dir) if !choosing && update_view.is_none() => Some(dir.clone()),
                         _ => None,
                     };
                     // The mods are read off this thread, and the menus wait for them only briefly.
@@ -4115,7 +4151,13 @@ impl StandaloneWindowApp {
                             ui.sync_shell_frame(shell, true);
                             if let Some(board)=&mut self.score_replay {
                                 match board.advance(dt) {
-                                    Ok(())=>{ui.sync_spectator_scores(board.board.as_ref(), false);ui.root.set_spectator_hint(board.label().into());}
+                                    Ok(()) => {
+                                        ui.sync_spectator_scores(board.board.as_ref(), false);
+                                        let hint = board.label();
+                                        if ui.root.get_spectator_hint().as_str() != hint {
+                                            ui.root.set_spectator_hint(hint.into());
+                                        }
+                                    }
                                     Err(error)=>{self.score_replay=None;ui.root.set_score_spectator(false);shell.app.popup=Some(bfe_shell::screens::PopupState::Notice{message:error});}
                                 }
                                 score_tape = true;
@@ -4866,8 +4908,9 @@ impl StandaloneWindowApp {
                                         // battle opens the connection): its prompt again, saying why.
                                         let asked = joined.as_ref().is_some_and(|launch| shell.app.password_refused(launch, &msg));
                                         if !asked {
-                                            shell.app.popup = Some(PopupState::Notice {
-                                                message: format!("DISCONNECTED: {msg}"),
+                                            shell.app.popup = Some(PopupState::NamedNotice {
+                                                message: String::new(),
+                                                names: battle_fault::disconnected(&msg),
                                             });
                                         }
                                     }

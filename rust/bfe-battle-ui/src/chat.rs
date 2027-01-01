@@ -70,6 +70,8 @@ pub struct ChatMessage {
     pub channel: ChatChannel,
     pub name: String,
     pub text: String,
+    /// Original wording for a built-in server notice only. Host announcements stay literal.
+    pub system: Option<String>,
     pub time: f64,
     /// The battle tick the line joined the 2005 message list at, which that game's HUD sets.
     pub tick: Option<u32>,
@@ -89,16 +91,34 @@ impl ChatMessage {
     /// The channel and speaker, kept separate when the scoreboard needs to elide a long name.
     pub fn formatted_prefix(&self) -> String {
         let prefix = match self.channel {
-            ChatChannel::Server => "[SERVER] ",
-            ChatChannel::Team => "[TEAM] ",
+            ChatChannel::Server => "[SERVER]",
+            ChatChannel::Team => "[TEAM]",
             ChatChannel::Global => "",
+        };
+        let prefix = if prefix.is_empty() { String::new() } else {
+            format!("{} ", bfe_render::hud_model2::captions::caption(prefix))
         };
         if !self.name.is_empty() && self.channel != ChatChannel::Server {
             format!("{prefix}{}: ", self.name)
         } else {
-            prefix.to_owned()
+            prefix
         }
     }
+}
+
+/// Keep submitted text, command routing and the displayed line in agreement.
+/// An invisible mark inside a private command must not turn it into public chat.
+pub fn visible_chat(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.chars().any(bfe_text::hidden) {
+        return text.into();
+    }
+    text.chars().filter_map(|c| {
+        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+            Some(' ')
+        } else {
+            (!bfe_text::hidden(c)).then_some(c)
+        }
+    }).collect::<String>().into()
 }
 
 /// Bounded 8-message chat log with control-character stripping (`ChatLog`).
@@ -127,9 +147,10 @@ impl ChatLog {
 
     /// Sanitizes and appends a message if valid, keeping at most 8 messages (`receive`).
     ///
-    /// Control characters (`<= 0x1F` and `0x7F`) in `text` are replaced with spaces before trimming
+    /// Controls and line separators in `text` are replaced with spaces before trimming
     /// and truncating to [`CHAT_LIMIT`] (`240`) characters, while control characters in `name` are
-    /// stripped outright and capped at 48 characters. Empty post-trim messages are dropped.
+    /// stripped outright and capped at 48 characters. Characters that draw nothing, such as those
+    /// that turn the writing direction, are left out of both. Empty post-trim messages are dropped.
     pub fn receive(
         &mut self,
         channel_name: &str,
@@ -138,40 +159,42 @@ impl ChatLog {
         now_ms: f64,
     ) -> Option<ChatMessage> {
         let channel = ChatChannel::from_str_name(channel_name)?;
-        // Replace ASCII control characters in message text with spaces (`replace(/[\x00-\x1f\x7f]/g, ' ')`).
-        let clean_text: String = text
-            .chars()
-            .map(|c| {
-                if (c as u32) <= 0x1f || (c as u32) == 0x7f {
-                    ' '
-                } else {
-                    c
-                }
-            })
-            .collect();
+        let clean_text = visible_chat(text);
         let trimmed: String = clean_text.trim().chars().take(CHAT_LIMIT).collect();
         if trimmed.is_empty() {
             return None;
         }
-        // Strip ASCII control characters from speaker names (`replace(/[\x00-\x1f\x7f]/g, '')`).
         let clean_name: String = name
             .chars()
-            .filter(|&c| (c as u32) > 0x1f && (c as u32) != 0x7f)
+            .filter(|&c| !bfe_text::hidden(c))
             .take(48)
             .collect();
         let msg = ChatMessage {
             channel,
             name: clean_name,
             text: trimmed,
+            system: None,
             time: now_ms,
             tick: None,
         };
-        // Evict the oldest message once the 8-line feed is full.
+        self.push(msg.clone());
+        Some(msg)
+    }
+
+    /// Transfer the receiver's sanitized lines to the battle clock. Preserve
+    /// the original system text needed to re-render after a language change.
+    pub fn append_received(&mut self, received: &mut Self, now_ms: f64) {
+        for mut message in received.messages.drain(..) {
+            message.time = now_ms;
+            self.push(message);
+        }
+    }
+
+    fn push(&mut self, message: ChatMessage) {
         if self.messages.len() >= 8 {
             self.messages.remove(0);
         }
-        self.messages.push(msg.clone());
-        Some(msg)
+        self.messages.push(message);
     }
 
     /// Returns messages visible at `now_ms` (all messages while `chat_open` is `true`,
@@ -272,9 +295,10 @@ impl ChatController {
             match code {
                 "Enter" | "NumpadEnter" => {
                     if let Some(ch) = self.active_channel.take() {
-                        let text = self.draft.trim().to_string();
+                        let visible = visible_chat(&self.draft);
+                        let text = visible.trim();
                         if !text.is_empty() {
-                            send(ch, &text);
+                            send(ch, text);
                         }
                     }
                     self.draft.clear();
@@ -349,9 +373,25 @@ mod transport_tests {
     use super::*;
 
     #[test]
+    fn chat_keeps_control_characters_out_of_both_names_and_messages() {
+        let mut log = ChatLog::new();
+        let line = log.receive("global", "A\u{85}B", "a\u{85}b\u{9b}c\u{2028}d", 0.).unwrap();
+        assert_eq!((line.name.as_str(), line.text.as_str()), ("AB", "a b c d"));
+        assert!(log.receive("global", "A", "\u{9b}", 0.).is_none());
+    }
+
+    #[test]
+    fn a_line_cannot_turn_the_writing_direction_or_hide_characters() {
+        let mut log = ChatLog::new();
+        let line = log.receive("global", "Ce\u{202e}dar\u{200b}\u{2066}", "ho\u{202e}ld\u{200d} ที่ นำ้\u{feff}", 0.).unwrap();
+        assert_eq!((line.name.as_str(), line.text.as_str()), ("Cedar", "hold ที่ นำ้"));
+        assert!(log.receive("global", "Cedar", "\u{202e}\u{200b}", 0.).is_none());
+    }
+
+    #[test]
     fn a_line_is_its_channel_and_speaker_then_its_text() {
         let line = |channel, name: &str| {
-            let message = ChatMessage { name: name.into(), text: "hold: here".into(), channel, time: 0.0, tick: None };
+            let message = ChatMessage { name: name.into(), text: "hold: here".into(), system: None, channel, time: 0.0, tick: None };
             assert_eq!(message.formatted_line(), message.formatted_prefix() + "hold: here");
             message.formatted_prefix()
         };
@@ -391,6 +431,18 @@ mod transport_tests {
         }
         let shown: Vec<_> = log.visible_messages(false, 29_000.).iter().map(|m| m.text.as_str()).collect();
         assert_eq!(shown, ["2", "3", "4", "5", "6", "7", "8", "9"]);
+    }
+
+    #[test]
+    fn submitted_chat_matches_the_visible_line() {
+        let mut chat = ChatController::new("Player");
+        let mut sent = Vec::new();
+        for input in ["/rep\u{200b}ort 12 aim", "Café ที่\u{202e}", "\u{2066}"] {
+            chat.handle_key("KeyT", false, false, true, 0.);
+            chat.draft = input.into();
+            chat.handle_key_with_send("Enter", false, false, true, |_, text| sent.push(text.to_owned()));
+        }
+        assert_eq!(sent, ["/report 12 aim", "Café ที่"]);
     }
 
     #[test]

@@ -16,6 +16,8 @@ use super::{
     startup::StartupContentState,
     AppState, StandaloneWindowApp,
 };
+use super::text_language;
+use bfe_render::hud_model2::message::uppercase;
 use slint::{Color, ComponentHandle, SharedString, VecModel};
 use winit::{
     event::{ElementState, WindowEvent},
@@ -24,6 +26,7 @@ use winit::{
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum SetupUiAction {
+    Language(super::language_picker::Action),
     Hovered(usize),
     Activated(usize),
     PointerLeft,
@@ -63,7 +66,7 @@ impl SlintHost {
     pub(super) fn register_setup_callbacks(&self) {
         let theme = self.root.global::<Theme>();
         theme.on_format_label(|text, uppercase| {
-            let formatted = bfe_ui::format_label(super::text_language::caption(text.as_str()), uppercase);
+            let formatted = super::text_language::label(super::text_language::caption(text.as_str()), uppercase);
             if uppercase {
                 formatted.into()
             } else {
@@ -71,6 +74,14 @@ impl SlintHost {
             }
         });
 
+        use super::language_picker::Action;
+        let picker = self.root.global::<bfe_ui::LanguageModel>();
+        let queue = self.setup.actions.clone();
+        picker.on_hover(move |i| queue.borrow_mut().push(SetupUiAction::Language(Action::Hover(i as usize))));
+        let queue = self.setup.actions.clone();
+        picker.on_accept(move |i| queue.borrow_mut().push(SetupUiAction::Language(Action::Accept(i as usize))));
+        let queue = self.setup.actions.clone();
+        picker.on_cancel(move || queue.borrow_mut().push(SetupUiAction::Language(Action::Cancel)));
         let model = self.root.global::<SetupModel>();
         model.set_facts(self.setup.facts.clone().into());
         model.set_problems(self.setup.problems.clone().into());
@@ -138,6 +149,10 @@ impl SlintHost {
     }
 
     pub(super) fn sync_setup(&mut self, shell: &ShellHost, state: &StartupContentState) {
+        if shell.language_picker.is_some() {
+            self.set_setup_visible(true);
+            return;
+        }
         if !matches!(state, StartupContentState::Searching(_)) {
             self.setup.searching_since = None;
         }
@@ -208,7 +223,7 @@ impl SlintHost {
         let inner = (panel_w - 2. * pad_side).max(120.);
         let body_size = (h * 0.0185).clamp(14., 17.);
 
-        let balanced_detail = balance_prose(&shell.page.prose, super::text_language::caption(&view.detail), inner, body_size);
+        let balanced_detail = balance_prose(&shell.page.prose, &super::text_language::told(&view.detail), inner, body_size);
         sync_view_to_model(
             &self.root,
             &mut self.setup,
@@ -232,6 +247,9 @@ impl StandaloneWindowApp {
         let Some(ui) = &mut self.slint_ui else {
             return;
         };
+        if let Some(shell) = &self.shell {
+            super::language_picker::sync(&ui.root, shell);
+        }
         match (&self.state, &self.shell) {
             (AppState::StartupLoader(loader_state), Some(shell)) => {
                 ui.sync_setup(shell, loader_state);
@@ -250,6 +268,10 @@ impl StandaloneWindowApp {
             .unwrap_or_default();
         for action in actions {
             match action {
+                // Discard a queued hover if a key or controller took focus since.
+                SetupUiAction::Language(super::language_picker::Action::Hover(_))
+                    if !self.cursor_seen || !self.pointer_takes_focus() => {}
+                SetupUiAction::Language(action) => self.language_action(action),
                 SetupUiAction::Hovered(index) => {
                     if let AppState::StartupLoader(StartupContentState::FirstRun(model)) =
                         &mut self.state
@@ -431,7 +453,7 @@ fn sync_view_to_model(
     model.set_warning(view.warning);
     model.set_error(view.error);
     model.set_planet_text(view.planet.as_str().into());
-    model.set_title(super::text_language::caption(view.title.as_str()).into());
+    model.set_title(super::text_language::shown(&view.title));
     model.set_detail(balanced_detail.into());
     model.set_code_text(view.code.as_deref().unwrap_or("").into());
 
@@ -448,7 +470,7 @@ fn sync_view_to_model(
         .iter()
         .map(|f| {
             body_font.width(
-                &f.name.encode_utf16().collect::<Vec<_>>(),
+                &super::text_language::caption(&f.name).encode_utf16().collect::<Vec<_>>(),
                 11. / 64.,
                 2.42,
             )
@@ -462,8 +484,8 @@ fn sync_view_to_model(
         .facts
         .iter()
         .map(|f| SetupFactItem {
-            name: f.name.as_str().into(),
-            value: f.value.as_str().into(),
+            name: super::text_language::caption(&f.name).into(),
+            value: if f.monospace { f.value.as_str().into() } else { super::text_language::shown(&f.value) },
             monospace: f.monospace,
             status: f.status.into(),
         })
@@ -473,10 +495,10 @@ fn sync_view_to_model(
     let problems: Vec<SharedString> = view
         .problems
         .iter()
-        .map(|p| SharedString::from(p.as_str()))
+        .map(|p| super::text_language::shown(p))
         .collect();
     sync_rows(&cache.problems, &problems);
-    model.set_help_text(super::text_language::caption(view.help.as_str()).into());
+    model.set_help_text(super::text_language::shown(&view.help));
     model.set_repair_text(super::text_language::caption(view.repair.as_str()).into());
 
     if let Some(sound) = &view.sound {
@@ -495,7 +517,7 @@ fn sync_view_to_model(
         .map(|c| SetupCopyItem {
             index: c.index as i32,
             dir: c.dir.as_str().into(),
-            how: c.how.as_str().into(),
+            how: super::text_language::shown(&c.how),
             focused: focus == Some(c.action),
         })
         .collect();
@@ -510,8 +532,8 @@ fn sync_view_to_model(
             progress.fraction.clamp(0.0, 1.0)
         };
         model.set_progress_fraction(display_fraction as f32);
-        model.set_progress_step(super::text_language::caption(progress.label.as_str()).into());
-        model.set_progress_numbers(progress.numbers.as_str().into());
+        model.set_progress_step(super::text_language::shown(&progress.label));
+        model.set_progress_numbers(super::text_language::shown(&progress.numbers));
         model.set_phases_visible(progress.show_phases);
         let labels = [
             "GALAXY",
@@ -527,7 +549,10 @@ fn sync_view_to_model(
             .enumerate()
             .filter(|(i, _)| progress.phases[*i] != first_run::PHASE_LATER)
             .map(|(i, label)| SetupPhaseItem {
-                label: (*label).into(),
+                label: match progress.phases[i] {
+                    3 => say!("{label} OFF", label = super::text_language::caption(label)).into(),
+                    _ => super::text_language::caption(label).into(),
+                },
                 state: progress.phases[i] as i32,
             })
             .collect();
@@ -539,11 +564,11 @@ fn sync_view_to_model(
 
     let left_out_visible = !view.left_out_items.is_empty();
     model.set_left_out_visible(left_out_visible);
-    model.set_left_out_title(super::text_language::caption(view.left_out_title.as_str()).into());
+    model.set_left_out_title(view.left_out_title.as_str().into());
     let left_out_items: Vec<SharedString> = view
         .left_out_items
         .iter()
-        .map(|s| SharedString::from(s.as_str()))
+        .map(SharedString::from)
         .collect();
     sync_rows(&cache.left_out_items, &left_out_items);
     model.set_left_out_help(super::text_language::caption(view.left_out_help.as_str()).into());
@@ -597,9 +622,9 @@ fn sync_view_to_model(
         }
         let label = super::text_language::caption(label);
         let shown = if look == 1 {
-            replace_whole_word_gog(&bfe_ui::format_label(label, false))
+            replace_whole_word_gog(&text_language::label(label, false))
         } else {
-            label.to_uppercase()
+            uppercase(label)
         };
         let chars: Vec<_> = shown.encode_utf16().collect();
         widths.push((button_font.width(&chars, fs / 64., fs * tracking) + fs * 2.8).max(min_bw));
@@ -631,7 +656,7 @@ fn sync_view_to_model(
     if let Some(link_idx) = view.link_action {
         model.set_details_visible(true);
         let label = view.actions.get(link_idx).map(String::as_str).unwrap_or("");
-        model.set_details_label(if label.ends_with("FOLDERS") { label.into() } else { "".into() });
+        model.set_details_label(if label.ends_with("FOLDERS") { super::text_language::shown(label) } else { "".into() });
         model.set_show_details(!view.logs.is_empty());
         model.set_details_focused(focus == Some(link_idx));
         let start = view.logs.len().saturating_sub(80);
@@ -704,11 +729,11 @@ fn balance_prose(
     let wrap = |limit: f64| -> Vec<String> {
         let mut lines = Vec::new();
         let mut current = String::new();
-        for word in text.split_whitespace() {
+        for (word, spaced) in bfe_text::words(text) {
             let candidate = if current.is_empty() {
                 word.to_string()
             } else {
-                format!("{current} {word}")
+                format!("{current}{}{word}", if spaced { " " } else { "" })
             };
             let chars: Vec<u16> = candidate.encode_utf16().collect();
             if !current.is_empty() && font.width(&chars, size / 64., spacing) > limit {
@@ -751,11 +776,11 @@ fn replace_whole_word_gog(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{action_row_breaks, replace_whole_word_gog};
+    use super::{action_row_breaks, replace_whole_word_gog, text_language, uppercase};
 
     #[test]
     fn preserves_uppercase_gog_in_title_case() {
-        let formatted = bfe_ui::format_label("GET IT ON GOG", false);
+        let formatted = text_language::label("GET IT ON GOG", false);
         assert_eq!(replace_whole_word_gog(&formatted), "Get It On GOG");
     }
 
@@ -811,9 +836,9 @@ mod tests {
                         .iter()
                         .map(|label| {
                             let shown = if look == 1 {
-                                replace_whole_word_gog(&bfe_ui::format_label(label, false))
+                                replace_whole_word_gog(&text_language::label(label, false))
                             } else {
-                                label.to_uppercase()
+                                uppercase(label)
                             };
                             let chars: Vec<_> = shown.encode_utf16().collect();
                             (font.width(&chars, fs / 64., fs * tracking) + fs * 2.8).max(min_bw)

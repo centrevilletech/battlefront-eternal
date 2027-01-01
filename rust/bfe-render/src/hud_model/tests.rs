@@ -354,6 +354,12 @@ fn flight_prompts_minimap_range_and_localized_kill_feed_are_native() {
     h.input[H::KILL_TEMPLATES + 3] = template as f64;
     command(&mut h, 15., [3., killer as f64, victim as f64, 2.]);
     assert_eq!(String::from_utf16(&h.messages[0].line[..h.messages[0].len]).unwrap(), "PILOT KILLED DROID");
+    let template = h.add_text("{victim} / {killer}", false);
+    let killer = h.add_text("{victim}", false);
+    let victim = h.add_text("Droid", false);
+    h.input[H::KILL_TEMPLATES + 3] = template as f64;
+    command(&mut h, 15., [3., killer as f64, victim as f64, 2.]);
+    assert!(h.messages.iter().any(|line| String::from_utf16(&line.line[..line.len]).unwrap() == "Droid / {victim}"));
 }
 #[test]
 fn switched_off_tooltips_hide_the_2004_hints_and_keep_every_flight_warning() {
@@ -944,6 +950,20 @@ fn visor_radar_keeps_pins_and_flashes_and_the_full_map_keeps_names() {
         assert_eq!(count(&h, 301), 4);
         assert_eq!(h.input[MAP_DRAW + M::SIZE], 450.);
     }
+}
+
+#[test]
+fn classic_player_tags_keep_other_scripts_and_their_marks() {
+    let mut h = model();
+    h.fonts[1].glyphs.insert(b'?' as u16, Glyph {
+        page: 301, advance: 9., bounds: [0., 0., 8., 15.], uv: UV,
+    });
+    h.fonts[1].complete(302, 600, 1.);
+    let tag = NameTag { name: "戦한ที่Ж", at: [0.5, 0.4], friendly: true, pinned: false, alpha: 1. };
+    h.build_with_names(0, &[tag]);
+    let quads = |page| h.batch.draws.iter().filter(|d| d.texture == page).map(|d| d.count / 6).sum::<usize>();
+    assert_eq!(quads(302), 8, "four clusters and their shadows");
+    assert_eq!(quads(301), 0, "no replacement characters");
 }
 
 #[test]

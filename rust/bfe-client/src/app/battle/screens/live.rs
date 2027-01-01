@@ -87,9 +87,10 @@ impl Live {
         let buildings = scene.online.as_ref().map_or(&[][..], |r| r.hud.building_classes.as_slice());
         let names = super::view::Names::new(profile, classes, buildings, &screens.catalog);
         let bridge = &mut *scene.bridge;
-        let (fonts, font_atlas) = ScreenArt::hud_fonts(root, scene.size, &screens.catalog.layout, |w, h, rgba| {
+        let (mut fonts, font_atlas) = ScreenArt::hud_fonts(root, scene.size, &screens.catalog.layout, |w, h, rgba| {
             upload_rgba(bridge, w, h, rgba)
         })?;
+        bridge.hud_complete_fonts(&mut fonts, scene.size[1])?;
         let solid = upload_rgba(bridge, 1, 1, &[255; 4])?;
         let catalog = &mut screens.catalog;
         load_map_hud_catalog(root, map, catalog).map_err(|error| format!("map interface: {error}"))?;
@@ -306,6 +307,18 @@ impl Live {
         }
     }
 
+    pub fn refresh_language(&mut self, hud: &crate::online::hud::Hud) {
+        let code = bfe_render::hud_model2::language::active().code();
+        if self.screens.catalog.selected_language() == code { return; }
+        self.screens.catalog.select_language(code);
+        self.names.relabel(hud, &self.screens.catalog);
+        self.board.refresh_words(&self.screens.catalog);
+        self.team_labels = None;
+        self.binding_revision = None;
+        self.feed.refresh_language();
+        self.target_memory = Default::default();
+    }
+
     pub fn apply_bindings(&mut self, settings: &bfe_interface::Settings) {
         if self.binding_revision != Some(settings.revision) {
             super::refresh_screens(&mut self.screens, &mut self.tips, settings);
@@ -326,7 +339,7 @@ impl Live {
                 ];
                 keys.iter()
                     .find_map(|key| self.screens.catalog.localized(key))
-                    .unwrap_or(name)
+                    .unwrap_or_else(|| bfe_render::hud_model2::captions::caption(name))
                     .to_owned()
             })
         });

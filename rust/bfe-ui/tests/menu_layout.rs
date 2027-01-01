@@ -101,7 +101,7 @@ fn translate(lang: u8, key: &str) -> &'static str {
         (2, "NEXT BATTLE") => "PROCHAINE BATAILLE",
         (2, "TABLE") => "TABLEAU",
         (2, "DETAILS") => "DÉTAILS",
-        (2, "AWARDS") => "DISTINCTIONS",
+        (2, "AWARDS") => "RÉCOMPENSES",
         (2, "DONE") => "TERMINÉ",
         (2, "HOST A SERVER") => "HÉBERGER UN SERVEUR",
         (2, "SESSION NAME:") => "NOM DE LA SESSION :",
@@ -156,14 +156,9 @@ impl Stage {
         theme.set_viewport_width(w as f32);
         theme.set_viewport_height(h as f32);
         theme.set_scale_factor(1.0);
-        // Flip the language flags so localized bindings recompute even when lang == 0.
-        theme.set_german_text(false);
-        theme.set_french_text(false);
-        if lang == 1 {
-            theme.set_german_text(true);
-        } else if lang == 2 {
-            theme.set_french_text(true);
-        }
+        theme.set_text_language(["en", "de", "fr"][lang as usize].into());
+        // A replaced English word needs another code (see refresh_localized), not its layout.
+        theme.set_fit_text(lang != 0);
         let idx = match look {
             "bf1" => 0,
             "bf2" => 1,
@@ -175,12 +170,10 @@ impl Stage {
 
     fn refresh_localized(&self) {
         let theme = self.ui.global::<Theme>();
-        let g = theme.get_german_text();
-        let f = theme.get_french_text();
-        let has_ov = self.override_key.borrow().is_some();
-        // Theme.localized() only calls localized-label when french-text || german-text.
-        theme.set_french_text(!f);
-        theme.set_french_text(f || (has_ov && !g));
+        let tag = ["en", "de", "fr"][self.lang.get() as usize];
+        let synthetic = self.override_key.borrow().is_some() && tag == "en";
+        theme.set_text_language("".into());
+        theme.set_text_language(if synthetic { "test" } else { tag }.into());
     }
 
     fn settle(&self) {
@@ -908,6 +901,39 @@ fn host_mode_tick_row_elides_long_french_label() {
         }
     }
     assert!(failures.is_empty(), "Mode tick row failures:\n{}", failures.join("\n"));
+}
+
+// A long era name gives up letter spacing and size before it is cut: its last letter is drawn.
+#[test]
+fn a_long_era_name_is_drawn_to_its_last_letter() {
+    let stage = Stage::new();
+    stage.ui.set_shell_visible(true);
+    stage.ui.set_gameplay(false);
+    stage.ui.set_active_screen("host".into());
+    let mp = stage.ui.global::<MpModel>();
+    mp.set_host_active(true);
+    mp.set_host_page_index(-1);
+    mp.set_host_focus(6);
+    mp.set_host_pages(ModelRc::new(VecModel::from(vec![SharedString::from("GENERAL")])));
+    mp.set_host_maps(ModelRc::new(VecModel::from(vec![cells(&["Mos Eisley", ""])])));
+    mp.set_host_desc_title("Mos Eisley".into());
+    let mut failures = Vec::new();
+    for look in ["eternal", "bf2"] {
+        for (w, h) in [(1280, 720), (1920, 1080)] {
+            stage.set_env(w, h, look, 2);
+            let draw = |name: &str| {
+                mp.set_host_eras(ModelRc::new(VecModel::from(vec![PickTick { label: name.into(), ticked: true, playable: true }])));
+                stage.settle();
+                stage.render(w, h)
+            };
+            let (whole, other) = (draw("Guerra Civil Galáctica"), draw("Guerra Civil Galácticx"));
+            save_ppm(&format!("era_{look}_pt_{w}x{h}"), w, h, &whole);
+            if diff_bounds(&whole, &other, w).is_none() {
+                failures.push(format!("{look} {w}x{h}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "the era name's last letter is cut off: {failures:?}");
 }
 
 // Instant Action's SHUFFLE sits beside REMOVE and REMOVE ALL under the playlist: every

@@ -693,7 +693,7 @@ component ModDetail inherits Surface {
                 HorizontalLayout {
                     spacing: 8px;
                     Text {
-                        text: "OPTIONS";
+                        text: Theme.localized("OPTIONS");
                         font-family: Theme.font-family;
                         font-size: Theme.note-font-size * 0.85;
                         font-weight: 800;
@@ -1390,7 +1390,7 @@ export component ModsScreen inherits Rectangle {
     }
     frame := ScreenFrame {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        title: "MODS";
+        title: Theme.localized("MODS");
         layout: ScreenLayout.wide;
         footer-focus-on-hover: false;
         left-label: Theme.localized("BACK");

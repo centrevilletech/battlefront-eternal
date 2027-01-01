@@ -5,11 +5,14 @@ use super::*;
 fn split(font: &Font, text: &[u16], width: f64) -> usize {
     let mut advance = 0.;
     let mut space = 0;
+    let mut breaks = [false; 512];
+    bfe_text::breaks(text, &mut breaks);
+    let mut reader = font.reader(text);
     for (i, ch) in text.iter().enumerate() {
-        if *ch == u16::from(b' ') {
+        if *ch == u16::from(b' ') || breaks.get(i) == Some(&true) {
             space = i;
         }
-        advance += font.width(std::slice::from_ref(ch), 1., 1.);
+        advance += reader.step(i, 1., 1.);
         if advance > width {
             return if space > 0 { space } else { i.max(1) };
         }

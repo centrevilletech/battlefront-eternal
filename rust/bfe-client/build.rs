@@ -2,6 +2,9 @@
 // Match the 8 MiB Linux main stack. Both MSVC's 1 MiB and MinGW's
 // 2 MiB default can overflow during mission admission in debug builds.
 fn main() {
+    // Only the target settings and the Windows icon below affect this script.
+    // Watching the entire package would relink the client after a test edit.
+    println!("cargo:rerun-if-changed=build.rs");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         #[cfg(windows)]
         embed_windows_icon().expect("embed the Windows application icon");

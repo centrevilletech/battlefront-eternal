@@ -66,6 +66,9 @@ export component ScreenFrame inherits Rectangle {
     property <float> body-p: clock.leaving ? Motion.body-out : Motion.body-in;
     PageBrand { x: Theme.bfe-edge; y: 2.6 * Theme.vh + 9px; visible: root.brand-visible; }
     heading := PageTitle {
+        // Leave the theme picker's select clear on the right (and as much on
+        // the left, keeping the title centred).
+        fit-width: root.width - 2 * (Theme.bfe-edge + (Theme.bf2 ? 214px : 200px));
         x: (root.width - self.width) / 2;
         y: root.center-rows
             ? root.pad-top + (root.avail-height - (self.height + root.head-body-gap + root.body-content-height)) / 2

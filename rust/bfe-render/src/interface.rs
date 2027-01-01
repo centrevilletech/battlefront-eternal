@@ -326,26 +326,192 @@ impl Glyph {
         self.bounds.map(|v| (v * scale + 0.5).floor())
     }
 }
+/// Our own face behind a game's bitmap font, which stops at the Western European letters.
+/// Glyphs are drawn into the shared texture of `bfe_text` when a text first needs them.
+#[derive(Clone, Copy, Debug)]
+pub struct Own {
+    /// The handle of that texture.
+    pub page: u32,
+    pub weight: u16,
+    /// Device pixels of one interface unit.
+    pub unit: f64,
+    em: f64,
+    baseline: f64,
+    /// Width of our Latin and Cyrillic letters, as condensed as the game's.
+    narrow: f64,
+    /// Sizes of Thai and of Chinese, Japanese and Korean, which fill more of the line.
+    tall: [f64; 2],
+    /// The letters below U+0220 the game's font has, one bit each.
+    held: [u32; 17],
+}
+impl Own {
+    /// The em and width of the letter `code` begins.
+    fn size(&self, code: u16) -> (f64, f64) {
+        match code {
+            0xe00..=0xe7f => (self.tall[0], 1.),
+            0x1100..=0x11ff | 0x2e80.. => (self.tall[1], 1.),
+            _ => (self.em, self.narrow),
+        }
+    }
+    fn step(&self, text: &[u16], scale: f64, spacing: f64) -> f64 {
+        if bfe_text::hidden(char::from_u32(text[0].into()).unwrap_or(' ')) {
+            return 0.;
+        }
+        let (em, narrow) = self.size(text[0]);
+        bfe_text::advance(text, self.weight).map_or(0., |v| v * em * narrow * scale + spacing)
+    }
+    /// Emits the picture of one letter and its marks; returns its step.
+    fn draw(
+        &self, text: &[u16], [pen, y]: [f64; 2], scale: f64, spacing: f64, unit: f64, emit: &mut impl FnMut(&Glyph, [f64; 4]),
+    ) -> f64 {
+        let (em, narrow) = self.size(text[0]);
+        let em = em * scale;
+        let drawn = bfe_text::glyph(text, self.weight, em * unit, narrow);
+        if let Some(g) = drawn.filter(|g| g.uv[0] < g.uv[2]) {
+            let base = y + self.baseline * scale;
+            let [l, t, r, b] = g.rect.map(|v| v * em);
+            emit(&Glyph { page: self.page, uv: g.uv, ..Glyph::default() }, [pen + l, base + t, pen + r, base + b]);
+        }
+        self.step(text, scale, spacing)
+    }
+    fn holds(&self, glyphs: &HashMap<u16, Glyph>, code: u16) -> bool {
+        match self.held.get(usize::from(code / 32)) {
+            Some(bits) => bits >> (code % 32) & 1 != 0,
+            None => glyphs.contains_key(&code),
+        }
+    }
+}
+#[derive(Clone)]
 pub struct Font {
     pub height: f64,
     pub glyphs: HashMap<u16, Glyph>,
+    pub own: Option<Own>,
 }
 impl Default for Font {
     fn default() -> Self {
-        Self { height: 18., glyphs: HashMap::new() }
+        Self { height: 18., glyphs: HashMap::new(), own: None }
+    }
+}
+/// A letter of an alphabet or an accent on it, which join into a word; not Thai, Han or kana.
+fn letter(code: u16) -> bool {
+    matches!(code, 0x41..=0x5a | 0x61..=0x7a | 0xc0..=0xd6 | 0xd8..=0xf6 | 0xf8..=0x24f | 0x300..=0x36f | 0x370..=0x52f | 0x1e00..=0x1fff)
+}
+
+/// What a unit of a text draws.
+enum Part<'a> {
+    /// The game font's glyph.
+    Game(&'a Glyph),
+    /// Our face's picture of this many units.
+    Own(&'a Own, usize),
+    /// Our face's question mark: no font at hand has the character.
+    Unknown(&'a Own),
+    /// Nothing: it is drawn with the unit before it, or the font alone lacks it.
+    Nothing,
+}
+const UNKNOWN: u16 = b'?' as u16;
+
+/// Reads a text in order and decides once for each word which face writes it. A word never
+/// mixes the two.
+pub struct Reader<'a> {
+    font: &'a Font,
+    text: &'a [u16],
+    word: std::ops::Range<usize>,
+    /// Whether our face writes the word.
+    ours: bool,
+}
+impl<'a> Reader<'a> {
+    fn part(&mut self, i: usize) -> Part<'a> {
+        let font = self.font;
+        let code = self.text[i];
+        let game = || font.glyphs.get(&code);
+        let Some(own) = &font.own else { return game().map_or(Part::Nothing, Part::Game) };
+        let ours = letter(code) && self.ours(own, i);
+        let single = self.text.get(i + 1).is_none_or(|&next| next < 0x300) && code < 0x300;
+        let count = if single { 1 } else { bfe_text::cluster(self.text, i) };
+        if let Some(glyph) = (!ours && count == 1).then(game).flatten() {
+            return Part::Game(glyph);
+        }
+        let text = &self.text[i..i + count];
+        if count == 0 {
+            Part::Nothing
+        } else if bfe_text::advance(text, own.weight).is_some() {
+            Part::Own(own, count)
+        } else if char::from_u32(code.into()).is_some_and(|ch| bfe_text::joins(ch) || ch.is_whitespace()) {
+            font.glyphs.get(&32).map_or(Part::Nothing, Part::Game)
+        } else {
+            font.unknown().map_or(Part::Unknown(own), Part::Game)
+        }
+    }
+    /// Whether our face writes the word around `i`: the game's font lacks a letter of it, or
+    /// the letters of the display language.
+    fn ours(&mut self, own: &Own, i: usize) -> bool {
+        if !self.word.contains(&i) {
+            let (before, after) = self.text.split_at(i);
+            let start = i - before.iter().rev().take_while(|&&c| letter(c)).count();
+            let end = i + after.iter().take_while(|&&c| letter(c)).count();
+            let needed = bfe_text::needed_letter();
+            let held = |code| own.holds(&self.font.glyphs, code);
+            self.ours = needed != 0 && !held(needed) || !self.text[start..end].iter().all(|&code| held(code));
+            self.word = start..end;
+        }
+        self.ours
+    }
+    /// How far the pen moves over the unit at `i`: each advance rounds on its own, including
+    /// scaled countdown and stat text. Our face keeps its exact advances. A mark on the letter
+    /// before it adds nothing, nor does a character this font lacks when it stands alone.
+    pub fn step(&mut self, i: usize, scale: f64, spacing: f64) -> f64 {
+        match self.part(i) {
+            Part::Nothing => 0.,
+            Part::Game(g) => (g.advance * scale + 0.5).floor() + spacing,
+            Part::Own(own, count) => own.step(&self.text[i..i + count], scale, spacing),
+            Part::Unknown(own) => own.step(&[UNKNOWN], scale, spacing),
+        }
     }
 }
 impl Font {
-    // Fonts.width deliberately includes the trailing spacing and rounds each
-    // advance separately, including scaled countdown and stat text.
-    pub fn width(&self, text: &[u16], scale: f64, spacing: f64) -> f64 {
-        let mut width = 0.;
-        for ch in text {
-            if let Some(g) = self.glyphs.get(ch) {
-                width += (g.advance * scale + 0.5).floor() + spacing;
+    /// Add our face, as large as this font's capitals and on its baseline.
+    pub fn complete(&mut self, page: u32, weight: u16, unit: f64) {
+        let capital = [72, 69, 65].iter().find_map(|code| self.glyphs.get(code)).map(|g| g.bounds);
+        let [_, top, _, bottom] = capital.unwrap_or([0., self.height * 0.2, 0., self.height * 0.8]);
+        let em = (bottom - top) / 0.69;
+        // The same letters in both faces tell how condensed the game's is.
+        let (theirs, ours) = b"aeinorst".iter().fold((0., 0.), |(theirs, ours), &ch| {
+            let code = u16::from(ch);
+            match (self.glyphs.get(&code), bfe_text::advance(&[code], weight)) {
+                (Some(g), Some(advance)) => (theirs + g.advance, ours + advance * em),
+                _ => (theirs, ours),
+            }
+        });
+        let narrow = if ours > 0. { (theirs / ours).clamp(0.82, 1.) } else { 1. };
+        let tall = [em.min(self.height / 1.15), (em * 0.9).min(self.height)];
+        let mut held = [0; 17];
+        for &code in self.glyphs.keys() {
+            if let Some(bits) = held.get_mut(usize::from(code / 32)) {
+                *bits |= 1 << (code % 32);
             }
         }
-        width
+        self.own = Some(Own { page, weight, unit, em, baseline: bottom, narrow, tall, held });
+    }
+    /// The glyph that stands for a character no font at hand has.
+    fn unknown(&self) -> Option<&Glyph> {
+        [0xfffd, UNKNOWN].into_iter().find_map(|code| self.glyphs.get(&code))
+    }
+    pub fn reader<'a>(&'a self, text: &'a [u16]) -> Reader<'a> {
+        Reader { font: self, text, word: 0..0, ours: false }
+    }
+    /// Whether the text's letter at `i` can be drawn, or belongs to the one before it. One
+    /// that cannot is shown as a question mark.
+    pub fn writes(&self, text: &[u16], i: usize) -> bool {
+        let Some(own) = &self.own else { return self.glyphs.contains_key(&text[i]) };
+        let count = bfe_text::cluster(text, i);
+        count == 0 || count == 1 && self.glyphs.contains_key(&text[i])
+            || bfe_text::advance(&text[i..i + count], own.weight).is_some()
+    }
+    // Fonts.width deliberately includes the trailing spacing and rounds each
+    // advance separately.
+    pub fn width(&self, text: &[u16], scale: f64, spacing: f64) -> f64 {
+        let mut reader = self.reader(text);
+        (0..text.len()).fold(0., |width, i| width + reader.step(i, scale, spacing))
     }
     // Fonts.capsMiddle uses the capital A rather than half a line height when
     // available. Flight prompts are capital labels; centring their visible box
@@ -369,13 +535,16 @@ impl Font {
         spacing: f64,
         z: f64,
     ) {
-        self.layout([x, y], text, align, scale, spacing, |g, rect| {
+        let unit = self.own.map_or(1., |own| own.unit);
+        self.layout([x, y], text, align, scale, spacing, unit, |g, rect| {
             batch.quad(m, rect, g.page, g.uv, tint, z, 0);
         });
     }
 
     /// Visit the same glyphs and boxes as draw, allowing a screen to align each
     /// finished box to its own pixel grid without rounding the running pen.
+    /// `unit` is the size of one unit of the boxes in device pixels.
+    #[allow(clippy::too_many_arguments)]
     pub fn layout(
         &self,
         [x, y]: [f64; 2],
@@ -383,6 +552,7 @@ impl Font {
         align: u32,
         scale: f64,
         spacing: f64,
+        unit: f64,
         mut emit: impl FnMut(&Glyph, [f64; 4]),
     ) {
         // Fonts.draw measures before moving the pen. Right/centre alignment includes
@@ -395,14 +565,20 @@ impl Font {
             2 => x - width * 0.5,
             _ => x,
         };
-        for ch in text {
-            if let Some(g) = self.glyphs.get(ch) {
-                let r = g.scaled_bounds(scale);
-                if g.bounds[0] < g.bounds[2] {
-                    emit(g, [pen + r[0], y + r[1], pen + r[2], y + r[3]]);
+        let mut reader = self.reader(text);
+        for i in 0..text.len() {
+            pen += match reader.part(i) {
+                Part::Nothing => 0.,
+                Part::Own(own, count) => own.draw(&text[i..i + count], [pen, y], scale, spacing, unit, &mut emit),
+                Part::Unknown(own) => own.draw(&[UNKNOWN], [pen, y], scale, spacing, unit, &mut emit),
+                Part::Game(g) => {
+                    if g.bounds[0] < g.bounds[2] {
+                        let r = g.scaled_bounds(scale);
+                        emit(g, [pen + r[0], y + r[1], pen + r[2], y + r[3]]);
+                    }
+                    (g.advance * scale + 0.5).floor() + spacing
                 }
-                pen += (g.advance * scale + 0.5).floor() + spacing;
-            }
+            };
         }
     }
 }

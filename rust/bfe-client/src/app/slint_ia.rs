@@ -348,7 +348,7 @@ fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut As
     let setup = &app.ia_setup;
     let picker = &setup.picker;
     let games = app.ia_game_picker_options();
-    let labels: Vec<SharedString> = games.iter().map(|(_, label)| SharedString::from(*label)).collect();
+    let labels: Vec<SharedString> = games.iter().map(|(_, label)| SharedString::from(super::text_language::caption(label))).collect();
     sync_rows(&models.games, &labels);
     ia.set_setup_game_index(games.iter().position(|(family, _)| *family == picker.family).unwrap_or(0) as i32);
 
@@ -368,26 +368,18 @@ fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut As
         .map(|(code, label, playable)| PickTick { ticked: picker.era_ticked(&maps, &code), label: browser_label(&label), playable })
         .collect();
     sync_rows(&models.eras, &eras);
-    let (title, line) = if maps.is_empty() {
-        (host::game_name(picker.family).to_string(), host::catalog_note(picker.family).to_string())
-    } else {
-        picker::description(picker, &maps)
-    };
+    let (title, line) = super::slint_mp::map_description(picker, &maps);
     // A mod's map says whose it is.
-    let line = match maps.get(picker.map).and_then(|m| app.data.maps.iter().find(|s| s.family == m.family && s.id == m.id)) {
+    let mut line = match maps.get(picker.map).and_then(|m| app.data.maps.iter().find(|s| s.family == m.family && s.id == m.id)) {
         Some(shown) if shown.mod_name.is_some() => {
             let by = super::mods_manager::byline(&shown.mod_authors);
-            let credit = format!(
-                "From the mod {}{}.",
-                shown.mod_name.as_deref().unwrap_or(""),
-                if by.is_empty() { String::new() } else { format!(", {by}") }
-            );
+            let name = shown.mod_name.as_deref().unwrap_or("");
+            let credit = if by.is_empty() { say!("From the mod {name}.", name) } else { say!("From the mod {name}, {authors}.", name, authors = by) };
             if line.trim().is_empty() { credit } else { format!("{line} {credit}") }
         }
         _ => line,
     };
-    ia.set_setup_desc_title(browser_label(&title));
-    let mut line = browser_label(&line).to_string();
+    ia.set_setup_desc_title(title);
     if let Some(note) = super::shell::map_note(app, maps.get(picker.map).filter(|_| !picker.all)) {
         line = format!("{note} {line}");
     }
@@ -458,7 +450,7 @@ fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut As
 pub(super) fn mod_badge(map: &picker::PickMap) -> String {
     let Some(name) = &map.mod_name else { return String::new() };
     let name = bfe_online::text::display_text(name, 80);
-    if name.is_empty() { "MOD".to_string() } else { name }
+    if name.is_empty() { super::text_language::caption("MOD").to_owned() } else { name }
 }
 
 /// Both pickers show the same map labels. Preserve unchanged delegates across frames,
@@ -472,9 +464,9 @@ pub(super) fn sync_map_rows(
     for (row, map) in maps.iter().enumerate() {
         let badge = badge_for(map);
         let label_color = map.label_color.map(|[r, g, b]| slint::Color::from_rgb_u8(r, g, b)).unwrap_or_default();
-        let mut cells = vec![browser_label(&map.name)];
+        let mut cells = vec![super::slint_mp::map_label(&map.name, map.mod_name.is_some())];
         if !map.any_playable() {
-            cells.push("NOT YET".into());
+            cells.push(super::text_language::caption("NOT YET").into());
         }
         if model.row_data(row).is_some_and(|entry| {
             entry.badge.as_str() == badge && entry.label_color == label_color && entry.cells.iter().eq(cells.iter().cloned())
@@ -512,6 +504,16 @@ fn a_mod_maps_badge_is_its_mods_own_name() {
     assert_eq!(mod_badge(&map(Some("Two\r\nLines\u{202e} Pack"))), "Two Lines Pack");
     assert_eq!(mod_badge(&map(Some(&"Long ".repeat(60)))).chars().count(), 80);
     assert_eq!(mod_badge(&map(None)), "");
+    super::text_language::in_german(|| {
+        use slint::Model;
+        let model = VecModel::default();
+        let mut custom = map(Some("SPACE"));
+        custom.name = "Archive is truncated. {name}".into();
+        sync_map_rows(&model, &[custom], mod_badge);
+        let row = model.row_data(0).unwrap();
+        assert_eq!(row.cells.row_data(0).unwrap().as_str(), "Archive is truncated. {name}");
+        assert_eq!(row.badge.as_str(), "SPACE");
+    });
 }
 
 #[test]

@@ -1071,7 +1071,7 @@ impl ShellApp {
                         "shell_menu_cancel"
                     });
                 }
-                PopupState::Notice { .. } => {
+                PopupState::Notice { .. } | PopupState::NamedNotice { .. } => {
                     self.popup = None;
                     self.sound_queue.push("shell_menu_accept");
                 }
@@ -1244,13 +1244,13 @@ impl ShellApp {
                     // `CREDITS` opens a notice popup describing Battlefront Eternal.
                     "credits" => {
                         self.sound_queue.push("shell_menu_enter");
-                        let mut message = "BATTLEFRONT ETERNAL\nA fan-made engine that plays\nStar Wars: Battlefront (2004) and Battlefront II (2005)\nfrom your own copies of the games.".to_string();
+                        let message = "BATTLEFRONT ETERNAL\nA fan-made engine that plays\nStar Wars: Battlefront (2004) and Battlefront II (2005)\nfrom your own copies of the games.".to_string();
                         // The installed mods' authors are credited here too.
-                        if !self.mod_credits.is_empty() {
-                            message.push_str("\n\nMODS\n");
-                            message.push_str(&self.mod_credits.join("\n"));
-                        }
-                        self.popup = Some(PopupState::Notice { message });
+                        self.popup = Some(if self.mod_credits.is_empty() {
+                            PopupState::Notice { message }
+                        } else {
+                            PopupState::NamedNotice { message: message + "\n\nMODS", names: self.mod_credits.join("\n") }
+                        });
                     }
                     _ => {}
                 }
@@ -1716,6 +1716,7 @@ impl ShellApp {
 
     /// Resets the player profile to `DEFAULT_PLAYER_NAME` (`"PLAYER 1"`).
     pub fn reset_profile(&mut self) {
+        self.profile.typed_default_name = false;
         self.profile.name = DEFAULT_PLAYER_NAME.to_string();
         self.rebuild_cached_rows();
     }

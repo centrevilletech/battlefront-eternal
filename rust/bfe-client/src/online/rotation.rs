@@ -14,6 +14,7 @@ pub struct ScenarioCaption {
     pub title: String,
     pub label: String,
     pub detail: String,
+    source: bfe_online::scenario::Labels,
 }
 
 pub(crate) struct CardText {
@@ -102,13 +103,23 @@ impl NextMatch {
             return;
         }
         let Ok(Announcement { scenario }) = serde_json::from_slice(bytes) else { return };
+        self.set_scenario(scenario);
+    }
+
+    pub(crate) fn refresh_language(&mut self) {
+        if let Some(previous) = self.scenario.take() {
+            self.set_scenario(previous.source);
+        }
+    }
+
+    fn set_scenario(&mut self, scenario: bfe_online::scenario::Labels) {
         let CardText { title, label, battle: mut detail, rule } =
             Self::caption(&self.query, self.family, &self.map, &self.side, &self.era, &scenario);
         if !rule.is_empty() {
             detail.push_str(" · ");
             detail.push_str(&rule);
         }
-        self.scenario = Some(ScenarioCaption { title, label, detail });
+        self.scenario = Some(ScenarioCaption { title, label, detail, source: scenario });
     }
 
     pub(crate) fn caption(
@@ -154,6 +165,14 @@ impl NextMatch {
         let label = display_text(&scenario.label, LABEL_LENGTH);
         let battle = format!("{game} · {} · {}", display_text(era, 12).to_uppercase(), display_text(&localized(mode_name), 36));
         CardText { title: name, label, battle, rule }
+    }
+
+    /// The name as a heading in capitals. A host's own title never takes the text language's rules.
+    pub(crate) fn heading(&self) -> String {
+        if let Some(scenario) = &self.scenario {
+            if !scenario.source.display_name.trim().is_empty() { return scenario.title.to_uppercase(); }
+        }
+        bfe_render::hud_model2::message::uppercase(&self.title())
     }
 
     /// The announced battle's match token.
@@ -362,6 +381,8 @@ mod tests {
             assert_eq!(next.ready_at, 3042.);
             let caption = next.scenario.as_ref().unwrap();
             assert_eq!(caption.title, "Yard West");
+            assert_eq!(caption.title, "Yard West");
+            assert_eq!(next.heading(), "YARD WEST");
             assert_eq!(caption.label, "Day &heroes=0");
             assert_eq!(caption.detail, expected);
             message["scenario"] = serde_json::json!({"label": 4});

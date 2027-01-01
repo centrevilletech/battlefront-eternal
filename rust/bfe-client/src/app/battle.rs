@@ -236,6 +236,7 @@ pub struct OnlineAdmission {
     /// The root the scene was read from, held from the moment it was composed for the battle's
     /// life.
     played: bfe_content::mods::HeldRoot,
+    library: bool,
 }
 
 impl OnlineAdmission {
@@ -988,13 +989,19 @@ impl MissionLauncher {
         let Some(row) = self.specialist(team, index) else { return String::new() };
         let missing = row.points.saturating_sub(self.personal_points);
         let reason = if missing > 0 {
-            self.point_note.replacen("%d", &missing.to_string(), 1)
+            if self.point_note.is_empty() {
+                bfe_render::counted!("Get {n} more points to unlock!", "Get {n} more point to unlock!", missing as usize)
+            } else {
+                self.point_note.replacen("%d", &missing.to_string(), 1)
+            }
         } else if row.maximum.is_some_and(|max| row.alive >= max) {
             self.closed_note.clone()
         } else {
             String::new()
         };
         let count = match row.maximum {
+            Some(max) if self.maximum_note.is_empty() => bfe_render::say!("Unit Count: {count}  Max: {max}", count = row.alive, max = max),
+            None if self.unit_note.is_empty() => bfe_render::say!("Unit Count: {count}", count = row.alive),
             Some(max) => self.maximum_note.replacen("%d", &row.alive.to_string(), 1).replacen("%d", &max.to_string(), 1),
             None => self.unit_note.replacen("%d", &row.alive.to_string(), 1),
         };
@@ -1194,6 +1201,7 @@ impl LiveSpawnPort {
                     side: side1.to_string(),
                     name: name1.to_string(),
                     logo: logo1.to_string(),
+                    translate_objectives: false,
                     objectives: vec![objective_text.clone()],
                     reinforcements: 150,
                 },
@@ -1201,6 +1209,7 @@ impl LiveSpawnPort {
                     side: side2.to_string(),
                     name: name2.to_string(),
                     logo: logo2.to_string(),
+                    translate_objectives: false,
                     objectives: vec![objective_text],
                     reinforcements: 150,
                 },
@@ -2398,6 +2407,7 @@ impl BattleController {
         let leaving = super::leaving::LeavingFeed::load(&battle_root, &map_id);
         let mut battle = Self::finish_init(
             &battle_root,
+            battle_root == super::instant::content_root(content_dir, family).as_ref(),
             BattleAuthority::InstantAction {
                 request,
                 playlist_index,
@@ -2556,6 +2566,7 @@ impl BattleController {
                 endpoint,
                 graphics,
                 gate,
+                library: played.root == content_dir,
                 played,
             });
         };
@@ -2576,6 +2587,7 @@ impl BattleController {
             endpoint,
             graphics,
             gate,
+            library: played.root == content_dir,
             played,
         })
     }
@@ -2617,6 +2629,7 @@ impl BattleController {
             endpoint,
             graphics,
             gate: _,
+            library,
             played,
         } = prepared;
         let graphics = graphics.ok_or("a battle sat out has no scene")?;
@@ -2660,6 +2673,7 @@ impl BattleController {
         let leaving = super::leaving::LeavingFeed::load(root.as_ref(), &map_id);
         let mut battle = Self::finish_init(
             root.as_ref(),
+            library,
             BattleAuthority::Online {
                 launch,
                 server_name: bfe_desktop::presence::server_name(&server_info.name),
@@ -2703,6 +2717,7 @@ impl BattleController {
     ///   Instant Action and `PLAYER LIST` in Online), and `ChatController`.
     async fn finish_init(
         family_root: &Path,
+        library: bool,
         authority: BattleAuthority,
         mut scene: Scene,
         mut spawn_port: LiveSpawnPort,
@@ -2741,7 +2756,10 @@ impl BattleController {
             };
             spawn_ctrl.view.assets = BattleUiAssets::from_surface(&surface);
         }
-        for (team,objectives) in spawn_port.teams.iter_mut().zip(&scene.spawn_objectives) {team.objectives.clone_from(objectives);}
+        for (team, objectives) in spawn_port.teams.iter_mut().zip(&scene.spawn_objectives) {
+            team.objectives.clone_from(objectives);
+            team.translate_objectives = library && family == GameFamily::Swbf1;
+        }
         spawn_port.post_vehicles=std::mem::take(&mut scene.spawn_vehicles);
         if is_online {
             spawn_port.sync_team_permission(authority.receiver());
@@ -2800,7 +2818,11 @@ impl BattleController {
         let mission_screen = match &authority {
             BattleAuthority::InstantAction { family:GameFamily::Swbf2, map_id, mode, .. }
             | BattleAuthority::Online { family:GameFamily::Swbf2, map_id, mode, .. } =>
-                Some(Box::new(screens::Live::admit(&mut scene, family_root, map_id, mode, &settings.player.profile_name).await?)),
+            {
+                let mut live = screens::Live::admit(&mut scene, family_root, map_id, mode, &settings.player.profile_name).await?;
+                live.screens.catalog.set_mission(library, map_id, mode);
+                Some(Box::new(live))
+            }
             _ => None,
         };
         scene.loading_step().await;
@@ -2993,6 +3015,11 @@ impl BattleController {
         self.height = interface_height(new_size[0] as f64, new_size[1] as f64);
         self.pause_page.blur.resize(new_size)?;
         self.scene.resize(new_size, make_gl)?;
+        let hud = &mut self.scene.bridge.hud_model.fonts;
+        let screen = self.mission_screen.as_mut().map(|screen| &mut screen.art.fonts);
+        for own in hud.iter_mut().chain(screen.into_iter().flatten()).filter_map(|font| font.own.as_mut()) {
+            own.unit = f64::from(new_size[1]) / 768.;
+        }
         if let Some(screen) = &mut self.mission_screen {
             screen.resize_fonts(&mut self.scene.bridge, new_size);
         }
@@ -3668,7 +3695,7 @@ impl BattleController {
         if !self.scene.is_space || !matches!(self.authority, BattleAuthority::InstantAction { .. }) {
             return None;
         }
-        self.mission_screen.as_ref()?.screens.catalog.localized(bfe_battle_ui::battle2::ENTER_VEHICLE)
+        super::text_language::table_words(&self.mission_screen.as_ref()?.screens.catalog, bfe_battle_ui::battle2::ENTER_VEHICLE)
     }
 
     pub(super) fn set_pad_captions(&mut self, captions: [&'static str; 3], hints: Vec<String>) {
@@ -3690,7 +3717,7 @@ impl BattleController {
     fn refresh_flight_caption(&mut self, settings: &AppSettingsStore) {
         let strings = self.scene.online.as_ref().map(|replicas| &replicas.hud.strings);
         let caption = super::control_strings::flight_caption(self.pad_takeoff, self.authority.family(), &settings.interface, |key| {
-            strings?.get(&bfe_content::odf::fnv(key)).map(String::as_str)
+            strings?.get(&bfe_content::odf::fnv(key)).filter(|_| super::text_language::code() == "en").map(String::as_str)
         });
         self.scene.set_flight_hud_key(&caption);
     }
@@ -4167,6 +4194,23 @@ impl BattleController {
         if let Some(playback) = &mut self.playback {
             if playback.leave { return Ok(Some(BattleTransition::QuitToMainMenu)); }
             if let Some(error)=playback.error.take(){return Err(error);}
+        }
+        // A text preference can change independently of the input revision.
+        if self.scene.bridge.hud_model.refresh_captions() {
+            if let BattleAuthority::Online { client, .. } = &mut self.authority {
+                if let Some(next) = client.receiver.next_match.as_mut() { next.refresh_language(); }
+            }
+            for line in &mut self.chat.log.messages {
+                crate::online::chat::relabel(line);
+            }
+            if let Some(online) = self.scene.online.as_mut() {
+                online.hud.refresh_keys(&mut self.scene.bridge);
+                if let Some(live) = &mut self.mission_screen {
+                    live.refresh_language(&online.hud);
+                    live.apply_bindings(&settings.interface);
+                }
+            }
+            self.spawn_answer.render();
         }
         let elapsed_dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         self.frame_seconds += elapsed_dt;
@@ -4819,14 +4863,7 @@ impl BattleController {
             self.page_battle.closed();
         }
         if let BattleAuthority::Online { client, .. } = &mut self.authority {
-            for message in client.receiver.chat.messages.drain(..) {
-                self.chat.log.receive(
-                    message.channel.name(),
-                    &message.name,
-                    &message.text,
-                    self.elapsed_s * 1000.0,
-                );
-            }
+            self.chat.log.append_received(&mut client.receiver.chat, self.elapsed_s * 1000.0);
         }
         // A 2005 battle's end display keeps its own clock, whichever screen is drawn.
         if let (Some(screen), Some(replicas)) = (&mut self.mission_screen, &self.scene.online) {
@@ -4893,6 +4930,7 @@ impl BattleController {
         } else {
             None
         };
+        bfe_text::begin_frame();
         self.scene.bridge.hud_model.batch.track_anchors = eyes.is_some();
         let players = name_tags::players(self, &view, !overlay_active && !mission_entry, eyes.as_ref());
         let tags = players.project(&view, eyes.as_mut());
@@ -5710,9 +5748,7 @@ impl BattleController {
                         if let Err(error) =
                             client.chat(&text, channel == bfe_battle_ui::ChatChannel::Team)
                         {
-                            self.chat
-                                .log
-                                .receive("server", "", &error, self.elapsed_s * 1000.0);
+                            crate::online::chat::notice(&mut self.chat.log, &error, self.elapsed_s * 1000.0);
                         }
                     } else {
                         self.chat.log.receive(

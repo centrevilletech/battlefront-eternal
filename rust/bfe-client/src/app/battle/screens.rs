@@ -8,6 +8,8 @@ mod lettering;
 mod linger;
 pub(in crate::app) use launcher::HeroRow;
 mod live;
+#[cfg(test)]
+mod scripts;
 mod sharp;
 mod view;
 pub use art::ScreenArt;
@@ -16,6 +18,7 @@ pub(super) use live::Live;
 
 use bfe_battle_ui::battle2::{open_for_map, ChatEntry, Phase, Screens};
 use bfe_family::GameFamily;
+use crate::app::text_language::{binding_keys, table_words};
 use std::path::Path;
 
 /// Admission opens only the selected game's resources. The caller owns the released controllers.
@@ -69,9 +72,9 @@ pub(super) fn apply_screen_bindings(screens: &mut Screens, settings: &bfe_interf
     // The game pad's captions stay through a settings change (`set_pad_captions`).
     if screens.pad_hints.is_empty() {
         screens.takeoff_key = crate::app::control_strings::takeoff_caption(GameFamily::Swbf2, settings, |key| {
-            screens.catalog.localized(key)
+            table_words(&screens.catalog, key)
         });
-        screens.hero_keys = hero_key_captions(settings, |key| screens.catalog.localized(key));
+        screens.hero_keys = hero_key_captions(settings, |key| table_words(&screens.catalog, key));
     }
     bind_keyboard_hints(screens, settings);
 }
@@ -107,14 +110,46 @@ fn bind_keyboard_hints(screens: &mut Screens, settings: &bfe_interface::Settings
         [Infantry, Vehicle, Jedi, Starfighter].map(|context| context.bindings(settings));
     let catalog = &screens.catalog;
     let bind = |id: &str, bindings: &std::collections::BTreeMap<String, Vec<String>>, actions: &[(&str, &str)]| {
-        let Some(pattern) = catalog.localized(id) else { return String::new() };
+        let pattern = catalog.localized(id);
         let keys: Vec<_> = actions.iter().map(|&(action, named)| {
             let codes = bindings.get(action).map_or(&[][..], Vec::as_slice);
             codes.iter().find(|code| *code == named).or(codes.first()).map_or_else(
-                String::new, |code| swbf2_key_caption(code, |name| catalog.localized(name)),
+                String::new, |code| binding_keys(&swbf2_key_caption(code, |name| table_words(catalog, name))),
             )
         }).collect();
-        tips::bind(pattern, &keys)
+        if catalog.preferred(id).is_none() && bfe_render::hud_model2::language::active().code() != "en" {
+            let key = keys.first().map_or("", String::as_str);
+            let is = |slot: usize| id == tips::DEFS[slot].text;
+            // Keys held together, after the control's own name: "Sprint: [W] + [SHIFT]".
+            let held = |name: &str, rest: &[String]| format!("{} [{key}] + [{}]",
+                crate::app::text_language::label(crate::app::text_language::caption(name), false), rest.join("] / ["));
+            return match id {
+                _ if is(JETPACK) => bfe_render::say!("Jetpack: [{jump}] twice to activate, [{jump}] again to deactivate.", jump = key),
+                _ if is(SPRINT) => held("SPRINT:", &keys[1..]),
+                _ if is(BOOST) || is(THRUSTERS) => held("BOOST:", &keys[1..2]),
+                _ if is(EVASIVE) => held("EVASIVE MANEUVER:", &keys[1..]),
+                _ if is(FIRE_AND_SWITCH) => bfe_render::say!("[{fire}] or [{second}] to fire and [{next}] or [{other}] to switch weapons.",
+                    fire = key, second = keys[1], next = keys[2], other = keys[3]),
+                _ if is(TARGET) => bfe_render::say!("[{key}] to target an enemy; hold down to deselect.", key = key),
+                _ if is(SABER_ATTACK) => bfe_render::say!("Lightsaber attack: [{key}]", key = key),
+                _ if is(SABER_BLOCK) => bfe_render::say!("Lightsaber block: tap [{key}].", key = key),
+                _ if is(FORCE_JUMP) => bfe_render::say!("Force jump: [{key}] twice.", key = key),
+                _ if is(FORCE_POWERS) => bfe_render::say!("Force powers: [{key}]", key = key),
+                _ if is(PRIMARY_FIRE) => bfe_render::say!("Primary fire: [{key}]", key = key),
+                _ if is(SECONDARY_FIRE) => bfe_render::say!("Secondary fire: [{key}]", key = key),
+                _ if is(LOCK_ON) => bfe_render::say!("Lock-on to or switch targets: [{key}].", key = key),
+                _ if is(CLEAR_TARGETS) => bfe_render::say!("Clear targets: hold down [{key}].", key = key),
+                CHANGE_UNIT => bfe_render::say!("Change unit: [{key}]", key = key),
+                _ if id == tips::DEFS[ENTER_VEHICLE].text => bfe_render::say!("Enter/Exit vehicle: [{key}]", key = key),
+                _ if id == tips::DEFS[ENTER_TURRET].text => bfe_render::say!("Enter/Exit turret: [{key}]", key = key),
+                _ if id == tips::DEFS[TAKE_OFF].text => bfe_render::say!("Take off: [{key}]", key = key),
+                _ if id == tips::DEFS[LAND].text => bfe_render::say!("Land: [{key}]", key = key),
+                _ if id == tips::DEFS[SWITCH_SEATS].text => bfe_render::say!("Switch seats: [{next}] / [{previous}]",
+                    next = key, previous = keys.get(1).map_or("", String::as_str)),
+                _ => pattern.map_or_else(String::new, |pattern| tips::bind(pattern, &keys)),
+            };
+        }
+        pattern.map_or_else(String::new, |pattern| tips::bind(pattern, &keys))
     };
     let use_key = [("presses.use", "KeyE")];
     screens.change_unit_hint = bind(CHANGE_UNIT, &infantry, &use_key);
@@ -154,7 +189,7 @@ pub(super) fn hero_key_captions<'a>(settings: &bfe_interface::Settings, localize
             .iter()
             .find(|code| *code == named)
             .or(codes.first())
-            .map_or_else(String::new, |code| bfe_interface::hotkeys::swbf2_key_caption(code, &localized))
+            .map_or_else(String::new, |code| binding_keys(&bfe_interface::hotkeys::swbf2_key_caption(code, &localized)))
     })
 }
 
@@ -189,6 +224,14 @@ mod tests {
             assert_eq!(screens.change_unit_hint, "Changer [X]");
             assert_eq!(screens.pad_hints, ["Pad"]);
         }
+    }
+
+    #[test]
+    fn a_hint_the_tables_do_not_hold_shows_nothing_rather_than_a_bare_key() {
+        use bfe_battle_ui::battle2::tips::slot::{ENTER_TURRET, TAKE_OFF};
+        let mut screens = Screens::new(Default::default());
+        apply_screen_bindings(&mut screens, &bfe_interface::Settings::new());
+        assert_eq!([&screens.keyboard_hints[TAKE_OFF], &screens.keyboard_hints[ENTER_TURRET], &screens.change_unit_hint], ["", "", ""]);
     }
 
     #[test]
@@ -254,6 +297,31 @@ mod tests {
     }
 
     // Every settings change refreshes the captions after the pad has set its own for the frame.
+    #[test]
+    fn hints_the_files_lack_are_the_catalogues_sentences_with_the_players_keys() {
+        use bfe_battle_ui::battle2::tips::{slot::*, DEFS};
+        let test = concat!(module_path!(), "::hints_the_files_lack_are_the_catalogues_sentences_with_the_players_keys");
+        crate::app::text_language::in_language("pt", test, || {
+            let mut screens = Screens::new(Default::default());
+            // The files' English, which must not show.
+            let english: Vec<_> = DEFS.iter().map(|def| (def.text, "English [E] [E] [E] [E]")).collect();
+            screens.catalog.push_language(english);
+            let mut settings = bfe_interface::Settings::new();
+            bfe_interface::hotkeys::ControlContext::Infantry.rebind(&mut settings, "presses.jump", Some("KeyJ"));
+            apply_screen_bindings(&mut screens, &settings);
+            let hints = &screens.keyboard_hints;
+            let lang = bfe_render::hud_model2::language::active();
+            let firing = lang.lookup("[{fire}] or [{second}] to fire and [{next}] or [{other}] to switch weapons.").unwrap();
+            let word = firing.rsplit(['[', ']']).next().unwrap();
+            assert!(!word.is_empty() && hints[FIRE_AND_SWITCH].ends_with(word), "{}", hints[FIRE_AND_SWITCH]);
+            assert_eq!(hints[JETPACK].matches("[J]").count(), 2, "{}", hints[JETPACK]);
+            for (slot, hint) in hints.iter().enumerate().filter(|(_, hint)| !hint.is_empty()) {
+                assert!(slot == STEER || !hint.contains("English"), "{slot}: {hint}");
+                assert!(!hint.contains("[]") && !hint.contains('{'), "{slot}: {hint}");
+            }
+        });
+    }
+
     #[test]
     fn a_settings_change_keeps_the_pads_captions_until_the_keyboard_is_back() {
         use bfe_interface::hotkeys::ControlContext::Starfighter;

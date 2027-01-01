@@ -83,10 +83,7 @@ pub(super) fn launch(mut command: Command) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        Err(format!(
-            "Could not restart Battlefront Eternal. {}",
-            command.exec()
-        ))
+        Err(format!("Could not restart Battlefront Eternal. {}", command.exec()))
     }
     #[cfg(not(unix))]
     {

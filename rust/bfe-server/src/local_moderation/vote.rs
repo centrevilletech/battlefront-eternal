@@ -68,7 +68,7 @@ impl Ballot {
 
 fn announce(u: &mut UdpGameServer, text: &str) {
     u.broadcast_events(
-        &json!({"type":"chat", "admin":true, "sender":"Server", "text":text, "team":false}),
+        &json!({"type":"chat", "admin":true,"system":true, "sender":"Server", "text":text, "team":false}),
     );
 }
 

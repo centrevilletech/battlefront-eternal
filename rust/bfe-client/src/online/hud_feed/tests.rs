@@ -529,6 +529,13 @@ fn the_model_takes_uppercase_names() {
 }
 
 #[test]
+fn a_player_reads_in_capitals_in_the_2004_feed() {
+    let mut hud = HudModel::new();
+    let id = hud.player_name("Rex_ßi");
+    assert_eq!(String::from_utf16(&hud.texts[id as usize]).unwrap(), "REX_SSI");
+}
+
+#[test]
 fn a_destroyed_post_is_lost_by_the_team_that_held_it() {
     assert_eq!(post_change(Some((2, true)), 2, false, true), Some(("game.infomsg.lost", 2)));
     // Neutralized and destroyed between two summaries.

@@ -199,7 +199,7 @@ impl ShellHost {
             PreparedBackdrop::read_mission(input, map, script.as_deref(), language.as_deref())
         } else {
             let title = self.app.data.maps.iter().find(|m| m.family == family && m.id == map)
-                .map_or("", |m| m.name.as_str());
+                .map_or("", |m| if m.mod_id.is_some() { m.name.as_str() } else { crate::app::text_language::caption(&m.name) });
             PreparedBackdrop::read_online(input, map, language.as_deref(), title)
         }.map_err(|error| format!("2005 loading manifest: {error}"))?;
         let seed = std::time::SystemTime::now()

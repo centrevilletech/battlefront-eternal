@@ -77,6 +77,18 @@ pub(super) fn glyph(font: &Font, ch: char) -> u16 {
         .unwrap_or_default()
 }
 
+/// The units `ch` adds to a line: its own, those of the glyph for a character no face has, or
+/// none for a mark no face has.
+fn units(font: &Font, ch: char) -> ([u16; 2], usize) {
+    let mut own = [0; 2];
+    let count = ch.encode_utf16(&mut own).len();
+    if font.writes(&own[..count], 0) {
+        (own, count)
+    } else {
+        ([glyph(font, ch), 0], usize::from(!bfe_text::joins(ch)))
+    }
+}
+
 struct Line<'a> {
     font: &'a Font,
     chars: [u16; 512],
@@ -98,7 +110,8 @@ impl Write for Line<'_> {
                 continue;
             }
             let space = std::mem::take(&mut self.gap) && ch != ' ' && self.chars[self.len - 1] != glyph(self.font, ' ');
-            if self.len + usize::from(space) >= self.chars.len() {
+            let (code, count) = units(self.font, ch);
+            if self.len + usize::from(space) + count > self.chars.len() {
                 self.discarded += 1 + usize::from(space) + chars.count();
                 break;
             }
@@ -106,8 +119,8 @@ impl Write for Line<'_> {
                 self.chars[self.len] = glyph(self.font, ' ');
                 self.len += 1;
             }
-            self.chars[self.len] = glyph(self.font, ch);
-            self.len += 1;
+            self.chars[self.len..self.len + count].copy_from_slice(&code[..count]);
+            self.len += count;
         }
         Ok(())
     }
@@ -116,7 +129,24 @@ impl Write for Line<'_> {
 impl<'a> Caption<'a> {
     pub(super) fn resolve(self, catalog: &'a Catalog) -> &'a str {
         match self {
-            Self::Key(key) => catalog.localized(key).unwrap_or(key),
+            Self::Key(key) => catalog.localized(key).unwrap_or_else(|| {
+                use bfe_render::hud_model2::captions::caption;
+                let fallback = match key {
+                    "66049aa8" => "Shield",
+                    "af053ed5" => "Land/Takeoff",
+                    "common.vehiclepositions.pilot" => "Pilot",
+                    "common.vehiclepositions.copilot" => "Copilot",
+                    "common.vehiclepositions.gunner" => "Main Gunner",
+                    "common.vehiclepositions.bomber" => "Bombardier",
+                    "common.vehiclepositions.leftturret" => "Left Turret",
+                    "common.vehiclepositions.rightturret" => "Right Turret",
+                    "common.vehiclepositions.passenger" => "Passenger",
+                    "ifs.controls.General.Land_Takeoff" => "Land/Takeoff",
+                    "game.tooltips.leaving_battlefield" => "Leaving Battlefield",
+                    _ => key,
+                };
+                caption(fallback)
+            }),
             Self::Literal(text) => text,
         }
     }
@@ -147,7 +177,7 @@ impl PixelGrid {
         // Round each glyph's position independently, keeping the measured line width,
         // wrapping and alignment. Equal glyphs always cover the same number of pixels.
         let mut layer = |offset: f64, tint| {
-            font.layout(at, text, setting.align, TEXT_SCALE * setting.scale, setting.spacing, |g, r| {
+            font.layout(at, text, setting.align, TEXT_SCALE * setting.scale, setting.spacing, self.unit, |g, r| {
                 let [x, y] = self.snap([r[0], r[1]]);
                 let w = ((r[2] - r[0]) * self.unit).round().max(1.) / self.unit;
                 let h = ((r[3] - r[1]) * self.unit).round().max(1.) / self.unit;
@@ -484,8 +514,12 @@ impl<'a> Painter<'a> {
     /// border on every side, in nine pieces whose edges are the border wide and take as many
     /// of the picture's pixels.
     pub fn bordered(&mut self, w: &Widget, color: Color) {
+        self.bordered_at(w, w.rect, color);
+    }
+
+    pub(super) fn bordered_at(&mut self, w: &Widget, rect: [f64; 4], color: Color) {
         let texture = self.art(&w.bitmap);
-        let [x, y, width, height] = w.rect;
+        let [x, y, width, height] = rect;
         if texture == 0 || width <= 0. || height <= 0. {
             return;
         }
@@ -712,6 +746,8 @@ impl<'a> Painter<'a> {
             0
         };
         let space = glyph(font, ' ');
+        let mut breaks = [false; 512];
+        bfe_text::breaks(text, &mut breaks);
         // Keep multi-word button names such as [MOUSE WHEEL UP] together
         // when a headset reflows a prompt. Use the ordinary character
         // fallback when even a full line is too narrow for the binding.
@@ -744,8 +780,9 @@ impl<'a> Painter<'a> {
             let mut in_button = false;
             // The run's width as the font measures it: each glyph's rounded advance and spacing.
             let mut run_width = 0.;
+            let mut reader = font.reader(text);
             for i in start + 1..=text.len() {
-                run_width += font.width(&text[i - 1..i], scale, spacing);
+                run_width += reader.step(i - 1, scale, spacing);
                 if run_width > width {
                     fit = i - 1;
                     break;
@@ -757,7 +794,7 @@ impl<'a> Painter<'a> {
                         in_button = false;
                     }
                 }
-                if i < text.len() && text[i] == space && !in_button {
+                if i < text.len() && (text[i] == space || breaks[i]) && !in_button {
                     last_space = Some(i);
                 }
                 end = i;
@@ -817,6 +854,14 @@ mod line_tests {
     use bfe_render::interface::Glyph;
 
     #[test]
+    fn a_notice_the_tables_do_not_know_stays_as_the_script_wrote_it() {
+        let catalog = Catalog::default();
+        for text in ["Hold the line. Help is near.", "level.yard.goal", "deadbeef", "Turret limit reached"] {
+            assert_eq!(Caption::Key(text).resolve(&catalog), text);
+        }
+    }
+
+    #[test]
     fn a_name_ending_in_a_line_end_draws_no_marks() {
         let mut font = Font::default();
         for ch in "Torpedo? ".chars() {
@@ -836,6 +881,9 @@ mod line_tests {
 
 /// At 1080p one bitmap pixel of the original large face occupies one screen pixel.
 pub const CAPTION_SCALE: f64 = 768. / 1080.;
+pub(super) const CAPTION_GLYPHS: usize = 240;
+/// How far a translated hint may shrink to keep to its two lines.
+const HINT_SIZES: [f64; 5] = [1., 0.92, 0.84, 0.77, 0.7];
 
 fn hint_break(chars: &[u16], font: &bfe_render::interface::Font, scale: f64, spacing: f64, width: f64) -> Option<usize> {
     let total = font.width(chars, scale, spacing);
@@ -846,12 +894,16 @@ fn hint_break(chars: &[u16], font: &bfe_render::interface::Font, scale: f64, spa
         let mut longest = width;
         let mut binding = false;
         let mut used: f64 = 0.;
+        let mut breaks = [false; CAPTION_GLYPHS];
+        bfe_text::breaks(chars, &mut breaks);
+        let mut reader = font.reader(chars);
         for (i, &ch) in chars.iter().enumerate() {
-            let advance = (font.glyphs[&ch].advance * scale).round() + spacing;
+            let advance = reader.step(i, scale, spacing);
             if ch == u16::from(b'[') { binding = true; }
             if ch == u16::from(b']') { binding = false; }
-            if ch == u16::from(b' ') && !binding {
-                let length = used.max(total - used - advance);
+            let space = ch == u16::from(b' ');
+            if (space || breaks[i]) && !binding {
+                let length = used.max(total - used - if space { advance } else { 0. });
                 if length <= longest {
                     longest = length;
                     best = Some(i);
@@ -860,6 +912,39 @@ fn hint_break(chars: &[u16], font: &bfe_render::interface::Font, scale: f64, spa
             used += advance;
         }
         best
+    }
+}
+
+/// The hint box fades out at both ends. A translated hint keeps to this middle share of its width.
+pub(super) const HINT_DARK: f64 = 0.9;
+
+/// Space between the letters of a hint, in its bitmap pixels.
+const HINT_SPACING: f64 = 1.65;
+
+/// The first of `sizes` at which `chars` fit two lines of `width`: where they break, and the scale.
+fn hint_size(chars: &[u16], font: &bfe_render::interface::Font, scale: f64, width: f64, sizes: &[f64]) -> Option<(usize, f64)> {
+    sizes.iter().find_map(|size| {
+        let scale = scale * size;
+        hint_break(chars, font, scale, scale * HINT_SPACING, width).map(|split| (split, scale))
+    })
+}
+
+#[test]
+fn a_long_hint_shrinks_to_two_lines_and_english_keeps_its_size() {
+    use bfe_render::interface::{Font, Glyph};
+    let mut font = Font::default();
+    let text: Vec<_> = "[BOTÃO ESQ. DO MOUSE] ou [BOTÃO DIR.] para atirar".encode_utf16().collect();
+    for &code in &text {
+        font.glyphs.insert(code, Glyph { page: 0, advance: 1., bounds: [0.; 4], uv: [0.; 4] });
+    }
+    let whole = font.width(&text, 1., HINT_SPACING);
+    assert_eq!(hint_size(&text, &font, 1., whole, &HINT_SIZES), Some((text.len(), 1.)));
+    let narrow = whole * 0.47;
+    assert_eq!(hint_size(&text, &font, 1., narrow, &HINT_SIZES[..1]), None);
+    let (split, scale) = hint_size(&text, &font, 1., narrow, &HINT_SIZES).unwrap();
+    assert!((0.7..1.).contains(&scale));
+    for line in [&text[..split], &text[split + 1..]] {
+        assert!(font.width(line, scale, scale * HINT_SPACING) <= narrow + 1e-6);
     }
 }
 
@@ -882,13 +967,14 @@ fn control_hints_wrap_outside_bindings_or_fall_back() {
 /// Only a hint has a wrapping width. Never split a bracketed key name.
 /// Use the larger cut of the original game font for complete words instead of
 /// stretching four-pixel lowercase letters. Keep the authored layout as fallback.
+/// Without a colour it only tells whether the text fits, and keeps its break and scale in `fit`
+/// for the call that draws the same text.
 pub(super) fn native_caption(
-    p: &mut Painter<'_>, w: &Widget, color: Color, text: Arguments<'_>, wrap: Option<f64>,
+    p: &mut Painter<'_>, w: &Widget, color: Option<Color>, text: Arguments<'_>, wrap: Option<f64>, fit: &mut Option<(usize, f64)>,
 ) -> bool {
     if w.align != 2 || !w.shadow || font_role(&w.font) != crate::surface::FONT_TINY {
         return false;
     }
-    const CAPTION_GLYPHS: usize = 160;
     let grid = p.grid();
     let center = if wrap.is_some() {
         [w.at[0] + w.text_box[0] * 0.5, w.at[1] + w.text_box[1] * 0.5]
@@ -910,20 +996,24 @@ pub(super) fn native_caption(
     let mut hint = Hint([0; CAPTION_GLYPHS], 0);
     if hint.write_fmt(text).is_err() { return false; }
     let chars = &hint.0[..hint.1];
-    if chars.len() > p.glyph_limit || chars.iter().any(|c| !font.glyphs.contains_key(c)) || batch.count + chars.len() * 2 > p.limit {
+    if chars.len() > p.glyph_limit || (0..chars.len()).any(|i| !font.writes(chars, i)) || batch.count + chars.len() * 2 > p.limit {
         return false;
     }
-    let scale = p.unit * CAPTION_SCALE;
-    let spacing = scale * 1.65;
-    let width = wrap.unwrap_or(f64::INFINITY) * p.unit;
-    let Some(split) = hint_break(chars, font, scale, spacing, width) else { return false };
+    if fit.is_none() {
+        let (sizes, share) = if bfe_render::hud_model2::language::active().code() == "en" { (&HINT_SIZES[..1], 1.) } else { (&HINT_SIZES[..], HINT_DARK) };
+        *fit = hint_size(chars, font, p.unit * CAPTION_SCALE, wrap.unwrap_or(f64::INFINITY) * p.unit * share, sizes);
+    }
+    let Some((split, scale)) = *fit else { return false };
+    let Some(color) = color else { return true };
+    let spacing = scale * HINT_SPACING;
     let step = (p.unit * 15.5).round();
-    let lines = [&chars[..split], chars.get(split + 1..).unwrap_or_default()];
+    let rest = &chars[split..];
+    let lines = [&chars[..split], rest.strip_prefix(&[u16::from(b' ')]).unwrap_or(rest)];
     let mid = if split == chars.len() { 0. } else { step * 0.5 };
     for (i, run) in lines.iter().enumerate() {
         let baseline = i as f64 * step - mid - font.caps_middle() * scale;
         for (offset, tint) in [(1., [0., 0., 0., color[3]]), (0., color)] {
-            font.layout([0., baseline], run, 2, scale, spacing, |g, r| {
+            font.layout([0., baseline], run, 2, scale, spacing, 1., |g, r| {
                 let [x, y] = grid.snap([center[0] + (r[0] + offset) / p.unit, center[1] + (r[1] + offset) / p.unit]);
                 batch.quad(p.matrix, [x, y, x + (r[2] - r[0]) / p.unit, y + (r[3] - r[1]) / p.unit],
                            g.page, g.uv, tint, 0., 0);

@@ -1,5 +1,5 @@
 //! The desktop library reads finished files when opened or refreshed.
-use super::{replays, settings::AppSettingsStore, shell::ShellTransition};
+use super::{text_language::caption, replays, settings::AppSettingsStore, shell::ShellTransition};
 use bfe_family::GameFamily;
 use bfe_storage::replay::{Source, Tape, EXTENSION};
 use bfe_transport::layout::network_contract;
@@ -29,20 +29,23 @@ impl Entry {
         };
         let tape = match Tape::open(&path) {
             Ok(t) => t,
-            Err(e) => return unreadable(e.to_string()),
+            Err(e) => {
+                let reason = e.to_string();
+                return unreadable(if e.kind() == io::ErrorKind::InvalidData { caption(&reason).to_owned() } else { reason });
+            }
         };
         let h = &tape.header;
         let Some(family) = GameFamily::parse(&h.family) else {
-            return unreadable("Unknown game.".into());
+            return unreadable(caption("Unknown game.").into());
         };
         if !replays::valid_map(&h.map) {
-            return unreadable("Invalid replay map.".into());
+            return unreadable(caption("Invalid replay map.").into());
         }
         let map = match family {
             GameFamily::Swbf1 => bfe_family::swbf1::map_title(&h.map),
             GameFamily::Swbf2 => bfe_family::swbf2::map_title(&h.map),
         }
-        .unwrap_or(&h.map);
+        .map(caption).unwrap_or(&h.map);
         let (source, mode) = match h.source {
             Source::InstantAction => ("Instant Action", h.setup.pointer("/options/mode")),
             Source::Server => ("Server recording", h.setup.get("mode")),
@@ -55,10 +58,10 @@ impl Entry {
             Some(mode) => format!(
                 "{map}   {}",
                 match mode {
-                    "conquest" => "Conquest",
-                    "eli" => "Hero Assault",
-                    "ass" => "Space Assault",
-                    _ => bfe_family::swbf2::mode_name(mode).unwrap_or(mode),
+                    "conquest" => caption("Conquest"),
+                    "eli" => caption("Hero Assault"),
+                    "ass" => caption("Space Assault"),
+                    _ => bfe_family::swbf2::mode_name(mode).map(caption).unwrap_or(mode),
                 }
             ),
             None => map.into(),
@@ -86,7 +89,9 @@ impl Entry {
         } else {
             None
         };
-        let detail = match reason {
+        let game = caption(game);
+        let source = caption(source);
+        let detail = match reason.map(caption) {
             Some(reason) => format!("{game}   /   {source}   /   {reason}"),
             None => format!("{game}   /   {source}   /   {name}"),
         };
@@ -151,7 +156,7 @@ impl Browser {
                 self.entries = entries;
                 self.note.clear();
             }
-            Err(e) => self.note = format!("Cannot read the recordings folder. {e}"),
+            Err(e) => self.note = say!("Cannot read the recordings folder. {error}", error = e),
         }
         self.page = self.page.min(self.entries.len().saturating_sub(1) / PAGE);
         self.selected = self.selected.min(self.shown().len() + 4);
@@ -245,6 +250,44 @@ impl Browser {
 mod tests {
     use super::*;
     use bfe_storage::replay::{Header, Recorder};
+    #[test]
+    fn recording_sources_and_modes_are_translated_but_file_names_are_not() {
+        crate::app::text_language::in_german(|| {
+            let dir = std::env::temp_dir().join(format!("replay-caption-{}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            let header = Header {
+                source: Source::Client, family: "swbf1".into(), map: "yard".into(), query: "?map=yard".into(),
+                simulation: network_contract::SIMULATION.into(), protocol: network_contract::PROTOCOL as u32,
+                fingerprint: String::new(), tick_rate: 60, setup: serde_json::json!({"mode":"conquest","scores_only":true}),
+            };
+            let mut file = Recorder::create(&dir, &header).unwrap();
+            file.segment(0, true).unwrap();
+            file.record(0, 1, &[]).unwrap();
+            file.finish(3600).unwrap();
+            let path = dir.join("SPACE.bfereplay");
+            fs::rename(fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path(), &path).unwrap();
+            let entry = Entry::load(path, None);
+            fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(entry.title, "yard   Eroberung");
+            assert_eq!(entry.detail, "Battlefront (2004)   /   Öffentliche Punktetafel   /   SPACE");
+        });
+    }
+
+    #[test]
+    fn an_unrecognized_replay_keeps_its_name_and_explains_the_problem() {
+        crate::app::text_language::in_german(|| {
+            let dir = std::env::temp_dir().join(format!("replay-error-{}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("SPACE. {name}.bfereplay");
+            fs::write(&path, b"notatape").unwrap();
+            let entry = Entry::load(path, None);
+            fs::remove_dir_all(dir).unwrap();
+            assert_eq!(entry.title, "SPACE. {name}");
+            assert!(!entry.available);
+            assert_eq!(entry.detail, "Unbekannte Wiederholungsdatei.");
+        });
+    }
+
     #[test]
     fn library_lists_finished_files_and_keeps_the_recording_choice() {
         let dir = std::env::temp_dir().join(format!("bfe-replay-library-{}", std::process::id()));

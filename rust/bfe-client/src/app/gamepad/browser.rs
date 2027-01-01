@@ -1,5 +1,7 @@
 //! A controller-operated picker for the same preparation and transfer requests as the OS dialog.
 use super::Key;
+use super::super::{folder_dialog::EXPORT_NAME, text_language::{caption, told}};
+use bfe_render::say;
 use std::{
     ffi::OsStr,
     path::PathBuf,
@@ -125,7 +127,7 @@ impl Browser {
             self.confirm_replace = false;
             if key == Key::South {
                 let _ = self.answer.send(Ok(Some(
-                    self.dir.join(super::super::folder_dialog::EXPORT_NAME),
+                    self.dir.join(EXPORT_NAME),
                 )));
                 return true;
             }
@@ -145,7 +147,7 @@ impl Browser {
             Key::South | Key::Right if self.row + 1 == top => self.up(),
             Key::South if self.row < top => {
                 let path = if self.purpose == Purpose::Export {
-                    self.dir.join(super::super::folder_dialog::EXPORT_NAME)
+                    self.dir.join(EXPORT_NAME)
                 } else {
                     self.dir.clone()
                 };
@@ -172,22 +174,19 @@ impl Browser {
     }
 
     pub fn title(&self) -> &'static str {
-        match self.purpose {
+        caption(match self.purpose {
             Purpose::Folder => "Choose game folder",
             Purpose::Import => "Import prepared content",
             Purpose::Export => "Export prepared content",
-        }
+        })
     }
 
     pub fn text(&self, confirm: &str, back: &str) -> String {
         if !self.message.is_empty() {
-            return format!("{}\n\n{confirm} Continue", self.message);
+            return format!("{}\n\n{}", told(&self.message), say!("{confirm} Continue", confirm));
         }
         if self.confirm_replace {
-            return format!(
-                "Replace {} in this folder?\n\n{confirm} Replace    {back} Cancel",
-                super::super::folder_dialog::EXPORT_NAME
-            );
+            return say!("Replace {file} in this folder?\n\n{confirm} Replace    {back} Cancel", file = EXPORT_NAME, confirm, back);
         }
         let top = self.top();
         let mut out = format!("{}\n", self.dir.display());
@@ -195,13 +194,13 @@ impl Browser {
         for i in first..(first + 6).min(top + self.entries.len()) {
             out.push_str(if i == self.row { "\n▶ " } else { "\n   " });
             if i + 1 == top {
-                out.push_str("Parent folder");
+                out.push_str(caption("Parent folder"));
             } else if i < top {
-                out.push_str(if self.purpose == Purpose::Folder {
+                out.push_str(caption(if self.purpose == Purpose::Folder {
                     "Use this folder"
                 } else {
                     "Save export here"
-                });
+                }));
             } else {
                 let (p, folder) = &self.entries[i - top];
                 out.push_str(&p.file_name().unwrap_or(p.as_os_str()).to_string_lossy());
@@ -222,7 +221,7 @@ mod tests {
     fn an_export_requires_confirmation_to_replace_and_back_keeps_the_existing_file() {
         let dir = std::env::temp_dir().join(format!("bfe-pad-export-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(super::super::super::folder_dialog::EXPORT_NAME);
+        let path = dir.join(EXPORT_NAME);
         std::fs::write(&path, b"existing").unwrap();
         let (mut picker, rx) = Browser::open(Purpose::Export, dir.clone(), String::new());
         assert!(!picker.press(Key::South));

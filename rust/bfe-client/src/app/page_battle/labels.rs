@@ -6,41 +6,16 @@ use bfe_battle_ui::spawn::{
     place_map_labels, MapLabel, MapLabels, MapPost, MapProjection, MapView, SpawnMapMetrics, SpawnPostEntry,
 };
 use bfe_shell::page::SpawnLayout;
-use std::sync::OnceLock;
 
-/// The labels' face (battle.slint), as the boxes are measured.
-fn face() -> Option<&'static fontdue::Font> {
-    static FACE: OnceLock<Option<fontdue::Font>> = OnceLock::new();
-    FACE.get_or_init(|| {
-        fontdue::Font::from_bytes(
-            include_bytes!("../../../assets/fonts/saira-500.ttf").as_slice(),
-            fontdue::FontSettings::default(),
-        )
-        .ok()
-    })
-    .as_ref()
-}
-
-/// A label's width in font sizes, letter spacing included. A letter the face
-/// does not have is drawn by another font and is given a whole em.
+/// A label's width in font sizes, letter spacing included, in the labels' face (battle.slint).
 pub(super) fn measure(text: &str) -> f64 {
-    text.chars()
-        .map(|c| {
-            let advance = match face() {
-                Some(face) if face.lookup_glyph_index(c) != 0 => {
-                    f64::from(face.metrics(c, 100.).advance_width) / 100.
-                }
-                _ => 1.,
-            };
-            advance + TRACKING
-        })
-        .sum()
+    bfe_text::width(text, 500, TRACKING)
 }
 
 /// The name a post's label shows: never the post's system name (post_names
 /// gives every post a name).
 fn caption(post: &SpawnPostEntry) -> String {
-    super::super::text_language::caption(&post.display_name.trim().to_uppercase()).to_owned()
+    bfe_render::hud_model2::message::uppercase(&bfe_render::hud_model2::captions::post_name(post.display_name.trim()))
 }
 
 /// A post off the map stands this far out on the disc, towards where it is.
@@ -121,6 +96,7 @@ pub(crate) struct LiveLabel {
 
 /// A post as the labels last saw it.
 struct Seen {
+    source: String,
     name: String,
     caption: String,
     /// Where it stands on the disc now: a walker post moves.
@@ -131,6 +107,7 @@ struct Seen {
 /// class windows and the rest of the layout move neither.
 #[derive(Clone, Copy, PartialEq)]
 struct Frame {
+    language: usize,
     /// Window, look and font: a change of these sets the labels afresh.
     window: [f64; 4],
     /// The slots the camera fits the disc by.
@@ -141,6 +118,7 @@ impl Frame {
     fn of(layout: SpawnLayout, look: usize, metrics: SpawnMapMetrics) -> Self {
         let ([a, b, c, d], [e, f, g, h]) = (layout.map, layout.figure);
         Self {
+            language: bfe_render::hud_model2::language::active().index(),
             window: [layout.width, layout.height, look as f64, metrics.label_font_logical],
             slots: [a, b, c, d, e, f, g, h, layout.center],
         }
@@ -190,7 +168,7 @@ impl Labels {
         let frame = Frame::of(layout, look, metrics);
         let was = self.placed_for.map(|(frame, _)| frame);
         let names_same = self.posts.len() == posts.len()
-            && self.posts.iter().zip(posts).all(|(seen, post)| seen.name == post.name && seen.caption == caption(post));
+            && self.posts.iter().zip(posts).all(|(seen, post)| seen.name == post.name && seen.source == post.display_name);
         if was == Some(frame) && names_same {
             for (seen, post) in self.posts.iter_mut().zip(posts) {
                 seen.at = on_disc(post.position, projection);
@@ -198,7 +176,7 @@ impl Labels {
         } else {
             let seen: Vec<Seen> = posts
                 .iter()
-                .map(|p| Seen { name: p.name.clone(), caption: caption(p), at: on_disc(p.position, projection) })
+                .map(|p| Seen { source: p.display_name.clone(), name: p.name.clone(), caption: caption(p), at: on_disc(p.position, projection) })
                 .collect();
             let now = span(rig, rig.rest(), layout);
             // The labels that may stay, their places grown or shrunk with the disc.

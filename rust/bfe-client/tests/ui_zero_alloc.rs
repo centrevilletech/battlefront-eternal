@@ -8,7 +8,7 @@ use bfe_family::GameFamily;
 use bfe_online::browser::{
     compatible, row_tag, FilterUpdate, ServerBrowser, ServerBrowserService, ServerContract, ServerEntry,
 };
-use bfe_render::hud_model2::{catalog::Catalog, Layout};
+use bfe_render::hud_model2::{catalog::Catalog, language, Layout};
 use bfe_shell::data::ShellMap;
 use bfe_test_alloc::Counting;
 use std::hint::black_box;
@@ -98,6 +98,11 @@ fn chat_beside_a_burst_of_kills_costs_no_allocation_per_frame() {
         br#"{"file":"1playerhud","entries":[{"name":"MultilineText","values":["notes"],"children":[
             {"name":"position","values":[10,60]},{"name":"Rect","values":[500,150]},{"name":"NumLines","values":[8]},
             {"name":"EventText","values":["player1.message"]}]},
+            {"name":"BorderedBox","values":["strip"],"children":[
+                {"name":"Rect","values":[220,36,"Center","Center"]},
+                {"name":"text","values":["hint"],"children":[
+                    {"name":"TextBox","values":[0.2,0.05]},{"name":"TextBreak","values":["Word"]},
+                    {"name":"EventText","values":["player1.tooltips"]}]}]},
             {"name":"group","values":["player1jetpackbar"],"children":[{"name":"position","values":[4,280]},
             {"name":"BarBitmap","values":["fuel"],"children":[{"name":"EventValue","values":["player1.jetFuelFraction"]},
             {"name":"BitmapRect","values":[15,186]}]}]}]}"#
@@ -118,14 +123,22 @@ fn chat_beside_a_burst_of_kills_costs_no_allocation_per_frame() {
                 Message::Chat { sender: Some(&name), text: &long }
             } else if sequence < 7 {
                 Message::Chat { sender: Some("Cedar"), text: "hold the ford until the others are back" }
+            } else if sequence % 5 == 0 {
+                Message::Notice(Caption::Key("TIME BOMB"))
             } else {
-                Message::Kill { killer: "Kestrel", victim: "Wren", weapon: "", weapon_name: None }
+                Message::Kill { killer: if sequence % 3 == 0 { "" } else { "Kestrel" }, victim: "Wren", weapon: "", weapon_name: Some("TIME BOMB") }
             },
         })
         .collect();
     let team = |id| Team { id, name: Caption::Literal("Cedar"), icon: "", score: 0, target: None, reinforcements: None, show_score: false, bleed: 0. };
     let view = BattleView {
         events: &events,
+        // Force the expanded bordered strip when the language changes.
+        body: Some(Body {
+            subject: Subject::default(), role: Role::Trooper, health: Gauge::default(), stamina: Gauge::default(),
+            exhausted: false, blocking: false, map: [Sample::steady(0.5); 2], yaw: Sample::default(), slots: [None; 2], reticle: "",
+        }),
+        enter_prompt: Some(Caption::Literal(&long)),
         ..BattleView::for_hero_assault(400, Phase::Playing, (4, 1), Caption::Literal("Marsh"), "", [team(1), team(2)])
     };
     for (enhanced, tracked) in [(false, false), (false, true), (true, false), (true, true)] {
@@ -135,8 +148,12 @@ fn chat_beside_a_burst_of_kills_costs_no_allocation_per_frame() {
             surface.batch.begin();
             screens.draw(&mut surface, black_box(&view), [1280., 720.], 0.5);
         };
-        frame();
-        assert_eq!(counted(frame), 0, "enhanced {enhanced}, headset {tracked}");
+        // A language chosen during the battle may cost its first frame only.
+        for code in ["en", "fr", "de", "en"] {
+            language::preview(language::available().find(|l| l.code() == code).unwrap());
+            frame();
+            assert_eq!(counted(&mut frame), 0, "{code}, enhanced {enhanced}, headset {tracked}");
+        }
         assert!(surface.batch.count > 50);
     }
 }

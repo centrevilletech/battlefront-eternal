@@ -36,6 +36,7 @@ fn team_relation(relation: f64) -> AimRelation {
 
 pub(super) struct Names {
     profile: String,
+    post_lines: std::cell::RefCell<Vec<(u32, u32, String)>>,
     classes: std::collections::BTreeMap<u16, String>,
     buildings: Vec<String>,
     /// Localized class captions for bots playing heroes.
@@ -45,6 +46,12 @@ pub(super) struct Names {
 }
 
 impl Names {
+    pub(super) fn relabel(&mut self, hud: &crate::online::hud::Hud, catalog: &bfe_render::hud_model2::catalog::Catalog) {
+        let bots = std::mem::take(&mut self.bots);
+        *self = Self::new(&self.profile, &hud.class_meta, &hud.building_classes, catalog);
+        self.bots = bots;
+    }
+
     pub(super) fn new(
         profile: &str,
         classes: &[crate::online::hud::HudClassMeta],
@@ -53,7 +60,7 @@ impl Names {
     ) -> Self {
         let localized = |c: &crate::online::hud::HudClassMeta| {
             let key = format!("entity.{}", c.class_name.replacen('_', ".", 1));
-            catalog.localized(&key).unwrap_or(&c.display_name).to_owned()
+            catalog.localized(&key).unwrap_or_else(|| bfe_render::hud_model2::captions::caption(&c.display_name)).to_owned()
         };
         let heroes = classes.iter().filter(|c| c.class_name.contains("_hero_")).map(localized).collect();
         let classes = classes.iter()
@@ -63,7 +70,7 @@ impl Names {
             let key = format!("entity.{}", class.replacen('_', ".", 1));
             catalog.localized(&key).unwrap_or_default().to_owned()
         }).collect();
-        Self { profile: profile.to_owned(), classes, buildings, heroes, bots: Default::default() }
+        Self { profile: profile.to_owned(), classes, buildings, heroes, bots: Default::default(), post_lines: Default::default() }
     }
 
     pub(super) fn remember(&mut self, slot: usize, human: bool, wire: &str) {
@@ -239,6 +246,11 @@ pub(super) fn apply_scores(port: &mut bfe_battle_ui::scoreboard::WorldScoreboard
             character.points = row.score;
         }
     }
+}
+
+/// A hand weapon's name in the chosen language, as the spawn screen has it.
+fn weapon_name(slot: &mission::Slot) -> Caption<'_> {
+    Caption::Literal(bfe_render::hud_model2::captions::caption(slot.name.as_str()))
 }
 
 /// Choose each slot's icon key from the observed weapon (`HUDTag`/`HUDModel`/class),
@@ -458,7 +470,7 @@ pub(super) fn observed<R>(
                     };
                     Slot {
                         kind,
-                        name: Caption::Literal(s.name.as_str()),
+                        name: weapon_name(s),
                         icon: slot_icons[i],
                         rounds: s.rounds,
                         reserve: s.reserve,
@@ -643,7 +655,7 @@ pub(super) fn observed<R>(
             System {
                 subject: Subject { id: s.state.index.into(), generation: 0 },
                 team: s.state.team,
-                name: Caption::Literal(s.name.as_str()),
+                name: Caption::Literal(bfe_render::hud_model2::captions::caption(s.name.as_str())),
                 icon,
                 hull: gauge(health, health, most),
                 shield: s.state.shield.map(|[charge, capacity]| gauge(charge, charge, capacity)),
@@ -681,14 +693,14 @@ pub(super) fn observed<R>(
     };
     // Command posts changing hands, in the language's own words with the team's
     // name and the post's ("CIS captured the Medical Bay").
-    let post_lines: SmallVec<[(u32, u32, String); 8]> = hud
-        .post_changes
-        .iter()
-        .map(|change| {
+    let mut post_lines = names.post_lines.borrow_mut();
+    if post_lines.last().map(|line| line.0) != hud.post_changes.last().map(|change| change.sequence) {
+        post_lines.clear();
+        post_lines.extend(hud.post_changes.iter().map(|change| {
             let team = usize::from(change.team).checked_sub(1).and_then(|i| team_labels.get(i)).map_or("", String::as_str);
             (change.sequence, change.tick, crate::online::hud::post_change_line(&hud.strings, change, team))
-        })
-        .collect();
+        }));
+    }
     let mut events = collect_notice_events(
         &observed.notices,
         local.map(|(slot, _)| slot),
@@ -990,7 +1002,7 @@ pub(super) fn space_target<'a>(
             let placed = bfe_sim::wire::mission::Placed::Building(u16::try_from(building).ok()?);
             let system = systems.iter().find(|s| s.state.placed == placed);
             let label = names.buildings.get(building).map(String::as_str).filter(|name| !name.is_empty())
-                .or_else(|| system.map(|s| s.name.as_str()))?;
+                .or_else(|| system.map(|s| bfe_render::hud_model2::captions::caption(s.name.as_str())))?;
             let shown = hud.building_target(frame, building, system.map(|s| &s.state))
                 .or_else(|| hud.gun_target(receiver, building).filter(|_| system.is_none()))?;
             Some(Target {
@@ -1064,7 +1076,7 @@ fn seat_slot<'a>(loadout: &'a Loadout, weapon: SeatWeapon, changed: u32, enhance
     };
     Slot {
         kind: if loadout.power { SlotKind::Power } else { SlotKind::Weapon },
-        name: Caption::Literal(loadout.name.as_str()),
+        name: Caption::Literal(bfe_render::hud_model2::captions::caption(&loadout.name)),
         icon: loadout.icon.as_str(),
         changed_at: Some(changed),
         rounds: count(weapon.clip),
@@ -1297,7 +1309,7 @@ mod tests {
             buildings: Vec::new(),
             classes: [(3, "Birch".into()), (9, "Elm".into())].into(),
             heroes: Vec::new(),
-            bots: Default::default(),
+            bots: Default::default(), post_lines: Default::default(),
         };
         let bot = mission::Participant { slot: 4, human: false, class: Some(3) };
         let unspawned_bot = mission::Participant { slot: 5, human: false, class: None };
@@ -1323,7 +1335,7 @@ mod tests {
             buildings: Vec::new(),
             classes: [(3, "Birch".into()), (9, "Warden".into()), (10, "Knight".into())].into(),
             heroes: vec!["Warden".into(), "Knight".into()],
-            bots: Default::default(),
+            bots: Default::default(), post_lines: Default::default(),
         };
         // Join mid-round. A connected player is already a hero, with no name history.
         let mut receiver = Receiver::new(serde_json::Value::Null);
@@ -1355,7 +1367,7 @@ mod tests {
             buildings: Vec::new(),
             classes: [(3, "Birch".into()), (9, "Warden".into())].into(),
             heroes: vec!["Warden".into()],
-            bots: Default::default(),
+            bots: Default::default(), post_lines: Default::default(),
         };
         let bot = |slot, class| mission::Participant { slot, human: false, class: Some(class) };
         names.remember(4, false, "DX 178");
@@ -1403,6 +1415,7 @@ mod tests {
         let fonts = std::array::from_fn(|_| bfe_render::interface::Font {
             height: 12.,
             glyphs: Default::default(),
+            own: None,
         });
         let mut art = super::super::ScreenArt::load(&Catalog::default(), fonts, 1, |_| unreachable!()).unwrap();
         art.insert("mesh.imp_weap_inf_rifle".into(), (10, 128, 55));
@@ -1539,13 +1552,31 @@ mod tests {
     }
 
     #[test]
+    fn a_weapon_in_hand_has_its_name_in_the_chosen_language() {
+        use crate::local::mission_view::label;
+        let test = concat!(module_path!(), "::a_weapon_in_hand_has_its_name_in_the_chosen_language");
+        crate::app::text_language::in_language("pt", test, || {
+            for name in ["Thermal Detonator", "Blaster Rifle"] {
+                let slot = mission::Slot {
+                    id: 1, name: label(name), base: label("grenade"), power: false, icon: label(""), icon_fallback: label(""),
+                    reticle: label(""), rounds: None, reserve: None, charge: None, changed: 0, ready: None, clip: None,
+                    heat: None, overheated: false, refire: None,
+                };
+                let Caption::Literal(shown) = weapon_name(&slot) else { panic!("a name, not a key") };
+                assert_eq!(Some(shown), bfe_render::hud_model2::language::active().lookup(name));
+                assert_ne!(shown, name);
+            }
+        });
+    }
+
+    #[test]
     fn own_kills_only_hides_bot_ai_hero_and_other_human_kills_while_keeping_own_and_notices() {
         let names = Names {
             profile: "Juniper".into(),
             buildings: Vec::new(),
             classes: [(1, "Trooper".into()), (2, "Droid".into()), (9, "Obi-Wan".into()), (10, "Maul".into())].into(),
             heroes: vec!["Obi-Wan".into(), "Maul".into()],
-            bots: Default::default(),
+            bots: Default::default(), post_lines: Default::default(),
         };
         let me = mission::Participant { slot: 0, human: true, class: Some(1) };
         let me_hero = mission::Participant { slot: 0, human: true, class: Some(9) };
@@ -1594,6 +1625,7 @@ mod tests {
             notice(12, mission::Notice::Kill { killer: None, victim: bot_b, weapon: mission::label("") }),
         ];
         let chat = [ChatMessage {
+            system: None,
             channel: ChatChannel::Global,
             name: "Guest".into(),
             text: "Hello".into(),
@@ -1679,7 +1711,7 @@ mod tests {
             buildings: Vec::new(),
             classes: Default::default(),
             heroes: Vec::new(),
-            bots: Default::default(),
+            bots: Default::default(), post_lines: Default::default(),
         };
         let labels = ["Republic".to_owned(), "CIS".to_owned()];
 

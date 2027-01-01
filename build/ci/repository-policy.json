@@ -166,6 +166,50 @@
     "tests/fixtures/video/pattern.bik"
   ],
   "reviewed": {
+    "rust/bfe-client/assets/fonts/chakra-petch-400.ttf": {
+      "blob": "cb1d9740a28c9b28aaf1f06b773d4262f9b7a3fb",
+      "reason": "Chakra Petch (SIL OFL 1.1, licenses/OFL-Chakra-Petch.txt), Thai letters of the official release, made by tools/prepare-page-font.py"
+    },
+    "rust/bfe-client/assets/fonts/chakra-petch-500.ttf": {
+      "blob": "97aa6d1f91d44e0429f14f69fc8e020c17cdca8c",
+      "reason": "Chakra Petch (SIL OFL 1.1, licenses/OFL-Chakra-Petch.txt), Thai letters of the official release, made by tools/prepare-page-font.py"
+    },
+    "rust/bfe-client/assets/fonts/chakra-petch-600.ttf": {
+      "blob": "6097956b640f4b367156b2e71c461e4e0a0b1ecc",
+      "reason": "Chakra Petch (SIL OFL 1.1, licenses/OFL-Chakra-Petch.txt), Thai letters of the official release, made by tools/prepare-page-font.py"
+    },
+    "rust/bfe-client/assets/fonts/chakra-petch-700.ttf": {
+      "blob": "3a8638997ba8e70a83cc71224ec2fd19ba98d8ed",
+      "reason": "Chakra Petch (SIL OFL 1.1, licenses/OFL-Chakra-Petch.txt), Thai letters of the official release, made by tools/prepare-page-font.py"
+    },
+    "rust/bfe-client/assets/fonts/exo2-400.ttf": {
+      "blob": "204296ae3f8fd7874e351b9cb0252418cc885307",
+      "reason": "Exo 2 (SIL OFL 1.1, licenses/OFL-Exo-2.txt), Cyrillic and rare Latin letters of the official release, made by tools/prepare-page-font.py"
+    },
+    "rust/bfe-client/assets/fonts/exo2-500.ttf": {
+      "blob": "79844d720c445a7d5beb79fe4cbfc5df592a0e56",
+      "reason": "Exo 2 (SIL OFL 1.1, licenses/OFL-Exo-2.txt), Cyrillic and rare Latin letters of the official release, made by tools/prepare-page-font.py"
+    },
+    "rust/bfe-client/assets/fonts/exo2-600.ttf": {
+      "blob": "315f0f33338f3e4db99857b75818316e775f709b",
+      "reason": "Exo 2 (SIL OFL 1.1, licenses/OFL-Exo-2.txt), Cyrillic and rare Latin letters of the official release, made by tools/prepare-page-font.py"
+    },
+    "rust/bfe-client/assets/fonts/exo2-700.ttf": {
+      "blob": "53431397df0b8382708364c93542fdafbcf379ba",
+      "reason": "Exo 2 (SIL OFL 1.1, licenses/OFL-Exo-2.txt), Cyrillic and rare Latin letters of the official release, made by tools/prepare-page-font.py"
+    },
+    "rust/bfe-client/assets/fonts/exo2-800.ttf": {
+      "blob": "db0b81a62f7eaac66bda49cf857cae1008776ebd",
+      "reason": "Exo 2 (SIL OFL 1.1, licenses/OFL-Exo-2.txt), Cyrillic and rare Latin letters of the official release, made by tools/prepare-page-font.py"
+    },
+    "rust/bfe-client/assets/fonts/exo2-900.ttf": {
+      "blob": "14bda60c1f649fa38db415a97a58761d3f2c8175",
+      "reason": "Exo 2 (SIL OFL 1.1, licenses/OFL-Exo-2.txt), Cyrillic and rare Latin letters of the official release, made by tools/prepare-page-font.py"
+    },
+    "rust/bfe-client/assets/fonts/noto-sans-cjk.ttc": {
+      "blob": "00351098846ce93f2432cc967a43f0a42b2ed6f2",
+      "reason": "Noto Sans CJK (SIL OFL 1.1, licenses/OFL-Noto-Sans-CJK.txt), Chinese, Japanese and Korean characters of the official release in one collection, made by tools/prepare-page-font.py"
+    },
     "rust/bfe-script/tests/lua/30_addon_lists.luac": {
       "blob": "73212e54243718accd930ce3bd240cb684b6ab90",
       "reason": "compiled by the reference Lua 5.0.3 luac with the 2005 chunk settings (tests/lua/README.md) from the invented 30_addon_lists.lua beside it"

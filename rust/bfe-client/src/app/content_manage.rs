@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use super::first_run::{clock, Action, Setup, SetupFact, SetupSound, SetupView};
 use super::games::{expected_bytes, found_where, free_bytes, game_name, size_text};
+use super::text_language::told;
 
 /// Which game(s) a YOUR GAME CONTENT action targets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -567,8 +568,9 @@ impl ContentManager {
                         );
                     }
                     Swbf2Record::Complete if !health.swbf2.missing_enhanced_sound.is_empty() => {
-                        v.problems.push(format!(
-                            "Battlefront II (2005): Enhanced Sound files missing for {} battle(s). Choose REPAIR CONTENT to restore them.",
+                        v.problems.push(counted!(
+                            "Battlefront II (2005): Enhanced Sound files missing for {n} battles. Choose REPAIR CONTENT to restore them.",
+                            "Battlefront II (2005): Enhanced Sound files missing for {n} battle. Choose REPAIR CONTENT to restore them.",
                             health.swbf2.missing_enhanced_sound.len()
                         ));
                     }
@@ -836,7 +838,7 @@ fn swbf1_status_line(
         } => {
             let sound = sound_status(*enhanced_sound, pending);
             let addon = if *add_on_failures > 0 {
-                format!(", {add_on_failures} add-on map(s) left out")
+                format!(", {}", counted!("{n} add-on maps left out", "{n} add-on map left out", *add_on_failures))
             } else {
                 String::new()
             };
@@ -865,16 +867,16 @@ fn swbf2_status_line(
     let copy_part = copy_note(copy, check);
     match &health.record {
         Swbf2Record::Complete if !health.missing_enhanced_sound.is_empty() => (
-            format!(
-                "Missing Enhanced Sound ({} battle(s)) · {copy_part}",
-                health.missing_enhanced_sound.len()
+            counted!(
+                "Missing Enhanced Sound ({n} battles) · {copy}", "Missing Enhanced Sound ({n} battle) · {copy}",
+                health.missing_enhanced_sound.len(), copy = told(&copy_part)
             ),
             "bad",
         ),
         Swbf2Record::Complete => {
             let sound = sound_status(health.enhanced_sound, pending);
             let count = if health.verified_files > 0 {
-                format!("{} files verified, ", health.verified_files)
+                format!("{}, ", counted!("{n} files verified", "{n} file verified", health.verified_files))
             } else {
                 String::new()
             };

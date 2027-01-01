@@ -17,10 +17,27 @@ You need the pinned Rust toolchain (`1.99.0`, installed automatically by
 (see [CONTRIBUTING.md](../CONTRIBUTING.md#preparing-your-own-game-copy-for-testing)
 for `BFE_FAMILY=swbf2` commands alongside the 2004 examples below).
 
+For a quick check from the repository root, choose the binary first. An optional
+test name filters the cases in that binary. These examples need no game files.
+
 ```bash
-cd rust
-cargo test --locked                        # unit tests; no game files needed
-cd ..
+python3 build/ci/focus.py --lib sim configured_limits_override_provisional_defaults
+python3 build/ci/focus.py --test bfe-client audio
+python3 build/ci/focus.py --ui menu_layout instant_action_shuffle_button_fits_and_answers
+```
+
+`--ui` enables the `game` feature of `bfe-ui`. Combine selectors to run checks in
+order, for example `python3 build/ci/focus.py --lib sim wire:: --test bfe-client audio`.
+The command reports build and test times separately and stops on the first
+failure or if no tests run for a selection.
+
+Use `bash build/ci/quick.sh` for the pre-push checks. To run the full workspace
+suite, run `cargo test --locked` from `rust/`. A test name alone still makes Cargo
+build unrelated test binaries.
+
+To launch the game with an extracted map, run the following from the repository root.
+
+```bash
 python3 tools/extract.py bes2              # one map, read from your copy of the game
 python3 tools/zero_shell.py --catalog      # Instant Action's map catalog (shell.json)
 cargo run --manifest-path rust/Cargo.toml --release --locked -p bfe-client
@@ -357,8 +374,16 @@ by `build/native/fetch-toolchain.py`, and the legal notices in `LICENSE`,
 
 `.github/workflows/ci.yml` validates the workspace on GitHub-hosted Linux and Windows runners using scripts under `build/ci/` and Cargo registry/target caching keyed on `rust/rust-toolchain.toml` and `rust/Cargo.lock`:
 
-- **`linux` (`ubuntu-24.04`):** Runs `build/ci/check-generated.sh` (`cargo xtask check`) and `build/ci/linux.sh` (running `cargo fmt --check` as a warning, strict `cargo clippy --locked --all-targets --no-deps -- -D warnings` on the crates listed in that script, the simulation's determinism lint (`cargo clippy -p sim`, failing on the modules that deny `clippy::disallowed_methods`; see [invariants.md](invariants.md)), `cargo test --locked` across the workspace crates, `bfe-script`'s tests again in release, the release gate check `build/ci/check-release-gate.sh`, the ALSA null-device audio test `cpal_null_device_runs_master_pcm`, and the `bfeserver` startup check). It also runs the Python tests of the tools (`build/ci/python-tests.py`, `tests/test_*.py`).
-- **`linux-arm64` (`ubuntu-24.04-arm`, required blocking gate):** Runs `build/ci/linux-arm64.sh`, first executing the self-contained cross-architecture published-bytes determinism gate (`cargo test -p sim --test arm64_determinism`), then executing the full workspace crate test suite on `aarch64` with `--no-fail-fast` and `RUST_BACKTRACE=1 --nocapture`. The same native test suite is a blocking gate in `.github/workflows/release.yml`'s `linux-arm64` job.
+- **Linux x86_64** runs the workspace tests and the ALSA null-device check in
+  `build/ci/linux.sh tests`. The parallel lint job checks generated code,
+  formatting, [determinism](invariants.md), repository policy and Clippy budgets.
+  It also runs the script runtime's release tests, the server startup and
+  release gate checks, and the Python tests.
+- **Linux ARM64** runs the published-bytes determinism test, builds the release
+  client and starts it under software OpenGL on every code PR. On main and full
+  manual runs, one job runs the determinism test, full workspace and script
+  release tests while another builds and exercises the client with shipping
+  optimizations. Both jobs must pass for CI to mark that tree as tested.
 - **`windows` (`windows-latest`, MSVC):** Runs `build/ci/windows.sh`, building the native Windows executables (`bfe-client`, `bfeserver`, `bfe-online`) for `x86_64-pc-windows-msvc`, running all device-independent unit and integration tests, and checking `bfeserver.exe --version`.
 - **`renderer-smoke-native` (`ubuntu-24.04`):** Builds `render-smoke` and runs `python3 tools/renderer-smoke-native.py` over Mesa `llvmpipe`, compiling and linking all 1,395 shader variants and drawing one scene per family (see [docs/renderer-smoke.md](renderer-smoke.md)).
 

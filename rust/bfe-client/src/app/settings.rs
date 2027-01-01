@@ -130,6 +130,9 @@ pub struct PersistedPlayerSettings {
     /// Active player profile display name (`"Player 1"` by default).
     #[serde(default = "default_profile_name")]
     pub profile_name: String,
+    /// Preserve the literal profile label when a player chose the default spelling.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub typed_default_name: bool,
     /// Whether the player has accepted the online multiplayer privacy notice.
     #[serde(default)]
     pub privacy_notice_accepted: bool,
@@ -323,6 +326,7 @@ impl Default for PersistedPlayerSettings {
         let pause_kv = Self::interface_to_pause_kv(&interface, &shell);
         Self {
             profile_name: bfe_shell::profile::DEFAULT_PLAYER_NAME.to_string(),
+            typed_default_name: false,
             privacy_notice_accepted: false,
             native_settings_version: NATIVE_SETTINGS_VERSION,
             complete: snap.complete,
@@ -997,6 +1001,7 @@ impl AppSettingsStore {
     /// Applies persisted player settings into a newly constructed [`ShellApp`].
     pub fn apply_to_shell_app(&self, app: &mut ShellApp) {
         app.profile.name = self.player.profile_name.clone();
+        app.profile.typed_default_name = self.player.typed_default_name;
         app.mp_needs_notice = !self.player.privacy_notice_accepted;
         app.settings = self.player.shell.clone();
         if !self.player.ia_playlist.is_empty() {
@@ -1026,6 +1031,7 @@ impl AppSettingsStore {
         };
         let notice_accepted = !app.mp_needs_notice;
         let changed = self.player.profile_name != app.profile.name
+            || self.player.typed_default_name != app.profile.typed_default_name
             || self.player.privacy_notice_accepted != notice_accepted
             || self.player.shell != app.settings
             || self.player.ia_playlist != app.ia_entries
@@ -1036,6 +1042,7 @@ impl AppSettingsStore {
             return Ok(false);
         }
         self.player.profile_name = app.profile.name.clone();
+        self.player.typed_default_name = app.profile.typed_default_name;
         self.player.privacy_notice_accepted = notice_accepted;
         self.player.shell = app.settings.clone();
         self.player.ia_playlist = app.ia_entries.clone();
@@ -2030,6 +2037,29 @@ mod tests {
 
     /// Verifies that `AppSettingsStore` persists and reloads `bfe_interface::Settings`,
     /// `ShellSettings`, and `pause_kv` across a round-trip to `player-settings.json`.
+    #[test]
+    fn wording_explicit_default_spelling_survives_restart_without_renaming_the_player() {
+        let paths = test_paths();
+        let mut store = AppSettingsStore::load(paths.clone());
+        let mut app = ShellApp::new(bfe_shell::data::ShellData::default(), None);
+        store.apply_to_shell_app(&mut app);
+        app.profile.begin_edit("");
+        app.profile.draft = "PLAYER 1".into();
+        app.profile.submit();
+        assert!(store.capture_from_shell_app(&app).unwrap());
+        let mut reopened = AppSettingsStore::load(paths.clone());
+        let mut app = ShellApp::new(bfe_shell::data::ShellData::default(), None);
+        reopened.apply_to_shell_app(&mut app);
+        assert!(app.profile.typed_default_name);
+        assert_eq!(app.profile.name, "PLAYER 1");
+        assert!(!app.profile.has_profile());
+        assert!(!reopened.capture_from_shell_app(&app).unwrap());
+        app.profile.delete_profile();
+        assert!(reopened.capture_from_shell_app(&app).unwrap());
+        assert_eq!(reopened.player.profile_name, "PLAYER 1");
+        fs::remove_dir_all(paths.user_data_dir).unwrap();
+    }
+
     #[test]
     fn round_trip_persisted_player_settings() {
         let paths = test_paths();

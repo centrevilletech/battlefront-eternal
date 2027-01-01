@@ -398,6 +398,41 @@ mod tests {
     }
 
     #[test]
+    fn the_2004_board_writes_names_and_values_in_capitals() {
+        use crate::{scoreboard::pages::{StatsPage, StatsPageRow}, surface::OwnedUiSurface};
+        let mut surface = OwnedUiSurface::new(1024, 768);
+        // With no small letters in the face, one left small leaves a gap.
+        for font in &mut surface.fonts {
+            font.glyphs.retain(|ch, _| !(97..=122).contains(ch));
+        }
+        let drawn = |draw: &dyn Fn(&mut bfe_render::interface::Batch)| {
+            let mut batch = bfe_render::interface::Batch::new();
+            draw(&mut batch);
+            batch.count
+        };
+        let board = |change: fn(&str) -> String| {
+            let mut port = port(GameFamily::Swbf1, false);
+            for c in &mut port.characters { c.name = change(&c.name); }
+            let mut c = ScoreboardController::new(768.0);
+            assert!(c.peek(&port, &surface, false, false));
+            for _ in 0..200 { c.update(0.05, &mut port, &surface, false, false); }
+            assert!(c.model.is_open());
+            drawn(&|batch| c.view.draw_over(&surface, batch, &c.model, &port, None))
+        };
+        assert_eq!(board(str::to_owned), board(str::to_uppercase));
+        for details in [true, false] {
+            let page = |name: &str, value: &str| {
+                let mut page = StatsPage::new(details);
+                page.open(vec![StatsPageRow { key: "", label: "", value: value.into() }]);
+                for _ in 0..200 { page.update(0.05); }
+                let m = bfe_render::interface::anchor(0., 0., false, 768.);
+                drawn(&|batch| page.draw(&surface, batch, m, Some(name)))
+            };
+            assert_eq!(page("Kestrel", "Clone Trooper 1:05"), page("KESTREL", "CLONE TROOPER 1:05"));
+        }
+    }
+
+    #[test]
     fn a_2005_team_list_starts_by_points_then_the_player_ahead_of_level_bots() {
         let port = port(GameFamily::Swbf2, false);
         let mut c = ScoreboardController::new(768.0);

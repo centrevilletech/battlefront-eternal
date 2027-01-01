@@ -1,5 +1,5 @@
 //! Slint model synchronization and action dispatch for the Options screen stack.
-use super::text_language::caption;
+use super::text_language::{caption, caption_in, kept, shown, told};
 use super::{
     settings::AppSettingsStore,
     shell::{ShellHost, ShellTransition},
@@ -119,9 +119,8 @@ fn sync_binding_entries(model: &slint::VecModel<ListEntry>, next: &[BindingRow])
 pub(super) fn register_callbacks(root: &GameUi, queue: Rc<RefCell<Vec<OptionsUiAction>>>) {
     let model = root.global::<OptionsModel>();
     use super::slint_ui::Theme;
-    use bfe_render::hud_model2::catalog;
-    root.global::<Theme>().set_german_text(catalog::german_text());
-    root.global::<Theme>().set_french_text(catalog::french_text());
+    use bfe_render::hud_model2::language;
+    root.global::<Theme>().set_text_language(language::active().code().into());
     {
         let q = queue.clone();
         model.on_hub_row_selected(move |idx| {
@@ -263,8 +262,16 @@ pub(super) fn shows_as_modal(screen: &MenuScreen) -> bool {
 fn value_caption(value: &str, translate: impl FnOnce(&str) -> &str) -> slint::SharedString {
     match value.strip_prefix("AUTOMATIC ") {
         Some(size) => slint::format!("{} {size}", translate("AUTOMATIC")),
-        None => translate(value).into(),
+        None => match translate(value) {
+            shown if shown == value => told(value).into(),
+            shown => shown.into(),
+        },
     }
+}
+
+/// "ENHANCED, EQUAL-POWER PANNING": the setting, then how the sound reaches the speakers.
+fn in_parts(value: &str) -> String {
+    value.split_once(", ").map_or_else(|| told(value), |(style, how)| format!("{}, {}", told(style), told(how)))
 }
 
 /// Whether a page shows tabs and a list of bindings (CONTROL OPTIONS, CONTROLLER BUTTONS).
@@ -313,11 +320,9 @@ pub(super) fn panel_rect(shell: &ShellHost) -> Option<[f64; 4]> {
 
 pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels) {
     let theme = root.global::<super::slint_ui::Theme>();
-    let french = bfe_render::hud_model2::catalog::french_text();
-    let german = bfe_render::hud_model2::catalog::german_text();
-    if theme.get_german_text() != german { theme.set_german_text(german); }
-    if theme.get_french_text() != french {
-        theme.set_french_text(french);
+    let language = bfe_render::hud_model2::language::active().code();
+    if theme.get_text_language().as_str() != language {
+        theme.set_text_language(language.into());
     }
     let model = root.global::<OptionsModel>();
     if let Some(page) = shell.options_ctrl.stack.screens.iter_mut().rfind(|s| !shows_as_modal(s)) {
@@ -380,7 +385,7 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
                 for item in &vis {
                     hub_rows.push(MenuRowItem {
                         id: item.id.as_str().into(),
-                        label: caption(item.label.as_str()).into(),
+                        label: shown(&item.label),
                         disabled: item.disabled,
                         ..Default::default()
                     });
@@ -410,8 +415,13 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
                     }
                     option_rows.push(OptionsRowItem {
                         id: item.id.as_str().into(),
-                        label: caption(item.label.as_str()).into(),
-                        value_text: value_caption(&item.value_text, caption),
+                        label: shown(&item.label),
+                        value_text: match item.id.as_str() {
+                            "pad.device" => item.value_text.as_str().into(),
+                            id if id.starts_with("speaker-") => kept("speaker", &item.value_text, |value| caption_in("SPEAKER", value)),
+                            "rendering" => kept("parts", &item.value_text, in_parts),
+                            _ => kept("value", &item.value_text, |value| value_caption(value, caption).into()),
+                        },
                         kind: map_option_kind(item),
                         fraction: item.ratio as f32,
                         // The earlier build never dims a fixed row (only a keyboard skip), so it only reads as disabled when it is.
@@ -431,7 +441,7 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
                 for tab in &tabs.tabs {
                     tabs_vec.push(OptionsTabItem {
                         id: tab.id.as_str().into(),
-                        label: caption(tab.label.as_str()).into(),
+                        label: shown(&tab.label),
                     });
                 }
             }
@@ -441,7 +451,7 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
                         cells: entry.cells[..entry.cell_count.min(4)]
                             .iter()
                             .enumerate()
-                            .map(|(i, s)| if i == 1 { super::text_language::binding_keys(s.as_str()).into() } else { caption(s.as_str()).into() })
+                            .map(|(i, s)| if i == 1 { kept("keys", s, super::text_language::binding_keys) } else { shown(s) })
                             .collect(),
                         // The hotkey rows carry no disabled flag, so none is dimmed there; the cursor still skips them here.
                         disabled: false,
@@ -494,24 +504,24 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
         sync_rows(&models.option_rows, &option_rows);
         model.set_selected_option(selected_option);
         model.set_first_option(first_option);
-        model.set_option_note(caption(&option_note).into());
+        model.set_option_note(shown(&option_note));
         sync_rows(&models.tabs, &tabs_vec);
         model.set_active_tab(active_tab.into());
         model.set_selected_tab(selected_tab);
-        if let Some(device) = controls_heading.strip_prefix("BUTTONS: ").filter(|_| german) {
-            model.set_controls_heading(format!("TASTEN: {}", caption(device)).into());
-        } else if let Some(device) = controls_heading.strip_prefix("BUTTONS: ").filter(|_| bfe_render::hud_model2::catalog::french_text()) {
-            model.set_controls_heading(format!("BOUTONS : {}", caption(device)).into());
-        } else {
-            model.set_controls_heading(caption(&controls_heading).into());
-        }
+        // Only the heading belongs to the menu. The pad supplies its own name.
+        let buttons = "BUTTONS: {device}";
+        let heading = kept("heading", &controls_heading, |text| match text.strip_prefix(buttons.trim_end_matches("{device}")) {
+            Some(device) => bfe_render::hud_model2::message::message(buttons, &[("device", &device)]),
+            None => told(text),
+        });
+        model.set_controls_heading(heading);
         sync_binding_entries(&models.binding_entries, &binding_entries);
         model.set_selected_binding(selected_binding);
         if base.id == super::page_updates::PAGE {
             if let Some((ref notes_title, ref notes)) = shell.updates_notes {
                 let new_rows: Vec<slint::SharedString> = notes.new.iter().map(|s| caption(s.as_str()).into()).collect();
                 let fix_rows: Vec<slint::SharedString> = notes.fixes.iter().map(|s| caption(s.as_str()).into()).collect();
-                model.set_notes_title(notes_title.as_str().into());
+                model.set_notes_title(shown(notes_title));
                 sync_rows(&models.notes_new, &new_rows);
                 sync_rows(&models.notes_fixes, &fix_rows);
             } else {
@@ -551,8 +561,8 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
         let mut selected_btn = 0i32;
         for w in &top.widgets {
             match w {
-                Widget::Text(t) if top.key_capture.is_some() => msg_lines.extend(t.text.lines().map(caption)),
-                Widget::Text(t) if !t.text.is_empty() => msg_lines.push(t.text.as_str()),
+                Widget::Text(t) if top.key_capture.is_some() => msg_lines.extend(t.text.lines().map(told)),
+                Widget::Text(t) if !t.text.is_empty() => msg_lines.push(told(&t.text)),
                 Widget::Button(b) => accept_label = b.text.clone(),
                 Widget::HorizontalButtons(hb) => {
                     if let Some(first) = hb.buttons.first() {
@@ -567,8 +577,8 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
             }
         }
         model.set_modal_message(msg_lines.join("\n").into());
-        model.set_modal_accept_label(accept_label.into());
-        model.set_modal_cancel_label(cancel_label.into());
+        model.set_modal_accept_label(caption(&accept_label).into());
+        model.set_modal_cancel_label(caption(&cancel_label).into());
         model.set_modal_selected_button(selected_btn);
     } else {
         model.set_modal_open(false);

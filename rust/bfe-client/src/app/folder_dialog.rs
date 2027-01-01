@@ -1,5 +1,6 @@
 //! Native modal dialogs run on their own UI thread; preparation and the window
 //! keep drawing. Paths come from the chooser, never from environment substitutes.
+use super::text_language::caption;
 use std::{
     path::PathBuf,
     sync::mpsc::{self, Receiver},
@@ -23,6 +24,28 @@ enum Kind {
     ModArchive,
     /// A mod's unpacked folder for the mod manager.
     ModFolder,
+}
+
+impl Kind {
+    fn title(self) -> &'static str {
+        match self {
+            Kind::Folder => TITLE,
+            Kind::ImportFile => "Import prepared game content",
+            Kind::ExportFile => "Export prepared game content",
+            Kind::ModArchive => MOD_ARCHIVE_TITLE,
+            Kind::ModFolder => MOD_FOLDER_TITLE,
+        }
+    }
+
+    /// The name of the kind of file offered.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    fn files(self) -> &'static str {
+        match self {
+            Kind::ExportFile => "Battlefront Eternal content",
+            Kind::ModArchive => "Mod archives, installers and parts",
+            _ => "Battlefront Eternal content export",
+        }
+    }
 }
 
 /// The archive name the client build proposes for an export.
@@ -206,14 +229,9 @@ fn choose_native(kind: Kind) -> Result<Option<PathBuf>, String> {
             gtk.get(b"g_free\0").map_err(|e| e.to_string())?;
         let unref: libloading::Symbol<unsafe extern "C" fn(*mut c_void)> =
             gtk.get(b"g_object_unref\0").map_err(|e| e.to_string())?;
-        let title = CString::new(match kind {
-            Kind::Folder => TITLE,
-            Kind::ImportFile => "Import prepared game content",
-            Kind::ExportFile => "Export prepared game content",
-            Kind::ModArchive => MOD_ARCHIVE_TITLE,
-            Kind::ModFolder => MOD_FOLDER_TITLE,
-        })
-        .unwrap();
+        let title = CString::new(caption(kind.title())).unwrap();
+        let accept = CString::new(format!("_{}", caption(if kind == Kind::ExportFile { "Save" } else { "Open" }))).unwrap();
+        let cancel = CString::new(format!("_{}", caption("Cancel"))).unwrap();
         // GTK_FILE_CHOOSER_ACTION_OPEN = 0, SAVE = 1, SELECT_FOLDER = 2.
         let dialog = new(
             title.as_ptr(),
@@ -223,13 +241,8 @@ fn choose_native(kind: Kind) -> Result<Option<PathBuf>, String> {
                 Kind::ExportFile => 1,
                 Kind::Folder | Kind::ModFolder => 2,
             },
-            if kind == Kind::ExportFile {
-                c"_Save"
-            } else {
-                c"_Open"
-            }
-            .as_ptr(),
-            c"_Cancel".as_ptr(),
+            accept.as_ptr(),
+            cancel.as_ptr(),
         );
         if dialog.is_null() {
             return Err("Cannot create the folder chooser.".into());
@@ -250,17 +263,16 @@ fn choose_native(kind: Kind) -> Result<Option<PathBuf>, String> {
                 gtk.get(b"gtk_file_chooser_add_filter\0")
                     .map_err(|e| e.to_string())?;
             let filter = new_filter();
+            let files = CString::new(caption(kind.files())).unwrap();
+            set_name(filter, files.as_ptr());
             if kind == Kind::ExportFile {
-                set_name(filter, c"Battlefront Eternal content".as_ptr());
                 add_pattern(filter, c"*.bfepack".as_ptr());
             } else if kind == Kind::ModArchive {
-                set_name(filter, c"Mod archives, installers and parts".as_ptr());
                 // GTK patterns are case sensitive, including on mixed-case downloads.
                 for pattern in mod_patterns() {
                     add_pattern(filter, CString::new(pattern).unwrap().as_ptr());
                 }
             } else {
-                set_name(filter, c"Battlefront Eternal content export".as_ptr());
                 add_pattern(filter, c"*.bfepack".as_ptr());
                 add_pattern(filter, c"*.zip".as_ptr());
             }
@@ -309,19 +321,20 @@ fn choose_native(kind: Kind) -> Result<Option<PathBuf>, String> {
 #[cfg(target_os = "windows")]
 fn choose_native(kind: Kind) -> Result<Option<PathBuf>, String> {
     let prelude = "Add-Type -AssemblyName System.Windows.Forms; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); ";
+    let (title, files) = (powershell_text(caption(kind.title())), powershell_text(caption(kind.files())));
     let script = match kind {
-        Kind::Folder => format!("{prelude}$d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description='Choose Star Wars Battlefront or prepared game data'; $d.ShowNewFolderButton=$false; if($d.ShowDialog() -eq 'OK'){{[Console]::Write($d.SelectedPath)}}"),
-        Kind::ImportFile => format!("{prelude}$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Title='Import prepared game content'; $d.Filter='Battlefront Eternal content export|*.bfepack;*.zip'; if($d.ShowDialog() -eq 'OK'){{[Console]::Write($d.FileName)}}"),
+        Kind::Folder => format!("{prelude}$d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description='{title}'; $d.ShowNewFolderButton=$false; if($d.ShowDialog() -eq 'OK'){{[Console]::Write($d.SelectedPath)}}"),
+        Kind::ImportFile => format!("{prelude}$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Title='{title}'; $d.Filter='{files}|*.bfepack;*.zip'; if($d.ShowDialog() -eq 'OK'){{[Console]::Write($d.FileName)}}"),
         Kind::ExportFile => {
             let start = downloads_dir().map(|d| d.to_string_lossy().replace('\'', "''")).unwrap_or_default();
-            format!("{prelude}$d=New-Object System.Windows.Forms.SaveFileDialog; $d.Title='Export prepared game content'; $d.Filter='Battlefront Eternal content|*.bfepack'; $d.FileName='{EXPORT_NAME}'; $d.InitialDirectory='{start}'; $d.OverwritePrompt=$true; if($d.ShowDialog() -eq 'OK'){{[Console]::Write($d.FileName)}}")
+            format!("{prelude}$d=New-Object System.Windows.Forms.SaveFileDialog; $d.Title='{title}'; $d.Filter='{files}|*.bfepack'; $d.FileName='{EXPORT_NAME}'; $d.InitialDirectory='{start}'; $d.OverwritePrompt=$true; if($d.ShowDialog() -eq 'OK'){{[Console]::Write($d.FileName)}}")
         }
         Kind::ModArchive => {
             let start = downloads_dir().map(|d| d.to_string_lossy().replace('\'', "''")).unwrap_or_default();
             let patterns = MOD_EXTENSIONS.map(|ext| format!("*.{ext}")).join(";");
-            format!("{prelude}$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Title='{MOD_ARCHIVE_TITLE}'; $d.Filter='Mod archives, installers and parts|{patterns}'; $d.InitialDirectory='{start}'; if($d.ShowDialog() -eq 'OK'){{[Console]::Write($d.FileName)}}")
+            format!("{prelude}$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Title='{title}'; $d.Filter='{files}|{patterns}'; $d.InitialDirectory='{start}'; if($d.ShowDialog() -eq 'OK'){{[Console]::Write($d.FileName)}}")
         }
-        Kind::ModFolder => format!("{prelude}$d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description='{MOD_FOLDER_TITLE}'; $d.ShowNewFolderButton=$false; if($d.ShowDialog() -eq 'OK'){{[Console]::Write($d.SelectedPath)}}"),
+        Kind::ModFolder => format!("{prelude}$d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description='{title}'; $d.ShowNewFolderButton=$false; if($d.ShowDialog() -eq 'OK'){{[Console]::Write($d.SelectedPath)}}"),
     };
     let output = hidden_powershell()
         .args(["-NoProfile", "-STA", "-Command", &script])
@@ -332,6 +345,12 @@ fn choose_native(kind: Kind) -> Result<Option<PathBuf>, String> {
     }
     let path = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
     Ok((!path.is_empty()).then(|| PathBuf::from(path)))
+}
+
+/// A text inside single quotes. PowerShell ends such a string at a typographic quote too.
+#[cfg(target_os = "windows")]
+fn powershell_text(text: &str) -> String {
+    text.chars().flat_map(|c| std::iter::repeat_n(c, if "'\u{2018}\u{2019}\u{201a}\u{201b}".contains(c) { 2 } else { 1 })).collect()
 }
 
 /// A string as an AppleScript literal.
@@ -360,20 +379,21 @@ fn applescript(expression: &str) -> Result<Option<String>, String> {
 }
 #[cfg(target_os = "macos")]
 fn choose_native(kind: Kind) -> Result<Option<PathBuf>, String> {
+    let title = applescript_text(caption(kind.title()));
     let expression = match kind {
-        Kind::Folder => format!("POSIX path of (choose folder with prompt {})", applescript_text(TITLE)),
-        Kind::ImportFile => "POSIX path of (choose file with prompt \"Import prepared game content\" of type {\"bfepack\", \"zip\"})".to_owned(),
+        Kind::Folder => format!("POSIX path of (choose folder with prompt {title})"),
+        Kind::ImportFile => format!("POSIX path of (choose file with prompt {title} of type {{\"bfepack\", \"zip\"}})"),
         Kind::ExportFile => {
             let place = downloads_dir().filter(|dir| dir.is_dir())
                 .map(|dir| format!(" default location (POSIX file {})", applescript_text(&dir.to_string_lossy())))
                 .unwrap_or_default();
-            format!("POSIX path of (choose file name with prompt \"Export prepared game content\" default name {}{place})", applescript_text(EXPORT_NAME))
+            format!("POSIX path of (choose file name with prompt {title} default name {}{place})", applescript_text(EXPORT_NAME))
         }
         Kind::ModArchive => {
             let types = MOD_EXTENSIONS.map(applescript_text).join(", ");
-            format!("POSIX path of (choose file with prompt {} of type {{{types}}})", applescript_text(MOD_ARCHIVE_TITLE))
+            format!("POSIX path of (choose file with prompt {title} of type {{{types}}})")
         }
-        Kind::ModFolder => format!("POSIX path of (choose folder with prompt {})", applescript_text(MOD_FOLDER_TITLE)),
+        Kind::ModFolder => format!("POSIX path of (choose folder with prompt {title})"),
     };
     Ok(applescript(&expression)?.filter(|path| !path.is_empty()).map(PathBuf::from))
 }
@@ -462,7 +482,7 @@ pub fn fatal_message(detail: &str) {
             gtk.get(b"gtk_message_dialog_format_secondary_text\0").map_err(|e| e.to_string())?;
         let run: libloading::Symbol<unsafe extern "C" fn(*mut c_void) -> i32> = gtk.get(b"gtk_dialog_run\0").map_err(|e| e.to_string())?;
         let destroy: libloading::Symbol<unsafe extern "C" fn(*mut c_void)> = gtk.get(b"gtk_widget_destroy\0").map_err(|e| e.to_string())?;
-        let title = CString::new(FATAL_TITLE).unwrap();
+        let title = CString::new(caption(FATAL_TITLE)).unwrap();
         let detail = CString::new(detail.replace('\0', " ")).unwrap();
         // GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR, GTK_BUTTONS_OK
         let dialog = new(std::ptr::null_mut(), 1, 3, 1, c"%s".as_ptr(), title.as_ptr());
@@ -483,14 +503,14 @@ fn hidden_powershell() -> std::process::Command {
 }
 #[cfg(target_os = "windows")]
 pub fn fatal_message(detail: &str) {
-    let detail = detail.replace('\'', "''");
-    let script = format!("Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show('{}','{}','OK','Error')|Out-Null", detail, FATAL_TITLE);
+    let detail = powershell_text(detail);
+    let script = format!("Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show('{}','{}','OK','Error')|Out-Null", detail, powershell_text(caption(FATAL_TITLE)));
     let _ = hidden_powershell().args(["-NoProfile", "-STA", "-Command", &script]).status();
 }
 #[cfg(target_os = "macos")]
 pub fn fatal_message(detail: &str) {
     let _ = applescript(&format!("display alert {} message {} as critical buttons {{\"OK\"}} default button 1",
-        applescript_text(FATAL_TITLE), applescript_text(&detail.replace('\0', " "))));
+        applescript_text(caption(FATAL_TITLE)), applescript_text(&detail.replace('\0', " "))));
 }
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 pub fn fatal_message(_: &str) {}

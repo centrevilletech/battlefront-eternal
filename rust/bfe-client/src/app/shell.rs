@@ -2,6 +2,7 @@
 
 mod loading_art;
 mod map_load;
+use crate::glyph_page::{self, GlyphPage, HUD_WEIGHT};
 use crate::{
     app::{
         settings::AppSettingsStore,
@@ -784,22 +785,32 @@ impl ModRefreshNotice {
         };
         let told = |mods: &[String]| match mods {
             [] => None,
-            [one] => Some((short(one), "is", "it")),
-            [one, two] => Some((format!("{} and {}", short(one), short(two)), "are", "them")),
-            [one, two, more @ ..] => {
-                let others = if more.len() == 1 { "one other mod".to_string() } else { format!("{} other mods", more.len()) };
-                Some((format!("{}, {} and {others}", short(one), short(two)), "are", "them"))
-            }
+            [one] => Some((short(one), true)),
+            [one, two] => Some((say!("{first} and {second}", first = short(one), second = short(two)), false)),
+            [one, two, more @ ..] => Some((counted!(
+                "{first}, {second} and {n} other mods", "{first}, {second} and one other mod",
+                more.len(), first = short(one), second = short(two)
+            ), false)),
         };
-        let outdated = told(&self.affected[0]).map(|(what, be, them)| {
-            format!("Battlefront II plays in Classic mode until {what} {be} prepared again. Open MODS to prepare {them} or turn {them} off.")
+        let outdated = told(&self.affected[0]).map(|(names, one)| if one {
+            say!("Battlefront II plays in Classic mode until {name} is prepared again. Open MODS to prepare it or turn it off.", name = names)
+        } else {
+            say!("Battlefront II plays in Classic mode until {names} are prepared again. Open MODS to prepare them or turn them off.", names)
         });
         let left_out = told(&self.affected[1])
-            .map(|(what, be, them)| format!("{what} {be} not ready and left out of battles. Open MODS to prepare {them}."));
+            .map(|(names, one)| if one {
+                say!("{name} is not ready and left out of battles. Open MODS to prepare it.", name = names)
+            } else {
+                say!("{names} are not ready and left out of battles. Open MODS to prepare them.", names)
+            });
         let to_update = told(&self.affected[2])
-            .map(|(what, _, them)| format!("This version updates maps or soldiers in {what}. Open MODS to prepare {them} again."));
+            .map(|(names, one)| if one {
+                say!("This version updates maps or soldiers in {name}. Open MODS to prepare it again.", name = names)
+            } else {
+                say!("This version updates maps or soldiers in {names}. Open MODS to prepare them again.", names)
+            });
         let lines: Vec<String> = outdated.into_iter().chain(left_out).chain(to_update).collect();
-        self.pending = (!lines.is_empty()).then(|| lines.join(" "));
+        self.pending = (!lines.is_empty()).then(|| bfe_render::hud_model2::message::sentences(&lines));
     }
 }
 
@@ -1074,6 +1085,8 @@ pub struct ShellHost {
     /// The shared wgpu device and canvas when the window uses the native renderer.
     pub(super) native_menu: Option<std::rc::Rc<crate::graphics::Context>>,
     native_images: Option<crate::graphics::menu_backdrop::LoadingImages>,
+    /// Glyphs beyond the games' bitmap fonts, for the OpenGL canvas.
+    glyphs: GlyphPage,
     pub(super) replay_browser: Option<super::replay_browser::Browser>,
     /// The mod manager while MODS is open (made when the screen opens, dropped when it closes).
     pub(super) mods: Option<super::mods_manager::ModsManager>,
@@ -1143,6 +1156,7 @@ pub struct ShellHost {
     pub interface_surface: InterfaceSurfaceState,
     /// Stateful `bfe-interface` controller driving `OPTIONS` and its 4 sub-pages (`GAME`, `VIDEO`, `AUDIO`, `CONTROLS`).
     pub options_ctrl: OptionsController,
+    pub(super) language_picker: Option<super::language_picker::Picker>,
     /// The front-end options context set aside while the same controller serves an option page opened
     /// over a paused battle (`open_battle_options` / `close_battle_options`).
     front_end_options: Option<OptionsContext>,
@@ -1215,7 +1229,7 @@ pub struct ShellHost {
     list_roots: Vec<bfe_content::mods::OverlayHold>,
     /// Path to the prepared content directory once loaded.
     pub content_dir: Option<PathBuf>,
-    controls_content_root: Option<PathBuf>,
+    pub(super) controls_content_root: Option<PathBuf>,
     /// Current viewport dimensions `[width, height]` in physical pixels.
     pub size: [i32; 2],
     /// Compositor logical pixels used by menu geometry and pointer hit regions.
@@ -1318,7 +1332,8 @@ impl ShellHost {
         core.add_texture(solid_tex);
 
         // Slot 2 = built-in 5x7 ASCII fallback font texture.
-        let (font_rgba, fw, fh, fonts) = build_fallback_ascii_font(2);
+        let (font_rgba, fw, fh, mut fonts) = build_fallback_ascii_font(2);
+        fonts.complete(glyph_page::SHELL, HUD_WEIGHT, f64::from(size[1]) / 768.);
         let font_tex = Self::upload_rgba(&core.gl, fw as i32, fh as i32, &font_rgba)?;
         core.add_texture(font_tex);
 
@@ -1328,6 +1343,8 @@ impl ShellHost {
         let movie_handle = core.add_texture(movie_texture.texture);
         let right_handle = core.add_texture(right_texture.texture);
         let preview_handle = core.add_texture(preview_texture.texture);
+        let glyphs = GlyphPage::new(&core.gl)?;
+        assert_eq!(core.add_texture(glyphs.texture), glyph_page::SHELL);
         let textures = ShellTextures {
             movie: movie_handle,
             movie_preview: preview_handle,
@@ -1371,6 +1388,7 @@ impl ShellHost {
         let mut host = Self {
             native_menu: None,
             native_images: None,
+            glyphs,
             replay_browser: None,
             mods: None,
             mod_status: (0, false),
@@ -1425,6 +1443,7 @@ impl ShellHost {
             textures,
             interface_surface,
             options_ctrl,
+            language_picker: None,
             front_end_options: None,
             speaker_request: None,
             gpu_renderer,
@@ -1435,7 +1454,7 @@ impl ShellHost {
             pending_load: None,
             battle_loading_kind: loading_screen_for(GameFamily::Swbf1),
             loading_planet: "BATTLEFRONT ETERNAL".to_string(),
-            loading_text: "PREPARING CONTENT".to_string(),
+            loading_text: super::text_language::caption("PREPARING CONTENT").to_owned(),
             loading_time: 0.0,
             loading_frames: 0,
             loading_peak_ms: 0.,
@@ -1479,6 +1498,9 @@ impl ShellHost {
                 glyph.page = handle;
             }
             page_fonts.push(font);
+        }
+        for (font, weight) in page_fonts.iter_mut().zip([700, 900, 800, 800, 400, 600, 500]) {
+            font.complete(glyph_page::SHELL, weight, 1.);
         }
         let prose = page_fonts.pop().unwrap();
         let medium = page_fonts.pop().unwrap();
@@ -1613,6 +1635,7 @@ impl ShellHost {
         // Upload bitmap font atlas pages and build glyph metrics.
         let mut loaded_fonts = Self::load_fonts(&data, &mut upload_path);
         if Self::sanitize_shell_fonts("shell fonts", &mut loaded_fonts) {
+            loaded_fonts.complete(glyph_page::SHELL, HUD_WEIGHT, f64::from(self.size[1]) / 768.);
             self.fonts = loaded_fonts;
             let pages = made.borrow_mut().drain(..).collect();
             retired.extend(std::mem::replace(&mut self.content_fonts, pages));
@@ -1718,11 +1741,11 @@ impl ShellHost {
         self.loading_planet = load_map
             .map(|m| loading_planet_name(m, &data.strings))
             .unwrap_or_else(|| "NABOO".to_string());
-        self.loading_text = data
+        let word = data
             .strings
             .get(&data.load.text)
-            .cloned()
-            .unwrap_or_else(|| "LOADING".to_string());
+            .map_or("LOADING", String::as_str);
+        self.loading_text = super::text_language::caption(word).to_owned();
         self.textures = textures;
 
         // Rebuild `bfe-interface` fonts, surface, and `OptionsController` with loaded localization strings.
@@ -1930,12 +1953,7 @@ impl ShellHost {
             if action == bfe_interface::option_pages::RESTART_RENDERER {
                 self.renderer_restart = Some(self.options_ctrl.settings.get_string("renderer"));
             } else if action == "text-language" {
-                use bfe_render::hud_model2::catalog;
-                if let Err(error) = catalog::cycle_text_language() {
-                    eprintln!("text language not saved: {error}");
-                } else if let Some(root) = &self.controls_content_root {
-                    self.options_ctrl.context.swbf2_control_strings = super::control_strings::load(root);
-                }
+                self.language_picker = Some(super::language_picker::Picker::new(false));
             } else if action == "integrations" {
                 self.open_integrations(settings);
             } else if action == "updates" || action.starts_with("update-") {
@@ -1989,7 +2007,7 @@ impl ShellHost {
             "Battlefront Eternal is added to your Steam library as a non-Steam game. With Steam open, the game then starts through Steam, so your friends see “Playing Battlefront Eternal” and Steam counts your play time.".into(),
         ];
         if let Some(name) = account_name.filter(|s| !s.is_empty()) {
-            paragraphs.push(format!("Steam account: {name}."));
+            paragraphs.push(say!("Steam account: {name}.", name));
         }
         if running {
             paragraphs.push(
@@ -2361,13 +2379,8 @@ impl ShellHost {
         self.loading_map = Some(map_id.to_string());
         self.load_map_pictures(map_id, root, planet);
         self.prepare_loading_art();
-        self.loading_text = self
-            .app
-            .data
-            .strings
-            .get(&self.app.data.load.text)
-            .cloned()
-            .unwrap_or_else(|| "LOADING".to_string());
+        let word = self.app.data.strings.get(&self.app.data.load.text).map_or("LOADING", String::as_str);
+        self.loading_text = super::text_language::caption(word).to_owned();
         self.loading_time = 0.0;
         self.loading_frames = 0;
         self.loading_peak_ms = 0.;
@@ -2484,7 +2497,7 @@ impl ShellHost {
         } else {
             server_name.to_string()
         };
-        self.draw_loading_status(dt, &format!("STARTING HOSTED SERVER: {shown}"));
+        self.draw_loading_status(dt, &say!("STARTING HOSTED SERVER: {name}", name = shown));
     }
 
     fn draw_loading_status(&mut self, dt: f64, status: &str) {
@@ -2979,38 +2992,36 @@ impl ShellHost {
         // A server's mod the player holds but has switched off plays here, as the server plays it: told once.
         if self.session_note.is_none() {
             if let Some(first) = plan.switched_on.first().filter(|_| self.told_mods_off.insert(format!("{key} on"))) {
-                let (names, verb, it) = match plan.switched_on.len() {
-                    1 => (first.clone(), "is", "it"),
-                    n => (format!("{first} and {} more", n - 1), "are", "them"),
-                };
-                self.session_note = Some(format!(
-                    "{names} {verb} switched off in your mods. This server plays {it}, so you play with {it} here. Back when you leave."
-                ));
+                self.session_note = Some(match plan.switched_on.len() {
+                    1 => say!("{name} is switched off in your mods. This server plays it, so you play with it here. Back when you leave.", name = first),
+                    n => say!("{names} are switched off in your mods. This server plays them, so you play with them here. Back when you leave.",
+                        names = say!("{names} and {n} more", names = first, n = n - 1)),
+                });
             }
         }
         // The player's own mod that changes this battle's play keeps its sound and looks: told once.
         if self.session_note.is_none() {
             if let Some(first) = plan.presentation_only_names.first().filter(|_| self.told_mods_off.insert(format!("{key} presentation"))) {
-                self.session_note = Some(format!(
-                    "{first} changes how this battle plays, so you play it as the game does, with the mod's sound and looks. Back when you leave."
+                self.session_note = Some(say!(
+                    "{name} changes how this battle plays, so you play it as the game does, with the mod's sound and looks. Back when you leave.", name = first
                 ));
             }
         }
         // A server's mod this battle does not need (it changes only its looks): told once.
         if self.session_note.is_none() {
             if let Some(first) = plan.looks_only.first().filter(|_| self.told_mods_off.insert(format!("{key} looks"))) {
-                self.session_note = Some(format!(
-                    "{} changes only the looks of this battle, so you play it with the game's own. Get it from the server's Mods to see them.",
-                    first.name
+                self.session_note = Some(say!(
+                    "{name} changes only the looks of this battle, so you play it with the game's own. Get it from the server's Mods to see them.",
+                    name = first.name
                 ));
             }
         }
         // A server's mod that adds maps this battle does not play from it: told once.
         if self.session_note.is_none() {
             if let Some(first) = plan.other_maps.first().filter(|_| self.told_mods_off.insert(format!("{key} maps"))) {
-                self.session_note = Some(format!(
-                    "{} adds maps this server plays. This battle does not use it, so you join without it. Get it from the server's Mods before its battles.",
-                    first.name
+                self.session_note = Some(say!(
+                    "{name} adds maps this server plays. This battle does not use it, so you join without it. Get it from the server's Mods before its battles.",
+                    name = first.name
                 ));
             }
         }
@@ -3034,12 +3045,9 @@ impl ShellHost {
             return;
         }
         let names = match disabled {
-            [a] => a.clone(),
-            [a, b] => format!("{a} and {b}"),
-            [a, b, c] => format!("{a}, {b} and {c}"),
-            many => format!("{}, {} and {} more", many[0], many[1], many.len() - 2),
+            few @ ([_] | [_, _] | [_, _, _]) => bfe_render::hud_model2::message::listed(few),
+            many => say!("{names} and {n} more", names = many[..2].join(", "), n = many.len() - 2),
         };
-        let verb = if disabled.len() == 1 { "is" } else { "are" };
         let reason = if !allow_client_mods {
             "it forbids client mods"
         } else if unmodded {
@@ -3052,7 +3060,12 @@ impl ShellHost {
         } else {
             reason
         };
-        self.session_note = Some(format!("{names} {verb} off for this server: {reason}. Back when you leave."));
+        let reason = super::text_language::caption(reason);
+        self.session_note = Some(if disabled.len() == 1 {
+            say!("{name} is off for this server: {reason}. Back when you leave.", name = names, reason)
+        } else {
+            say!("{names} are off for this server: {reason}. Back when you leave.", names, reason)
+        });
     }
 
     /// Makes the mod manager when MODS opens and drops it when the screen is gone (it stays
@@ -3108,7 +3121,7 @@ impl ShellHost {
     pub(super) fn map_status(&self) -> Option<String> {
         let status = self.mod_maps.status()?;
         Some(match self.mod_maps.active.as_ref().map(|active| active.work.files()) {
-            Some(files) if files > 0 => format!("{status} {files} mod files checked"),
+            Some(files) if files > 0 => format!("{} {}", super::text_language::caption(status), counted!("{n} mod files checked", "{n} mod file checked", files)),
             _ => status.to_string(),
         })
     }
@@ -3138,7 +3151,7 @@ impl ShellHost {
             ScreenId::Mods if self.mods.as_ref().is_none_or(|m| m.checking()) => Some("Checking installed mods...".into()),
             ScreenId::InstantAction | ScreenId::HostDialog if self.can_skip_mods(screen) => self
                 .map_status()
-                .map(|status| format!("{status}\n\nClassic only plays without mods now. They stay installed, and you can turn them back on at any time.")),
+                .map(|status| format!("{status}\n\n{}", super::text_language::caption("Classic only plays without mods now. They stay installed, and you can turn them back on at any time."))),
             ScreenId::InstantAction | ScreenId::HostDialog => self.map_status(),
             _ => None,
         }
@@ -3238,7 +3251,7 @@ impl ShellHost {
             && matches!(self.app.current_screen(), ScreenId::Main | ScreenId::InstantAction)
         {
             if let Some(message) = self.mod_refresh.pending.take() {
-                self.app.popup = Some(PopupState::Notice { message });
+                self.app.popup = Some(PopupState::NamedNotice { message: String::new(), names: message });
             }
         }
     }
@@ -3879,8 +3892,15 @@ impl ShellHost {
         }
         self.core.state.reset();
     }
+    /// Put our own faces behind a game's HUD fonts that this host draws.
+    pub fn complete_fonts(&self, fonts: &mut [Font]) {
+        for font in fonts {
+            font.complete(glyph_page::SHELL, HUD_WEIGHT, f64::from(self.size[1]) / 768.);
+        }
+    }
     pub fn upload_and_draw_batch(&mut self) {
-        if let (Some(graphics), Some(images)) = (&self.native_menu, &self.native_images) {
+        if let (Some(graphics), Some(images)) = (&self.native_menu, &mut self.native_images) {
+            images.update_glyphs();
             graphics.with_menu(|menu, target| {
                 menu.draw_loading(target, &self.batch, self.textures.solid, images);
             }).expect("native loading canvas");
@@ -3888,6 +3908,7 @@ impl ShellHost {
         } else {
             self.draw_range(0, self.batch.count, true);
         }
+        bfe_text::begin_frame();
     }
     fn draw_range(&mut self, first: usize, last: usize, clear: bool) {
         self.draw_range_clipped(first, last, clear, None);
@@ -3952,6 +3973,7 @@ impl ShellHost {
         }
         // The blur compositor and window presentation issue raw GL calls.
         // Re-establish the HUD phase's state rather than trusting that cache.
+        self.glyphs.update(&self.core.gl);
         self.core.state.reset();
         self.hud.draw(&mut self.core);
         self.frames += 1;
@@ -3990,6 +4012,8 @@ impl ShellHost {
         }
         if new_size != self.size {
             self.size = new_size;
+            self.fonts.set_unit(f64::from(new_size[1]) / 768.);
+            self.loading_art.resize(new_size[1]);
             self.blur.resize(new_size)?;
             self.core.state.reset();
             self.canvas = Canvas::new(make_gl(), new_size)?;
@@ -4119,7 +4143,7 @@ impl ShellHost {
             let Some(sf) = lookup_font(names) else {
                 return Font {
                     height: default_h,
-                    glyphs: HashMap::new(),
+                    ..Font::default()
                 };
             };
             let first_valid_page = sf
@@ -4157,6 +4181,7 @@ impl ShellHost {
             Font {
                 height: sf.line_height.max(1.0),
                 glyphs,
+                own: None,
             }
         };
 
@@ -4228,60 +4253,22 @@ impl ShellHost {
                     "{context}: {} missing usable bitmap atlas; using {}",
                     NAMES[idx], NAMES[donor]
                 );
-                let cloned = Font {
-                    height: roles[donor].height,
-                    glyphs: roles[donor].glyphs.clone(),
-                };
-                *roles[idx] = cloned;
+                *roles[idx] = roles[donor].clone();
             }
         }
         true
     }
 
-    /// Creates a linear-filtered `CLAMP_TO_EDGE` 2D OpenGL texture from raw RGBA8 bytes.
     /// A client font's coverage as one channel (a quarter of RGBA's memory),
     /// sampled as white with that alpha; mip levels for its smaller sizes.
     pub(super) fn upload_page_font(
         gl: &glow::Context,
         alpha: &[u8],
     ) -> Result<glow::Texture, String> {
-        unsafe {
-            let texture = gl.create_texture().map_err(|e| e.to_string())?;
-            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
-            gl.tex_image_2d(
-                glow::TEXTURE_2D,
-                0,
-                glow::R8 as i32,
-                1024,
-                1024,
-                0,
-                glow::RED,
-                glow::UNSIGNED_BYTE,
-                glow::PixelUnpackData::Slice(Some(alpha)),
-            );
-            for (channel, source) in [
-                (glow::TEXTURE_SWIZZLE_R, glow::ONE),
-                (glow::TEXTURE_SWIZZLE_G, glow::ONE),
-                (glow::TEXTURE_SWIZZLE_B, glow::ONE),
-                (glow::TEXTURE_SWIZZLE_A, glow::RED),
-            ] {
-                gl.tex_parameter_i32(glow::TEXTURE_2D, channel, source as i32);
-            }
-            for (name, value) in [
-                (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
-                (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
-                (glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR),
-                (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
-            ] {
-                gl.tex_parameter_i32(glow::TEXTURE_2D, name, value as i32);
-            }
-            gl.generate_mipmap(glow::TEXTURE_2D);
-            gl.bind_texture(glow::TEXTURE_2D, None);
-            Ok(texture)
-        }
+        glyph_page::coverage(gl, None, 1024, Some(alpha), true)
     }
 
+    /// Creates a linear-filtered `CLAMP_TO_EDGE` 2D OpenGL texture from raw RGBA8 bytes.
     pub fn upload_rgba(
         gl: &glow::Context,
         width: i32,
@@ -4437,7 +4424,7 @@ mod multiplayer_form_tests {
         };
         for (code, label) in [("con", "CON"), ("ctf", "Flags {mod}")] {
             map.modes.push(PickMode {
-                code: code.into(), label: label.into(), help: String::new(),
+                code: code.into(), label: label.into(), help: String::new(), authored_help: false,
                 eras: vec!["k".into()], playable: vec!["k".into()],
             });
         }
@@ -4911,7 +4898,9 @@ mod multiplayer_form_tests {
 /// to its display name instead of its raw short map id.
 fn loading_planet_name(map: &ShellMap, strings: &BTreeMap<String, String>) -> String {
     let name = planet_name(&map.id, strings, map.load.as_ref());
-    if map.mod_id.is_some() && name.eq_ignore_ascii_case(&map.id) && !map.name.is_empty() {
+    if map.mod_id.is_none() {
+        super::text_language::caption(&name).to_owned()
+    } else if name.eq_ignore_ascii_case(&map.id) && !map.name.is_empty() {
         map.name.to_ascii_uppercase()
     } else {
         name

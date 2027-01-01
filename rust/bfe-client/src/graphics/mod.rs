@@ -12,6 +12,7 @@ mod device;
 mod upscalers;
 mod hud;
 pub(crate) mod eye_hud;
+mod glyphs;
 pub(crate) mod hud_images;
 mod resolve;
 #[cfg(all(feature = "dlss", any(windows, target_os = "linux")))]

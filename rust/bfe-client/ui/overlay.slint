@@ -1,3 +1,5 @@
+import { LanguageScreen, LanguageModel } from "screens/language.slint";
+export { LanguageModel } from "screens/language.slint";
 import { ScreenFrame, ScreenLayout } from "components/screen-frame.slint";
 import { BackdropMovies } from "components/media.slint";
 import { ReplayBrowserPage, ReplayEntryItem } from "replays.slint";
@@ -150,7 +152,7 @@ export component GameUi inherits Window {
     in property <string> spectator-right-rows;
     in property <string> pad-hint;
     in property <string> pad-settings;
-    in property <string> pad-panel-title: "Controller settings";
+    in property <string> pad-panel-title;
     in property <bool> pad-cursor;
     in property <length> pad-x;
     in property <length> pad-y;
@@ -166,7 +168,7 @@ export component GameUi inherits Window {
     in property <string> active-screen: "gate";
     in property <string> prompt-text: Theme.localized("PRESS ANY KEY OR CLICK TO BEGIN");
     in property <float> prompt-opacity: 1.0;
-    in property <string> screen-title: Theme.french-text ? "GESTION DES PROFILS" : "PROFILE MANAGEMENT";
+    in property <string> screen-title: "PROFILE MANAGEMENT";
     in property <[MenuRowItem]> rows: [];
     in property <int> selected-row: 0;
     in property <string> version-text: "";
@@ -270,6 +272,7 @@ export component GameUi inherits Window {
 
     out property <int> vote-columns: root.width >= root.height * 1.18 ? 3 : 2;
     public function controls-at(x: length, y: length) -> bool {
+        if (LanguageModel.visible) { return true; }
         if (VoteModel.active && (!VoteModel.scores || (x < root.width * 0.33 && y < root.height * 0.075))) { return true; }
         if (root.gameplay) {
             return battle-screen.controls-at(x, y);
@@ -307,7 +310,7 @@ export component GameUi inherits Window {
         // still draws into a layer of its own each frame.
         visible: root.render-pass != 2;
 
-        if SetupModel.visible && !root.gameplay: SetupScreen {
+        if SetupModel.visible && !root.gameplay && !LanguageModel.visible: SetupScreen {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
         }
 
@@ -393,8 +396,8 @@ export component GameUi inherits Window {
             }
             frame := ScreenFrame {
                 width: parent.width; height: parent.height;
-                title: root.active-screen == "mods" ? "MODS" : root.active-screen == "host" ? "HOST SERVER"
-                    : root.active-screen == "ia" ? "INSTANT ACTION" : "MULTIPLAYER";
+                title: root.active-screen == "mods" ? Theme.localized("MODS") : root.active-screen == "host" ? Theme.localized("HOST A SERVER")
+                    : root.active-screen == "ia" ? Theme.localized("INSTANT ACTION") : Theme.localized("MULTIPLAYER");
                 layout: ScreenLayout.wide;
                 left-highlighted: true;
                 left-activated => { root.back-activated(); }
@@ -618,6 +621,9 @@ export component GameUi inherits Window {
     if VoteModel.active && root.render-pass != 1: VotePanel {
         x: 0px; y: 0px; width: root.width; height: root.height;
         columns: root.vote-columns;
+    }
+    if LanguageModel.visible && root.render-pass != 1: LanguageScreen {
+        x: 0px; y: 0px; width: root.width; height: root.height;
     }
     if root.pad-cursor && root.render-pass != 1: Rectangle {
         x: root.pad-x - 5px; y: root.pad-y - 5px;

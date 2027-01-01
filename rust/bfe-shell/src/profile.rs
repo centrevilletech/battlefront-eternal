@@ -62,6 +62,9 @@ pub fn has_profile(name: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileState {
     pub name: String,
+    /// The player entered the default spelling explicitly. Only the profile row needs to know.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub typed_default_name: bool,
     pub draft: String,
     pub message: String,
     pub editing: bool,
@@ -84,6 +87,7 @@ impl ProfileState {
         let name = clean_player_name(initial);
         let caret = name.chars().count();
         Self {
+            typed_default_name: false,
             draft: name.clone(),
             name,
             message: String::new(),
@@ -110,6 +114,7 @@ impl ProfileState {
     /// Resets the profile back to `DEFAULT_PLAYER_NAME` (`DELETE PROFILE`).
     /// Ports the `delete` row action in `profile()`.
     pub fn delete_profile(&mut self) {
+        self.typed_default_name = false;
         self.name = DEFAULT_PLAYER_NAME.to_string();
         self.draft = self.name.clone();
         self.message.clear();
@@ -189,6 +194,7 @@ impl ProfileState {
     /// Commits `draft` via [`clean_player_name`] and closes the editor.
     pub fn submit(&mut self) -> &str {
         self.name = clean_player_name(&self.draft);
+        self.typed_default_name = self.name == DEFAULT_PLAYER_NAME && !self.draft.trim().is_empty();
         self.draft = self.name.clone();
         self.message.clear();
         self.editing = false;

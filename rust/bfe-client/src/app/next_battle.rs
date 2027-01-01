@@ -8,6 +8,7 @@ use bfe_battle_ui::scoreboard::NextFoot;
 #[derive(Default)]
 pub(super) struct Foot {
     said: Option<(Tally, u16, String)>,
+    language: usize,
     pub foot: Option<NextFoot>,
 }
 
@@ -19,9 +20,11 @@ impl Foot {
             return;
         };
         let left = ((next.ready_at - now) / 1000.).ceil().clamp(0., 999.) as u16;
-        if self.said.as_ref().is_some_and(|(tally, at, query)| *tally == next.tally && *at == left && *query == next.query) {
+        let language = bfe_render::hud_model2::language::active().index();
+        if language == self.language && self.said.as_ref().is_some_and(|(tally, at, query)| *tally == next.tally && *at == left && *query == next.query) {
             return;
         }
+        self.language = language;
         self.said = Some((next.tally, left, next.query.clone()));
         self.foot = Some(foot(next, left));
     }
@@ -33,13 +36,13 @@ fn foot(next: &NextMatch, left: u16) -> NextFoot {
     let waited = players > 0 && ready < players;
     let press = counted && !pressed && !loading && left > 0;
     let text = if loading || left == 0 {
-        format!("{} {}", caption("LOADING"), next.title().to_uppercase())
+        say!("LOADING {name}", name = next.heading())
     } else if waited && !press {
-        format!("{} {ready}/{players} ({left} s)", caption("WAITING FOR OTHERS"))
+        say!("WAITING FOR OTHERS {ready}/{total} ({n} s)", ready, total = players, n = left)
     } else if waited && players > 1 {
-        format!("{} {ready}/{players} ({left} s)", caption("PLAYERS READY"))
+        say!("PLAYERS READY {ready}/{total} ({n} s)", ready, total = players, n = left)
     } else {
-        format!("{} {left}", caption("NEXT BATTLE IN"))
+        say!("NEXT BATTLE IN {n}", n = left)
     };
     NextFoot { label: caption("NEXT").into(), text, press }
 }

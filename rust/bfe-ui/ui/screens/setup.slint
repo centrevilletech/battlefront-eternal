@@ -76,10 +76,10 @@ export global SetupModel {
     in-out property <[SetupPhaseItem]> phases: [
         { label: Theme.localized("GALAXY"), state: 0 },
         { label: Theme.localized("ARMIES"), state: 0 },
-        { label: "INTERFACE", state: 0 },
+        { label: Theme.localized("INTERFACE"), state: 0 },
         { label: Theme.localized("BATTLEFIELDS"), state: 0 },
         { label: Theme.localized("SOUND"), state: 0 },
-        { label: "TEXTURES", state: 0 },
+        { label: Theme.localized("TEXTURES"), state: 0 },
         { label: Theme.localized("MOVIES"), state: 0 },
     ];
 
@@ -140,7 +140,7 @@ component SetupTitle inherits Rectangle {
 
     title-measure := Text {
         visible: false;
-        text: root.title.to-uppercase();
+        text: Theme.upper(root.title);
         font-family: Theme.font-family;
         font-size: root.span-size;
         font-weight: 850;
@@ -175,7 +175,7 @@ component SetupTitle inherits Rectangle {
             y: Theme.eternal ? -0.09 * root.span-size : Theme.bf2 ? 1px : 0px;
             width: parent.width - (Theme.bf1 ? 2.6 * root.span-size : 0px);
             height: Theme.eternal ? root.span-size * 1.05 : parent.height;
-            text: root.title.to-uppercase();
+            text: Theme.upper(root.title);
             font-family: Theme.font-family;
             font-size: root.span-size;
             font-weight: 850;
@@ -325,7 +325,7 @@ component SetupPhaseCell inherits Rectangle {
         x: 0px;
         y: 10px;
         width: parent.width;
-        text: root.state == 3 ? root.label + " OFF" : root.label;
+        text: root.label;
         font-family: Theme.font-family;
         font-size: root.label-size;
         font-weight: 700;
@@ -773,7 +773,7 @@ export component SetupScreen inherits Rectangle {
                         VerticalLayout {
                             padding-bottom: 4px;
                             Text {
-                                text: SetupModel.other-copies.length == 1 ? "ANOTHER COPY FOUND" : "OTHER COPIES FOUND";
+                                text: SetupModel.other-copies.length == 1 ? Theme.localized("ANOTHER COPY FOUND") : Theme.localized("OTHER COPIES FOUND");
                                 font-family: Theme.font-family;
                                 line-height-factor: 1.5 / Theme.font-natural-line;
                                 font-size: 11px;
@@ -1000,10 +1000,11 @@ export component SetupScreen inherits Rectangle {
                                 }
                             }
                             variant: ButtonVariant.small;
-                            // One button alone wider than the panel (a long label in a
-                            // narrow window) gives up its padding and letter spacing
-                            // and shrinks its letters instead of leaving the panel.
-                            max-btn-width: root.inner-width;
+                            // A button wider than its share of the row (a long label
+                            // in a narrow window) gives up its padding and letter
+                            // spacing and shrinks its letters instead of pushing
+                            // its row out of the panel.
+                            max-btn-width: !Theme.fit-text ? root.inner-width : (root.inner-width - (row.items.length - 1) * min(14px, max(8px, 0.8 * Theme.vw))) / max(1, row.items.length);
                             label: item.label;
                             highlighted: item.action-index == SetupModel.selected-action;
                             changed hovered => {
@@ -1034,7 +1035,7 @@ export component SetupScreen inherits Rectangle {
                             activated => { SetupModel.details-toggled(); }
                             link-label := Text {
                                 x: 8px; y: 2px;
-                                text: SetupModel.details-label != "" ? SetupModel.details-label : SetupModel.show-details ? "HIDE DETAILS" : "SHOW DETAILS";
+                                text: SetupModel.details-label != "" ? SetupModel.details-label : SetupModel.show-details ? Theme.localized("HIDE DETAILS") : Theme.localized("SHOW DETAILS");
                                 font-family: Theme.font-family;
                                 font-size: min(13px, max(11px, 1.4 * Theme.vh));
                                 font-weight: 700;

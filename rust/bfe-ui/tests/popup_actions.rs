@@ -112,7 +112,7 @@ fn popup_actions_fit_the_panel_and_click_in_order_after_resize() {
         let case = format!("{look} {w}x{h} at {scale}x, {count} actions");
         theme.set_menu_theme(look.into());
         theme.set_scale_factor(scale);
-        theme.set_french_text(french);
+        theme.set_text_language(if french { "fr" } else { "en" }.into());
         window.dispatch_event(WindowEvent::ScaleFactorChanged {
             scale_factor: scale,
         });
@@ -182,8 +182,8 @@ fn popup_actions_fit_the_panel_and_click_in_order_after_resize() {
                 );
                 // Changing only the last letter must change the lower line of ink.
                 suffix.set("B");
-                theme.set_french_text(false);
-                theme.set_french_text(true);
+                theme.set_text_language("en".into());
+                theme.set_text_language("fr".into());
                 let changed = draw(&window, w, h);
                 assert!(
                     ((b.top + b.bottom) / 2..b.bottom).any(|y| {

@@ -10,9 +10,16 @@ use std::time::Duration;
 
 #[test]
 fn live_privacy_changes_clear_old_readings_and_gate_directory_connections() {
-    let backend = TcpListener::bind("127.0.0.1:0").unwrap();
+    // Windows can reserve a port for one protocol and hand it out for the
+    // other, so take the first port that is free for both.
+    let (backend, udp) = (0..50)
+        .find_map(|_| {
+            let backend = TcpListener::bind("127.0.0.1:0").ok()?;
+            let udp = UdpSocket::bind(backend.local_addr().ok()?).ok()?;
+            Some((backend, udp))
+        })
+        .expect("a port free for both TCP and UDP");
     backend.set_nonblocking(true).unwrap();
-    let udp = UdpSocket::bind(backend.local_addr().unwrap()).unwrap();
     let directory = TcpListener::bind("127.0.0.1:0").unwrap();
     let client = MasterClient::new(
         format!("http://{}", directory.local_addr().unwrap()),

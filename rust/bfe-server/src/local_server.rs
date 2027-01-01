@@ -1680,11 +1680,23 @@ impl LocalDedicatedServer {
     /// Broadcasts an admin announcement chat message to all connected players
     /// (`notice(m.text)` for `m.type === "announcement"`).
     pub fn announce(&self, text: &str) {
+        self.announce_chat(text, false);
+    }
+
+    /// Built-in announcements have English wording even on a translated host.
+    pub fn announce_system(&self, text: &str) {
+        self.announce_chat(text, true);
+    }
+
+    fn announce_chat(&self, text: &str, system: bool) {
         if text.is_empty() {
             return;
         }
         let Ok(mut u) = self.udp.lock() else { return };
-        u.broadcast_events(&server_message(text));
+        let mut line = server_message(text);
+        // Explicit false distinguishes the operator's own words from older unmarked notices.
+        line["system"] = Value::Bool(system);
+        u.broadcast_events(&line);
         u.flush();
     }
 

@@ -29,7 +29,7 @@ export struct OptionsTabItem {
 
 export global OptionsModel {
     in property <string> subscreen: "";
-    in property <string> title: "OPTIONS";
+    in property <string> title: Theme.localized("OPTIONS");
     in property <bool> dim-behind: false;
     in property <[MenuRowItem]> hub-rows;
     in property <int> selected-hub-row: 0;
@@ -68,7 +68,7 @@ export global OptionsModel {
     in property <string> active-tab: "infantry";
     in property <int> selected-tab: 0;
     in property <bool> tabs-focused: false;
-    in property <string> controls-heading: "CONFIG BINDINGS";
+    in property <string> controls-heading: Theme.localized("CONFIG BINDINGS");
     in property <[ListEntry]> binding-entries;
     in-out property <int> selected-binding: 0;
     in property <bool> bindings-focused: false;
@@ -81,7 +81,7 @@ export global OptionsModel {
     in property <bool> modal-open: false;
     in property <bool> key-capture-open: false;
     in property <string> modal-message: "";
-    in property <string> modal-accept-label: "OK";
+    in property <string> modal-accept-label: Theme.localized("OK");
     in property <string> modal-cancel-label: "";
     in property <int> modal-selected-button: 0;
 
@@ -111,13 +111,9 @@ component OptionsHubBody inherits Rectangle {
     property <string> hub-title: OptionsModel.title;
     changed hub-title => { if (!root.leaving) { root.kept-title = root.hub-title; } }
     // Wide enough for the longest label in a small window (the pause menu's rule).
-    pure function button-label(item: MenuRowItem) -> string {
-        return item.id == "text-language" ? (Theme.french-text ? "LANGUE : FRANÇAIS"
-            : Theme.german-text ? "SPRACHE: DEUTSCH" : "LANGUAGE: ENGLISH") : item.label;
-    }
     m-hub := VerticalLayout {
         visible: false; x: 0px; y: 0px;
-        for item in OptionsModel.hub-rows: PageButton { label: root.button-label(item); }
+        for item in OptionsModel.hub-rows: PageButton { label: item.label; }
     }
     property <length> button-width: min(max(min(400px, 30 * Theme.vw) - 16px, m-hub.preferred-width), 86 * Theme.vw - 16px);
     // The earlier build puts 5.55vh between the title and the first button and keeps 0.55vh more
@@ -141,6 +137,7 @@ component OptionsHubBody inherits Rectangle {
     property <length> top-y: max(7 * Theme.vh, (7 * Theme.vh + root.foot-limit - root.stack-height) / 2);
 
     title-el := PageTitle {
+        fit-width: root.width - 2 * (Theme.bfe-edge + (Theme.bf2 ? 214px : 200px));
         x: (root.width - self.width) / 2;
         y: root.top-y;
         title: root.leaving ? root.kept-title : OptionsModel.title;
@@ -154,7 +151,7 @@ component OptionsHubBody inherits Rectangle {
         for item[index] in OptionsModel.hub-rows: PageButton {
             width: root.button-width;
             height: root.row-height;
-            label: root.button-label(item);
+            label: item.label;
             disabled: item.disabled;
             focus-on-hover: false;
             motion-leaving: root.leaving;
@@ -233,6 +230,7 @@ component OptionsRowsPanel inherits Rectangle {
                 height: root.rows-height;
                 spacing: 0px;
                 for item[index] in OptionsModel.option-rows: OptionRow {
+                    in-view: scroll.in-view(index * Theme.option-height, Theme.option-height);
                     width: scroll.width;
                     label: item.label;
                     value-text: item.value-text;
@@ -376,6 +374,7 @@ component ControlsOptionsPanel inherits Rectangle {
                 height: root.rows-height;
                 spacing: 0px;
                 for item[index] in OptionsModel.option-rows: OptionRow {
+                    in-view: scroll.in-view(index * Theme.option-height, Theme.option-height);
                     width: scroll.width;
                     label: item.label;
                     value-text: item.value-text;

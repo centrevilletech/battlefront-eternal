@@ -1,0 +1,20 @@
+[package]
+name = "bfe-text"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+description = "Typefaces, glyphs on demand, casing and line breaks for every display language"
+
+[dependencies]
+bfe-family = { path = "../bfe-family" }
+# The versions Slint's own text layout uses, so nothing is linked twice.
+fontique = { version = "0.11.1", default-features = false, features = ["std"] }
+harfrust = { version = "0.12", default-features = false, features = ["std"] }
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+icu_segmenter = { version = "2.4", default-features = false, features = ["compiled_data"] }
+swash = { version = "0.2.10", default-features = false, features = ["std", "scale", "render"] }
+
+[dev-dependencies]
+bfe-test-alloc = { path = "../bfe-test-alloc" }
+serde_json = "1"

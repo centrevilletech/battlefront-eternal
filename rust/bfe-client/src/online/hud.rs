@@ -1,7 +1,7 @@
 //! Battle HUD admission and raw network facts. HudModel retains all display
 //! clocks, panel fills, colours, text layout, radar and interface geometry.
 use super::{hud_target::Hovered, mission::Panel, receiver::Receiver, replay::Replay};
-use crate::render_bridge::Bridge;
+use crate::{app::text_language::binding_keys, render_bridge::Bridge};
 use bfe_content_native::{loader::authored_json, BattleContent};
 use bfe_presentation::network_layout::{net_kind as k, net_record as r};
 use bfe_render::{
@@ -135,7 +135,16 @@ pub struct PostChange {
 pub fn post_change_line(strings: &HashMap<String, String>, change: &PostChange, team: &str) -> String {
     let key = if change.captured { "game.infomsg.captured" } else { "game.infomsg.lost" };
     let template = strings.get(key).or_else(|| strings.get(super::post_names::template_2005(key))).map(String::as_str);
-    super::hud_feed::fill(template, &[team, &change.post])
+    post_line(template, team, &change.post, change.captured)
+}
+
+fn post_line(template: Option<&str>, team: &str, post: &str, captured: bool) -> String {
+    use bfe_render::hud_model2::captions::{caption, message};
+    if bfe_render::hud_model2::language::active().code() == "en" && template.is_some() {
+        return super::hud_feed::fill(template, &[team, post]);
+    }
+    let line = if captured { "{team} captured the {post}" } else { "{team} lost the {post}" };
+    message(line, &[("team", &caption(team)), ("post", &bfe_render::hud_model2::captions::post_name(post))])
 }
 
 #[derive(Clone, Debug)]
@@ -1530,9 +1539,12 @@ impl Prepared {
         for (i, (height, rows)) in self.fonts.iter().enumerate() {
             bridge.hud_model_font(i as u32, *height, rows);
         }
+        let mut fonts = std::mem::take(&mut bridge.hud_model.fonts);
+        bridge.hud_complete_fonts(&mut fonts, size[1])?;
+        bridge.hud_model.fonts = fonts;
         let mut labels = vec![0u32];
         for label in &self.labels[1..] {
-            labels.push(bridge.hud_model_text(label, false));
+            labels.push(bridge.hud_model.add_caption(label, false));
         }
         let mut mounts = self.mounts;
         for mount in &mut mounts {
@@ -1555,41 +1567,32 @@ impl Prepared {
         .enumerate()
         {
             bridge.hud_model.input[H::PROMPT_TEXTS + 2 + index] =
-                bridge.hud_model_text(text, false) as f64;
+                bridge.hud_model.add_caption(text, false) as f64;
         }
         for (at, key, fallback) in [
-            (H::VICTORY, "hud.victory_in", ""),
-            (H::DEFEAT, "hud.defeat_in", ""),
+            (H::VICTORY, "hud.victory_in", "VICTORY IN"),
+            (H::DEFEAT, "hud.defeat_in", "DEFEAT IN"),
             (
                 H::LEAVING_TEXT,
                 "game.tooltips.leaving_battlefield",
                 "LEAVING BATTLEFIELD",
             ),
         ] {
-            let text = self.strings[key].as_str().unwrap_or(fallback);
-            let id = bridge.hud_model_text(text, false);
+            let text = self.strings[key].as_str().filter(|s| !s.trim().is_empty()).unwrap_or(fallback);
+            let id = bridge.hud_model.add_caption(text, false);
             bridge.hud_model.input[at] = id as f64;
         }
         // killMessage's lines by type (died, suicide, teamkill, killed):
         // the localized template, else its English fallback. The feed puts
         // the whole line in capitals, as BattleHud.message does.
-        for (index, (key, fallback)) in [
-            ("game.infomsg.died", "%s DIED"),
-            ("game.infomsg.suicide", "%s KILLED HIMSELF"),
-            ("game.infomsg.teamkill", "%s KILLED TEAMMATE %s"),
-            ("game.infomsg.killed", "%s KILLED %s"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let text = self.strings[key].as_str().filter(|text| !text.is_empty()).unwrap_or(fallback);
-            bridge.hud_model.input[H::KILL_TEMPLATES + index] = bridge.hud_model_text(text, true) as f64;
+        for (index, template) in bfe_render::hud_model2::captions::KILL[..4].iter().enumerate() {
+            bridge.hud_model.input[H::KILL_TEMPLATES + index] = bridge.hud_model.add_caption(template, false) as f64;
         }
         for (menu, group) in ["field", "driver", "gunner"].into_iter().enumerate() {
             for (line, side) in ["up", "down", "right", "left"].into_iter().enumerate() {
                 let text = self.strings[&format!("game.squadcommand.{group}.{side}")].as_str().filter(|text| !text.trim().is_empty());
                 if let Some(text) = text {
-                    bridge.hud_model.squad_texts[menu][line] = bridge.hud_model_text(text, true) as usize;
+                    bridge.hud_model.squad_texts[menu][line] = bridge.hud_model.add_caption(text, true) as usize;
                 }
             }
         }
@@ -1613,7 +1616,7 @@ impl Prepared {
         }
         input[render::IN_SLOTS..render::IN_SLOTS + 3].copy_from_slice(&[2., 3., 4.]);
         input[render::IN_VIEWPORT..render::IN_VIEWPORT + 2].copy_from_slice(&[size[0] as f64, size[1] as f64]);
-        let mut posts=self.posts;for post in &mut posts{post.row[P::LABEL]=if post.map.is_empty(){0.}else{bridge.hud_model_text(&post.map,true)as f64};}
+        let mut posts=self.posts;for post in &mut posts{post.row[P::LABEL]=if post.map.is_empty(){0.}else{bridge.hud_model.add_caption(&post.map,true)as f64};}
         let names: HashMap<String, u32> = self.names.into_iter().collect();
         // The shared HUD addresses pictures by handle, the 2005 map by name.
         let icon_names: HashMap<_, _> = names.iter().map(|(name, id)| (*id, name.to_ascii_lowercase())).collect();
@@ -1634,8 +1637,8 @@ impl Prepared {
         // onOver uses the two literal banner labels, not the
         // localized "VICTORY IN" / "DEFEAT IN" countdown templates.
         let end_labels = [
-            bridge.hud_model_text("VICTORY", false),
-            bridge.hud_model_text("DEFEAT", false),
+            bridge.hud_model.add_caption("VICTORY", false),
+            bridge.hud_model.add_caption("DEFEAT", false),
         ];
         let mut feed = super::hud_feed::Feed::new(self.feed);
         for (line, key) in feed.squad_lines.iter_mut().zip(["731fd493", "0e0280e5", "f00699ad", "7e3c4096"]) {
@@ -1719,8 +1722,7 @@ impl Prepared {
             .map_or("", String::as_str);
         hud.set_flight_key(bridge, &bfe_interface::key_name(code));
         // The change of unit at a post (an addition to 2004 battles): its prompt in the tool-tip line.
-        bridge.hud_model.input[H::POST_CHANGE_TEXT] =
-            bridge.hud_model_text(&format!("{} TO CHANGE UNIT", bfe_interface::key_name("KeyE")), false) as f64;
+        hud.set_use_key(bridge, &bfe_interface::key_name("KeyE"));
         Ok(hud)
     }
 }
@@ -2162,7 +2164,8 @@ impl Hud {
         }
         self.use_key.clear();
         self.use_key.push_str(key);
-        bridge.hud_model.input[H::POST_CHANGE_TEXT] = bridge.hud_model_text(&format!("{key} TO CHANGE UNIT"), false) as f64;
+        let text = bfe_render::hud_model2::captions::message("{key} TO CHANGE UNIT", &[("key", &binding_keys(key))]);
+        bridge.hud_model.input[H::POST_CHANGE_TEXT] = bridge.hud_model_text(&text, false) as f64;
     }
 
     // BattleHud.promptLine uses the first physical key of the flight binding.
@@ -2173,20 +2176,20 @@ impl Hud {
         }
         self.flight_key.clear();
         self.flight_key.push_str(key);
-        let takeoff = self
-            .strings
-            .get("game.tooltips.flyertakeoff")
-            .map_or("TO TAKE OFF", String::as_str);
-        for (index, hint) in [takeoff, "TO LAND"].iter().enumerate() {
-            let text = if key.is_empty() {
-                (*hint).to_string()
-            } else {
-                format!("{key} {hint}")
-            };
-            bridge.hud_model.input[H::PROMPT_TEXTS + index] =
-                bridge.hud_model_text(&text, false) as f64;
+        let key = binding_keys(key);
+        for (index, hint) in ["{key} TO TAKE OFF", "{key} TO LAND"].into_iter().enumerate() {
+            let text = bfe_render::hud_model2::captions::message(hint, &[("key", &key)]);
+            bridge.hud_model.input[H::PROMPT_TEXTS + index] = bridge.hud_model_text(text.trim(), false) as f64;
         }
     }
+
+    pub(crate) fn refresh_keys(&mut self, bridge: &mut Bridge) {
+        let use_key = std::mem::take(&mut self.use_key);
+        let flight_key = std::mem::take(&mut self.flight_key);
+        self.set_use_key(bridge, &use_key);
+        self.set_flight_key(bridge, &flight_key);
+    }
+
     /// Draws the Enhanced reticle pictures for the current screen size (at load and after
     /// a resize). A failure keeps the authored textures; it never stops the battle.
     pub fn draw_reticles(&mut self, bridge: &mut Bridge, renderer: &mut crate::resources::Resources) {
@@ -2247,7 +2250,7 @@ impl Hud {
         for &(team, class) in &lost[..count] {
             let name = self.team_names.get(team as usize).map_or("", String::as_str);
             let template = self.strings.get("game.infomsg.lost").or_else(|| self.strings.get(super::post_names::template_2005("game.infomsg.lost"))).map(String::as_str);
-            let line = super::hud_feed::fill(template, &[name, self.feed.post_label(class)]);
+            let line = post_line(template, name, self.feed.post_label(class), false);
             self.feed.message(&mut bridge.hud_model, &line, self.radar.color_relation(receiver.own.team, team as usize));
         }
         // Only summaries delivered since the previous frame are decoded.
@@ -2332,7 +2335,7 @@ impl Hud {
                     if let Some((key, by)) = super::hud_feed::post_change(post.seen.replace((team, active)), team, active, post.building) {
                         let name = self.team_names.get(by as usize).map_or("", String::as_str);
                         let template = self.strings.get(key).or_else(|| self.strings.get(super::post_names::template_2005(key))).map(String::as_str);
-                        let line = super::hud_feed::fill(template, &[name, &post.label]);
+                        let line = post_line(template, name, &post.label, key == "game.infomsg.captured");
                         self.feed.message(&mut bridge.hud_model, &line, self.radar.color_relation(receiver.own.team, by as usize));
                         let sequence = self.post_changes.last().map_or(0, |c| c.sequence.wrapping_add(1));
                         if self.post_changes.len() == POST_CHANGES_KEPT {
@@ -2377,7 +2380,7 @@ impl Hud {
                     if post.label != *label {
                         post.label.clone_from(label);
                         post.map.clone_from(label);
-                        post.row[P::LABEL] = bridge.hud_model_text(label, true) as f64;
+                        post.row[P::LABEL] = bridge.hud_model.add_caption(label, true) as f64;
                     }
                     if let Some(meta) = self.post_meta.get_mut(i) {
                         meta.position.copy_from_slice(&hull[r::POSITION..r::POSITION + 3]);

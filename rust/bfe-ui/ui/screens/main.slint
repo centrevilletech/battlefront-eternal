@@ -46,7 +46,7 @@ export component ThemePicker inherits Rectangle {
             width: max(178px, self.preferred-width);
             height: root.height;
             uppercase: false;
-            choices: ["Battlefront (2004)", "Battlefront II (2005)", "Eternal"];
+            choices: [Theme.localized("Battlefront (2004)"), Theme.localized("Battlefront II (2005)"), "Eternal"];
             current-index <=> root.current-index;
             open <=> root.open;
             selection-changed(idx) => { root.theme-selected(idx); }
@@ -243,7 +243,10 @@ export component ProfileModal inherits Rectangle {
         accepted => { if (!root.closing) { root.saved(root.draft); } }
         cancelled => { if (!root.closing) { root.cancelled(); } }
         field := InputField {
-            width: 217px;
+            preferred-width: 217px;
+            max-width: 217px;
+            // Longer words around it may take some of its room in a narrow window.
+            min-width: Theme.fit-text ? 120px : 217px;
             height: 43px;
             text <=> root.draft;
             edited(val) => { if (!root.closing) { root.edited(val); } }
@@ -264,7 +267,7 @@ export component DiscordOfferModal inherits Rectangle {
         transform-scale: root.closing ? 1 - 0.06 * Motion.popup-out : 0.94 + 0.06 * Motion.popup-in;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        eyebrow: "DISCORD";
+        eyebrow: Theme.localized("DISCORD");
         title: Theme.localized("SHOW DISCORD FRIENDS WHAT YOU PLAY?");
         paragraphs: [
             Theme.localized("Battlefront Eternal can show “Playing Battlefront Eternal” on your Discord profile while you play. With map and server, friends also see the battle you are in and the server's name."),
@@ -304,10 +307,7 @@ export component DiscordOfferModal inherits Rectangle {
 
 // Steam non-Steam shortcut offer modal (steamDialog).
 export component SteamOfferModal inherits Rectangle {
-    in property <[string]> paragraphs: [
-        "Battlefront Eternal is added to your Steam library as a non-Steam game. With Steam open, the game then starts through Steam, so your friends see “Playing Battlefront Eternal” and Steam counts your play time.",
-        "You can remove it again in Options, Steam & Discord."
-    ];
+    in property <[string]> paragraphs;
     in property <string> status-text;
     in property <bool> status-error: false;
     in property <string> accept-label: Theme.localized("Add to Steam");
@@ -323,7 +323,7 @@ export component SteamOfferModal inherits Rectangle {
         transform-scale: root.closing ? 1 - 0.06 * Motion.popup-out : 0.94 + 0.06 * Motion.popup-in;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        eyebrow: "STEAM";
+        eyebrow: Theme.localized("STEAM");
         title: Theme.localized("SHOW STEAM FRIENDS WHEN YOU PLAY");
         paragraphs: root.paragraphs;
         status-text: root.status-text;
@@ -361,7 +361,7 @@ export component ShellPopupModal inherits Rectangle {
     in property <string> notes-footer: "";
     in property <int> scroll-tick: 0;
     in property <length> scroll-delta: 0px;
-    in property <string> accept-label: "OK";
+    in property <string> accept-label: Theme.localized("OK");
     in property <string> middle-label;
     in property <string> cancel-label;
     in property <int> selected-button: 0;

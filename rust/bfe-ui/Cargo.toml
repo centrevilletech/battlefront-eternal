@@ -10,6 +10,8 @@ description = "Shared native page theme and Slint components"
 game = []
 
 [dependencies]
+bfe-family = { path = "../bfe-family" }
+bfe-text = { path = "../bfe-text" }
 slint.workspace = true
 
 [build-dependencies]
@@ -18,3 +20,4 @@ slint-build.workspace = true
 [dev-dependencies]
 # Render the game's overlay into a test buffer without opening a desktop window.
 i-slint-renderer-software = "=1.18.1"
+serde_json = "1"

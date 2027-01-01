@@ -101,22 +101,10 @@ pub struct Page {
 }
 impl Page {
     pub fn new(body: Font, logo: Font) -> Self {
-        let title = Font {
-            height: logo.height,
-            glyphs: logo.glyphs.clone(),
-        };
-        let bold = Font {
-            height: body.height,
-            glyphs: body.glyphs.clone(),
-        };
-        let regular = Font {
-            height: body.height,
-            glyphs: body.glyphs.clone(),
-        };
-        let medium = Font {
-            height: body.height,
-            glyphs: body.glyphs.clone(),
-        };
+        let title = logo.clone();
+        let bold = body.clone();
+        let regular = body.clone();
+        let medium = body.clone();
         Self {
             clock: 0.,
             wide: false,
@@ -126,8 +114,8 @@ impl Page {
             part: Glide::new(0., 1.6, [0.2, 0.8, 0.2, 1.]),
             dim: Glide::new(0., 0.45, [0.25, 0.1, 0.25, 1.]),
             depth_glide: Glide::new(0., 1.6, [0.2, 0.8, 0.2, 1.]),
-            prose: Font {height: regular.height,glyphs:regular.glyphs.clone()},
-            mono: Font {height: regular.height,glyphs:regular.glyphs.clone()},
+            prose: regular.clone(),
+            mono: regular.clone(),
             regular,
             medium,
             bold,
@@ -242,7 +230,7 @@ impl Page {
                 match a.popup {
                     None => 0,
                     Some(PopupState::OnlineNotice { .. }) => 5,
-                    Some(PopupState::Notice { .. }) => 1,
+                    Some(PopupState::Notice { .. } | PopupState::NamedNotice { .. }) => 1,
                     Some(PopupState::ConfirmExit { .. }) => 2,
                     Some(PopupState::HostClosePrompt { .. }) => 3,
                     Some(PopupState::Choice { .. }) => 6,

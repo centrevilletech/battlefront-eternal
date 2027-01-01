@@ -58,6 +58,8 @@ export struct BattleChatLine { prefix: string, text: string, color: color }
 export global BattleModel {
     in-out property <bool> spectate-available;
     in-out property <string> spectator-mode;
+    out property <string> spectator-movement: spectator-mode == "Free camera"
+        ? Theme.localized("WASD: move    Mouse: look    Space / C: rise / descend    Shift: fast") : "";
     in-out property <bool> free-camera-active;
     in-out property <string> replay-status;
     callback spectate();
@@ -442,6 +444,7 @@ export component BattleSpawnScreen inherits Rectangle {
             spacing: 0.2 * Theme.vh;
             PageText {
                 role: TextRole.prompt;
+                wrap: Theme.fit-text ? word-wrap : no-wrap;
                 text: BattleModel.hero-offer-text;
                 color: Theme.bfe-team-own;
                 horizontal-alignment: left;
@@ -1735,9 +1738,9 @@ export component BattleScreen inherits Rectangle {
                 ? Theme.localized(BattleModel.spectator-mode) + "    |    " + Theme.localized("Esc for pause menu") + "\n"
                 + Theme.localized("WASD to move    Mouse to look    Space / C up or down    Left Shift to speed up")
                 : (BattleModel.replay-status == "" ? "" : BattleModel.replay-status + "\n")
-                + BattleModel.spectator-mode + "    |    Left / Right: follow    F: free    M: map"
-                + (BattleModel.replay-status == "" ? "    F6: deploy" : "\nP: pause    [ / ]: speed    Page Up / Down: seek    F6: leave")
-                + (BattleModel.spectator-mode == "Free camera" ? "\nWASD: move    Mouse: look    Space / C: rise / descend    Shift: fast" : "");
+                + Theme.localized(BattleModel.spectator-mode) + "    |    " + Theme.localized("Left / Right: follow    F: free    M: map")
+                + (BattleModel.replay-status == "" ? "    " + Theme.localized("F6: deploy") : "\n" + Theme.localized("P: pause    [ / ]: speed    Page Up / Down: seek    F6: leave"))
+                + (BattleModel.spectator-movement == "" ? "" : "\n" + BattleModel.spectator-movement);
             vertical-alignment: center;
             horizontal-alignment: center;
         }
