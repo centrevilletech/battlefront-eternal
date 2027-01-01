@@ -14,7 +14,8 @@ use one core for most of their time. This runs the same programs, several at a t
 3. The programs run, at most --jobs at once, the longest first (build/ci/test-times.json), with the
    doc tests (cargo test --doc, when cargo test would run them or --doc asks) as one more job.
 
-Programs named there as timed (they measure real time) run first, each alone, with all the cores.
+Programs named there as timed (they measure real time) run first, each alone, with all the cores
+(and, for one that mostly waits, threads_per_core test threads for each core).
 A program can be run in parts there: one job for each named part, in order, with that part's
 filters (test names containing them) less the earlier parts' tests, and one job for the rest
 (skipping them all). Its parts must together list its tests each once, ignored as it lists them;
@@ -224,9 +225,10 @@ def expected_programs(metadata, cargo_args):
 
 def load_times(path):
     if not path.exists():
-        return {}, {}, {}, {}
+        return {}, {}, {}, {}, {}
     data = json.loads(path.read_text(encoding="utf-8"))
-    return data.get("seconds", {}), data.get("timed", {}), data.get("peak_mb", {}), data.get("parts", {})
+    return (data.get("seconds", {}), data.get("timed", {}), data.get("peak_mb", {}), data.get("parts", {}),
+            data.get("threads_per_core", {}))
 
 
 def memory_available_mb():
@@ -792,7 +794,7 @@ def main():
         jobs = options.jobs or len(os.sched_getaffinity(0))
     except AttributeError:
         jobs = options.jobs or os.cpu_count() or 1
-    seconds, timed, peaks, parts = load_times(options.times)
+    seconds, timed, peaks, parts, per_core = load_times(options.times)
     started = time.monotonic()
     scheduler = None
 
@@ -821,12 +823,25 @@ def main():
     # Test threads: the timed programs have the cores to themselves; each other program gets
     # RUST_TEST_THREADS (half the cores, at least 2: a test that names its thread needs one of its
     # own) unless it is set, and counts as no more threads than it has tests to run.
+    # A timed program that mostly waits can be given more threads for each core (threads_per_core).
     test_threads = max(2, jobs // 2)
+    untimed = sorted(set(per_core) - set(timed))
+    if untimed or not all(isinstance(value, int) and value >= 1 for value in per_core.values()):
+        print(f"error: threads_per_core in the times names programs that are not timed, or no whole"
+              f" number of threads: {untimed or per_core}")
+        return 1
+    threads_of = {}
     for program in programs:
-        if not program.doc and program.label not in timed and "RUST_TEST_THREADS" not in program.env:
+        if program.doc:
+            continue
+        if program.label in timed:
+            threads_of[program.label] = jobs * per_core.get(program.label, 1)
+            if program.label in per_core and "RUST_TEST_THREADS" not in program.env:
+                program.env = dict(program.env, RUST_TEST_THREADS=str(threads_of[program.label]))
+        elif "RUST_TEST_THREADS" not in program.env:
             program.env = dict(program.env, RUST_TEST_THREADS=str(test_threads))
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        list(pool.map(lambda program: program.prepare(jobs if program.label in timed else test_threads), programs))
+        list(pool.map(lambda program: program.prepare(threads_of.get(program.label, test_threads)), programs))
     problems = check_parts(programs)
     if problems:
         for problem in problems:

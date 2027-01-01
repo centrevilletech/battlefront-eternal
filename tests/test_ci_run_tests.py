@@ -88,6 +88,9 @@ if "--list" in sys.argv:
     sys.exit()
 with open(os.path.join(here, "ran"), "a") as ran:
     ran.write(os.path.basename(__file__) + "\n")
+if case == "threads":
+    with open(os.path.join(here, "threads"), "a") as threads:
+        threads.write(f"{os.path.basename(__file__)} {os.environ.get('RUST_TEST_THREADS')}\n")
 if case == "encoding":
     sys.stdout.flush()
     sys.stdout.buffer.write("\u2192 arrow\n".encode())
@@ -144,6 +147,19 @@ def script(path, body, case):
     path.write_text("#!" + sys.executable + "\nimport json, os, subprocess, sys, time\ncase = "
                     + repr(case) + "\n" + textwrap.dedent(body), encoding="utf-8")
     path.chmod(0o755)
+
+
+class _Keep:
+    """A TemporaryDirectory stand-in for a folder the test made and cleans up itself."""
+
+    def __init__(self, folder):
+        self.folder = folder
+
+    def __enter__(self):
+        return str(self.folder)
+
+    def __exit__(self, *_):
+        return False
 
 
 class RunnerTests(unittest.TestCase):
@@ -281,6 +297,19 @@ class RunnerTests(unittest.TestCase):
             code, output, _, _ = self.run_case("parts", times={"parts": {"p test b": named}})
             self.assertEqual(code, 1, output)
             self.assertIn("are not named filters", output)
+
+    def test_a_timed_program_that_waits_gets_its_threads_for_each_core(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        times = {"timed": {"p test a": "waits"}, "threads_per_core": {"p test a": 3}}
+        with mock.patch.object(tempfile, "TemporaryDirectory", return_value=_Keep(folder)):
+            code, output, _, _ = self.run_case("threads", times=times)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(sorted((folder / "threads").read_text().splitlines()), ["a 6", "b 2"])
+
+    def test_threads_per_core_for_a_program_that_is_not_timed_are_refused(self):
+        code, output, _, _ = self.run_case("good", times={"threads_per_core": {"p test a": 3}})
+        self.assertEqual(code, 1, output)
+        self.assertIn("threads_per_core in the times names programs that are not timed", output)
 
     def test_failing_doc_tests_fail(self):
         self.assert_fails("doc-failure", "cargo exited with 101")
