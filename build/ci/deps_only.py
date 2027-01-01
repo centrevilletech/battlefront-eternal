@@ -65,13 +65,15 @@ def main(arguments):
         print(__doc__.strip().splitlines()[2].strip(), file=sys.stderr)
         return 2
     cargo_arguments = arguments[1:]
-    if cargo_arguments[0] != "build" or "--keep-going" in cargo_arguments:
-        print("error: give the arguments of a cargo build, without --keep-going", file=sys.stderr)
+    if cargo_arguments[0] != "build" or any(a == "--keep-going" or a.startswith("--color") for a in cargo_arguments):
+        print("error: give the arguments of a cargo build, without --keep-going or --color", file=sys.stderr)
         return 2
     own = members(cargo_arguments)
     with tempfile.TemporaryDirectory() as folder:
         environment = dict(os.environ, RUSTC_WORKSPACE_WRAPPER=str(build_wrapper(Path(folder))))
-        process = subprocess.Popen(["cargo", cargo_arguments[0], "--keep-going", *cargo_arguments[1:]],
+        # Plain text whatever CARGO_TERM_COLOR says (CI sets always): the check reads cargo's errors.
+        process = subprocess.Popen(["cargo", cargo_arguments[0], "--color", "never", "--keep-going",
+                                    *cargo_arguments[1:]],
                                    cwd=ROOT, env=environment, stderr=subprocess.PIPE, text=True,
                                    encoding="utf-8", errors="backslashreplace")
         lines = []

@@ -25,7 +25,9 @@ case "${1:-}" in
     # Only the outside crates of a pull request's build, as it compiles them (build/ci/deps_only.py):
     # the job that saves them for pull requests on main.
     export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-    exec python3 build/ci/deps_only.py -- "${pr_build[@]}"
+    # Not exec: the EXIT trap must still stop the memory watcher.
+    python3 build/ci/deps_only.py -- "${pr_build[@]}"
+    exit 0
     ;;
   app)
     # Build both at once. The server enables bfe-storage/server-json for the client too.
