@@ -96,7 +96,8 @@ if case == "missing-summary":
     sys.exit()
 if case == "nested":
     print("running 1 test\ntest one ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out")
-lines = {"swap": ["test one ... ignored", "test two ... ok"],
+lines = {"spliced": ["test one ... test one ... ok", "ok", "test two ... ignored"],
+         "swap": ["test one ... ignored", "test two ... ok"],
          "double": ["test one ... ok", "test one ... ok"]}.get(case, ["test one ... ok", "test two ... ignored"])
 print("running 2 tests\n" + "\n".join(lines) + "\n")
 if case == "bad-summary":
@@ -194,6 +195,11 @@ class RunnerTests(unittest.TestCase):
 
     def test_one_case_reported_twice_instead_of_the_other_fails(self):
         self.assert_fails("double", "its test lines do not match its list")
+
+    def test_a_child_writing_into_a_line_of_the_programs_output_fails_and_says_so(self):
+        # All tests pass, but a child process's line landed inside the parent's: the names cannot
+        # be proved from the lines, so the run fails, naming the cause.
+        self.assert_fails("spliced", "a child process writing to this program's output")
 
     def test_failing_doc_tests_fail(self):
         self.assert_fails("doc-failure", "cargo exited with 101")

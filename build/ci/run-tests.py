@@ -61,6 +61,7 @@ RESULT = re.compile(
     r"^test result: (\w+)\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured; (\d+) filtered out")
 OUTCOME = re.compile(r"^test (.+?)(?: - should panic)? \.\.\. (ok|ignored|FAILED)(?:, .*)?$")
 DOC_HEADER = re.compile(r"^\s*Doc-tests (\S+)\s*$")
+SPLICED = re.compile(r"^test .+? \.\.\. test .+ \.\.\. ")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 COUNTS = ("passed", "failed", "ignored", "measured", "filtered")
 WINDOWS = sys.platform == "win32"
@@ -354,8 +355,12 @@ class Program:
                      if outcomes.get(name) != ({"ignored"} if name in set(ignored) else {"ok"})]
             unknown = sorted(set(outcomes) - set(everything))
             if wrong or unknown:
+                spliced = [line for line in lines if SPLICED.match(line)]
                 self.problem(f"its test lines do not match its list: {len(wrong)} listed tests without"
-                             f" their one outcome {wrong[:3]}, {len(unknown)} unlisted {unknown[:3]}")
+                             f" their one outcome {wrong[:3]}, {len(unknown)} unlisted {unknown[:3]}"
+                             + (f"; {len(spliced)} lines hold another test's line in their middle, as a child"
+                                " process writing to this program's output leaves them: the test that"
+                                f" starts it should capture its output ({spliced[0][:160]!r})" if spliced else ""))
 
     def check_doc(self):
         """cargo test --doc: every selected library's doc tests once, each section with exactly one
