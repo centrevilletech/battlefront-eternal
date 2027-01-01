@@ -106,6 +106,7 @@ impl Phase {
     /// ports PlayerSounds.foley. Weapon movement uses its separate handle,
     /// and a failed replacement retains the previous movement voice.
     fn foley(&mut self, player: &Footsteps, class: usize, key: usize, weapon_key: usize) {
+        let class = self.swbf2().and_then(|s| s.classes.get(class)).map(|c| c.steps_like).filter(|&like| self.engine.enhanced && like != NONE).unwrap_or(class);
         if let Some(row) = self.foley.iter().find(|row| index(row[fx::CLASS]) == class && row[fx::MATERIAL] as usize == player.material) {
             let ask = self.step_ask(index(row[key]), player.owner); self.play(ask);
         }

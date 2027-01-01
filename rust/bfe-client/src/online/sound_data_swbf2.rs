@@ -903,8 +903,8 @@ fn collapse_pairs(pairs: BTreeMap<String, Vec<PropValue>>) -> ClassProps {
     out
 }
 
-/// Builds a merged property map from an ODF class record, preserving repeated
-/// `[key, value]` entries from ordered `properties` arrays as arrays.
+/// Builds a merged property map from an ODF class record. Its ordered `properties` list the ancestors'
+/// values ahead of the class's own, so the last value of a key counts. Keys that add up keep them all.
 fn odf_record_to_props(val: &Value) -> Option<ClassProps> {
     let mut pairs: BTreeMap<String, Vec<PropValue>> = BTreeMap::new();
     let mut has_any = false;
@@ -940,6 +940,11 @@ fn odf_record_to_props(val: &Value) -> Option<ClassProps> {
     }
     if !has_any {
         return None;
+    }
+    for (k, vals) in &mut pairs {
+        if !MULTI_PROPS.iter().any(|name| k == name || *k == format!("{:08x}", zero_hash(name))) {
+            vals.drain(..vals.len().saturating_sub(1));
+        }
     }
     Some(collapse_pairs(pairs))
 }
@@ -985,8 +990,11 @@ fn strip_class_section_prefix(raw: &str) -> &str {
         .unwrap_or(token)
 }
 
+/// Keys whose repeated values add up.
+const MULTI_PROPS: [&str; 3] = ["boostsound", "vosound", "ambientsound"];
+
 fn is_multi_prop(lower_key: &str) -> bool {
-    matches!(lower_key, "boostsound" | "vosound" | "ambientsound")
+    MULTI_PROPS.contains(&lower_key)
 }
 
 /// Flattens a class and its `base` inheritance chain using pre-indexed section
@@ -1118,6 +1126,48 @@ fn extract_param_graphs(child: &Value) -> Vec<&Value> {
         }
     }
     out
+}
+
+/// The entry each class steps, jumps and lands with on each material, as (material, class, entry). A bank
+/// can hold several groups for one material, each for other armies, so all of them are searched, last first.
+fn foley_entries<'a>(data: &'a Data, materials: &[String], classes: &[(usize, String)]) -> Vec<(usize, usize, &'a Value)> {
+    let mut out = Vec::new();
+    for (material_id, material) in materials.iter().enumerate() {
+        let material = key(material);
+        let mut by_class: HashMap<&str, &Value> = HashMap::new();
+        for group in data.objects.iter().rev().map(|o| &o.data) {
+            if !matches!(text(group.get("type")), "FoleyFXGroup" | "a1c9cbc5") || text(group.get("Name")) != material {
+                continue;
+            }
+            for n in group.get("FoleyFX").and_then(Value::as_array).unwrap_or(&[]) {
+                if let Some(entry) = data.object("FoleyFXSoldier", text(n.at(0))) {
+                    by_class.entry(text(entry.get("Class"))).or_insert(entry);
+                }
+            }
+        }
+        out.extend(classes.iter().filter_map(|(id, fx)| Some((material_id, *id, *by_class.get(fx.as_str())?))));
+    }
+    out
+}
+
+/// Classes that ask for steps the mission's bank does not hold (another army's), each with the class whose
+/// steps it takes in Enhanced: one of its own army, the first word of its name, with the set most of that
+/// army has. A class that asks for none stays silent.
+fn borrowed_steps(names: &[(String, String)], classes: &[(usize, String)], foley: &[(usize, usize, &Value)]) -> Vec<(usize, usize)> {
+    let army = |class: usize| names[class].1.split('_').next().unwrap_or("");
+    let steps: HashSet<usize> = foley.iter().map(|&(_, class, _)| class).collect();
+    let mut sets: Vec<(&str, &str, usize, usize)> = Vec::new();
+    for (class, fx) in classes.iter().filter(|(class, _)| steps.contains(class)) {
+        match sets.iter_mut().find(|set| set.0 == army(*class) && set.1 == fx) {
+            Some(set) => set.3 += 1,
+            None => sets.push((army(*class), fx, *class, 1)),
+        }
+    }
+    let lender = |class| sets.iter().rev().filter(|set| set.0 == army(class)).max_by_key(|set| set.3);
+    classes.iter()
+        .filter(|(class, _)| !steps.contains(class))
+        .filter_map(|(class, _)| Some((*class, lender(*class)?.2)))
+        .collect()
 }
 
 /// Loads all prepared `sides/<side>/combos.json` sound triggers into `runtime.phase.swbf2`
@@ -2584,6 +2634,7 @@ impl SoundInputs {
                 vo_unit_type: num_or("VOUnitType", 0.0).max(0.0) as u32,
                 vo_rules: parse_vo_rules(&names, lookup_prop_multi(&prop_keys, m_cls, o_cls, "VOSound")),
                 min_foot_height: num_or("MinFootHeight", 0.17),
+                steps_like: NONE,
                 ordnance_class: NONE,
                 explosion_class: NONE,
                 expire_explosion_class: NONE,
@@ -2736,44 +2787,28 @@ impl SoundInputs {
                 (!fx_class.is_empty()).then(|| (class_id, key(fx_class)))
             })
             .collect();
-        for (material_id, group_name) in materials.iter().enumerate() {
-            let Some(group) = data
-                .object("FoleyFXGroup", group_name)
-                .or_else(|| data.object("a1c9cbc5", group_name))
-            else {
-                continue;
-            };
-            let mut soldier_by_class: HashMap<&str, &Value> = HashMap::new();
-            for n in group.get("FoleyFX").and_then(Value::as_array).unwrap_or(&[]) {
-                if let Some(entry) = data.object("FoleyFXSoldier", text(n.at(0))) {
-                    soldier_by_class.entry(text(entry.get("Class"))).or_insert(entry);
-                }
+        let foley = foley_entries(&data, &materials, &class_foley_keys);
+        for &(material_id, class_id, entry) in &foley {
+            let mut row = [-1.; foley::STRIDE];
+            row[foley::CLASS] = class_id as f64;
+            row[foley::MATERIAL] = material_id as f64;
+            for (at, k) in [
+                (foley::LEFT, "FootstepLeftRun"),
+                (foley::RIGHT, "FootstepRightRun"),
+                (foley::JUMP, "jump"),
+                (foley::BODYFALL, "bodyfall"),
+                (foley::LAND, "Land"),
+                (foley::ROLL, "roll"),
+                (foley::SQUAT, "squat"),
+                (foley::PRONE, "prone"),
+                (foley::STAND, "stand"),
+            ] {
+                row[at] = resolve(entry.get(k));
             }
-            if soldier_by_class.is_empty() {
-                continue;
-            }
-            for (class_id, fx_class_key) in &class_foley_keys {
-                let Some(&entry) = soldier_by_class.get(fx_class_key.as_str()) else {
-                    continue;
-                };
-                let mut row = [-1.; foley::STRIDE];
-                row[foley::CLASS] = *class_id as f64;
-                row[foley::MATERIAL] = material_id as f64;
-                for (at, k) in [
-                    (foley::LEFT, "FootstepLeftRun"),
-                    (foley::RIGHT, "FootstepRightRun"),
-                    (foley::JUMP, "jump"),
-                    (foley::BODYFALL, "bodyfall"),
-                    (foley::LAND, "Land"),
-                    (foley::ROLL, "roll"),
-                    (foley::SQUAT, "squat"),
-                    (foley::PRONE, "prone"),
-                    (foley::STAND, "stand"),
-                ] {
-                    row[at] = resolve(entry.get(k));
-                }
-                import(&mut runtime, import::FOLEY, &row)?;
-            }
+            import(&mut runtime, import::FOLEY, &row)?;
+        }
+        for (class_id, lender) in borrowed_steps(&all_class_names, &class_foley_keys, &foley) {
+            runtime.phase.swbf2_mut().unwrap().classes[class_id].steps_like = lender;
         }
 
         // 8. Mission music, effects, doppler, parameter scaling, hero flags, low reinforcements.
@@ -3731,5 +3766,38 @@ mod tests {
         assert!(parse_zoom_first_person(Some(&parse(r#""1""#))));
         assert!(!parse_zoom_first_person(Some(&parse("0"))));
         assert!(parse_zoom_first_person(Some(&parse("1"))));
+    }
+
+    #[test]
+    fn a_class_steps_with_its_own_sounds_ahead_of_its_ancestors() {
+        let own = |key: &str| {
+            let raw = format!(r#"{{"properties": [["{key}", "parent"], ["{key}", "child"]]}}"#);
+            odf_record_to_props(&bfe_content::json::parse(&raw).unwrap()).unwrap().remove(key).unwrap()
+        };
+        assert_eq!(own("99d55922").first().and_then(PropValue::as_str), Some("child"));
+        assert_eq!(own(&format!("{:08x}", zero_hash("VOSound"))).multi_len(), 2);
+        assert_eq!(own("ambientsound").multi_len(), 2);
+    }
+
+    #[test]
+    fn every_foot_sound_table_of_a_material_counts_and_a_class_without_one_follows_its_army() {
+        let [ground, red, blue, a, b] = ["ground", "red", "blue", "a", "b"].map(key);
+        let raw = format!(
+            r#"{{"objects": [
+                {{"type": "FoleyFXSoldier", "Name": "{a}", "Class": "{red}"}},
+                {{"type": "FoleyFXSoldier", "Name": "{b}", "Class": "{blue}"}},
+                {{"type": "FoleyFXGroup", "Name": "{ground}", "FoleyFX": [["{a}"]]}},
+                {{"type": "FoleyFXGroup", "Name": "{ground}", "FoleyFX": [["{b}"]]}}
+            ]}}"#
+        );
+        let data = Data::new(bfe_content::json::parse(&raw).unwrap()).unwrap();
+        // Class 4 names no foot sounds at all, classes 3 and 5 those of an army that is not here.
+        let names = ["one_guest", "one_scout", "one_guard", "one_stray", "one_ghost", "two_stray"].map(|n| (n.into(), n.into()));
+        let classes = [(0, blue), (1, red.clone()), (2, red), (3, key("absent")), (5, key("absent"))];
+        let foley = foley_entries(&data, &["ground".into()], &classes);
+        let mut heard: Vec<_> = foley.iter().map(|&(material, class, _)| (material, class)).collect();
+        heard.sort_unstable();
+        assert_eq!(heard, [(0, 0), (0, 1), (0, 2)]);
+        assert_eq!(borrowed_steps(&names, &classes, &foley), [(3, 1)]);
     }
 }

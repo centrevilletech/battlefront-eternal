@@ -2333,6 +2333,25 @@ fn nearby_soldiers_step_at_their_own_position_and_stop_when_mounted() {
 }
 
 #[test]
+fn a_soldier_without_foot_sounds_borrows_a_teammates_only_in_enhanced() {
+    for enhanced in [false, true] {
+        for borrows in [false, true] {
+            let mut rt = marching_pair();
+            init_frame(&mut rt, enhanced);
+            if borrows {
+                rt.phase.foley[0][foley::CLASS] = 1.;
+                rt.phase.swbf2_mut().unwrap().classes[0].steps_like = 1;
+            }
+            step_n(&mut rt, 17, 0.);
+            for id in [1, 2] {
+                let steps = rt.phase.engine.voices.iter().filter(|v| !v.done && v.emitter == id && v.sound == 4).count();
+                assert_eq!(steps, usize::from(enhanced || !borrows), "soldier {id}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_running_soldiers_planted_foot_sets_the_beat_even_after_a_speed_change() {
     let mut rt = marching_pair();
     for id in [1, 2] {

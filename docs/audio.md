@@ -925,6 +925,12 @@ The 2004 control path, mixer, and movie muting are unchanged.
   follow the soldier's position and the sound's own distance limit. When the
   voices run out, another soldier's steps give way to every sound that is not
   at least 20 dB quieter.
+  After Preview 508, a class takes its `FoleyFXClass` from its own settings
+  ahead of its ancestors', and every `FoleyFXGroup` of a surface counts when a
+  mission's sounds hold several (stock Mos Eisley has one per era). In Enhanced
+  a class whose set the mission does not load steps, jumps, lands and rolls
+  with the set most of its army has (the first word of the class name). Classic leaves it silent, as the original
+  does. A class that names no set is silent in both.
 - **Stealth field.** Switching on a stealth field plays its weapon's
   `FireSound` at the soldier, together with the weapon's fire clip on his
   body and first-person arms. It makes no muzzle flash. The player's own
