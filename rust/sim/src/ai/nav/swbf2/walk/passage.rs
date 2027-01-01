@@ -23,12 +23,12 @@ impl Bends {
 }
 
 pub(super) fn passage(
-    survey: &mut impl Survey,
+    survey: &mut dyn Survey,
     barriers: &mut BarrierSet,
     from: Vec3,
     door: Vec3,
     to: Vec3,
-    charge: &mut impl FnMut() -> Result<(), String>,
+    charge: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<Option<Bends>, String> {
     // The doorway and samples on both approaches form a small visibility
     // graph. All links use the same mover and enabled barriers as other legs.
@@ -106,12 +106,12 @@ pub(super) fn passage(
 /// Search a bounded patch of deck when offset samples miss a corner. Keep the
 /// door on the route even where a second opening reaches the same junction.
 fn deck_passage(
-    survey: &mut impl Survey,
+    survey: &mut dyn Survey,
     barriers: &mut BarrierSet,
     from: Vec3,
     door: Vec3,
     to: Vec3,
-    charge: &mut impl FnMut() -> Result<(), String>,
+    charge: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<Option<Bends>, String> {
     let Some(threshold) = survey.floor(Vec3::new(door.x, (from.y + to.y) * 0.5, door.z)) else {
         return Ok(None);
@@ -146,11 +146,11 @@ fn deck_passage(
 }
 
 fn deck_detour(
-    survey: &mut impl Survey,
+    survey: &mut dyn Survey,
     barriers: &mut BarrierSet,
     a: Vec3,
     b: Vec3,
-    charge: &mut impl FnMut() -> Result<(), String>,
+    charge: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<Option<Vec<Vec3>>, String> {
     const MARGIN: usize = 8;
     let width = (b.x - a.x).abs().ceil() as usize;

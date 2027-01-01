@@ -729,7 +729,7 @@ impl Floors {
     pub(crate) fn build(
         graph: &Swbf2Graph,
         barriers: &mut BarrierSet,
-        survey: &mut impl Survey,
+        survey: &mut dyn Survey,
     ) -> Result<Self, String> {
         let mut out = Self::default();
         let mut points = Vec::with_capacity(FLOOR_LIMIT);
