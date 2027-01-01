@@ -43,6 +43,7 @@ pub const SWBF2_LAYOUT_GENERATION: u32 = 23;
 /// The latter also corrects mod soldiers' loadouts, borrowed moves and first-person arms.
 const SWBF1_TURRET_GENERATION: u32 = 21;
 const SWBF2_PATHS_AND_SOLDIERS_GENERATION: u32 = 26;
+const SWBF2_PLACEMENTS_GENERATION: u32 = 27;
 
 /// Whether 2005 files prepared at `generation` can share buffers with the current one's.
 pub fn swbf2_layout_matches(generation: u32) -> bool {
@@ -594,8 +595,9 @@ impl ModRecord {
         let maps = !self.addon_dirs.is_empty() || self.replaces.iter().any(|r| r.kind == ModKind::Map);
         match self.game {
             GameFamily::Swbf1 => maps && generation < SWBF1_TURRET_GENERATION,
-            GameFamily::Swbf2 => generation < SWBF2_PATHS_AND_SOLDIERS_GENERATION
-                && (maps || crate::layout::family_dir(&self.prepared_dir(mods_dir, generation), self.game).join("sides").is_dir()),
+            GameFamily::Swbf2 => (maps && generation < SWBF2_PLACEMENTS_GENERATION)
+                || (generation < SWBF2_PATHS_AND_SOLDIERS_GENERATION
+                    && crate::layout::family_dir(&self.prepared_dir(mods_dir, generation), self.game).join("sides").is_dir()),
         }
     }
 
@@ -1914,6 +1916,21 @@ mod tests {
             package_parts: Vec::new(),
             package_version: None,
         }
+    }
+
+    #[test]
+    fn generation_27_refreshes_mod_maps_without_requiring_unrelated_sound_to_be_prepared() {
+        let mods = temp_dir("placements");
+        let mut record = invented_record("quarry", GameFamily::Swbf2, vec![ModKind::Map]);
+        record.installed_at = Some("2026-01-01".into());
+        record.prepared_generation = Some(26);
+        assert!(!record.gameplay_outdated(&mods));
+        record.addon_dirs.push("QQ1".into());
+        assert!(record.gameplay_outdated(&mods));
+        assert!(!record.needs_swbf2_refresh());
+        record.prepared_generation = Some(27);
+        assert!(!record.gameplay_outdated(&mods));
+        fs::remove_dir_all(mods).unwrap();
     }
 
     fn put(dir: &Path, files: &[(&str, &str)]) {

@@ -411,6 +411,13 @@ Existing compatible mods keep playing. For older packs with several
 missions or add-ons, the mod manager suggests **Prepare Again** if any units
 have missing sounds. This rebuilds the pack from its source files.
 
+Battlefront II generation 27 prepares every map again for lightning and
+removes placements whose classes are missing. It also updates the shared
+scope picture and refreshes armies missing track material names. The
+desktop offers the same map update to enabled mods with maps.
+Existing compatible preparations stay playable during the update. On a
+dedicated server, prepare the game data first and then the affected mods.
+
 Battlefront II generation 26 corrects how a mod's soldiers are prepared.
 A class that names a weapon slot its parent filled replaces that weapon.
 A melee weapon can play moves from a bank that another army of the same

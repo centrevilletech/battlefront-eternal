@@ -61,6 +61,9 @@ DEBUFF_EFFECTS_VERSION = 25
 # A mod's soldiers keep one weapon in each slot, borrow the saber moves another army carries and take their
 # first-person arms from their own side file. The game's own armies come out the same, so none is prepared again.
 MOD_SOLDIERS_VERSION = 26
+# Any map can declare lightning or place an object with no loaded class.
+# side_current checks tracked vehicles separately.
+WEATHER_AND_PLACEMENTS_VERSION = 27
 # Every generation since the first prepared files that still play (OLDEST_RULED), each with the rule
 # still_done applies for it. A generation step (content-version.json "swbf2") with no rule here stops the
 # preparation instead of keeping every step of an older tree and calling it the new generation.
@@ -79,6 +82,7 @@ GENERATION_RULES = {
     HUD_POSE_VERSION: "shared HUD and map overrides with unposed weapon art (checked by catalog)",
     DEBUFF_EFFECTS_VERSION: "mission effects with soldier poison (checked by zero_fx2.pack_current)",
     MOD_SOLDIERS_VERSION: "ground maps (path collisions), mod armies and first-person arms",
+    WEATHER_AND_PLACEMENTS_VERSION: "every map (lightning and undefined placements), shared scope HUD, armies missing track names",
     BUFF_EFFECTS_VERSION: "mission effects with soldier buff glows (checked by zero_fx2.pack_current)",
 }
 
@@ -145,11 +149,14 @@ def still_done(done, version):
     if version < REMASTER_VERSION <= PREPARED_VERSION:
         return [key for key in done if key.startswith(("audio:", "movies:", "reticles:", "music:"))]
     prefixes = []
+    again = {f"map:{map_id}" for map_id in STOCK_SPACE_MAPS} if version < OWN_SOUND_VERSION else set()
+    if version < WEATHER_AND_PLACEMENTS_VERSION <= PREPARED_VERSION:
+        prefixes.append("map:")
+        again.add("common")  # The plain scope picture and its HUD presentation entry.
     if version < MAPS_CURRENT_VERSION or version < COLLISION_LISTS_VERSION or version < CYLINDERS_VERSION:
         prefixes.append("map:")
     if version < HULL_RIGS_VERSION:
         prefixes.append("side:")
-    again = {f"map:{map_id}" for map_id in STOCK_SPACE_MAPS} if version < OWN_SOUND_VERSION else set()
     if version < SCRIPTED_FIELDS_VERSION <= PREPARED_VERSION:
         again.update(f"{step}:{m}" for m in STOCK_SPACE_MAPS for step in ("map", "effects"))
     if version < MOD_SOLDIERS_VERSION <= PREPARED_VERSION:
