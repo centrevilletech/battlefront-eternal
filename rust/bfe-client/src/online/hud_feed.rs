@@ -21,6 +21,7 @@ pub trait Sink {
     fn event(&mut self, kind: u32, a: f64, b: f64, c: f64, d: f64);
     /// An uppercase text handle (HudInput.text(value, true)).
     fn text(&mut self, value: &str) -> u32;
+    fn player_name(&mut self, name: &str) -> u32 { self.text(name) }
     /// Whether a sensor, or a rule that shows it in full, had this unit on the map in the last frame.
     fn sighted(&self, _unit: usize, _generation: f64) -> bool {
         false
@@ -36,6 +37,7 @@ impl Sink for HudModel {
     fn text(&mut self, value: &str) -> u32 {
         self.add_text(value, true)
     }
+    fn player_name(&mut self, name: &str) -> u32 { self.add_text(name, false) }
     fn sighted(&self, unit: usize, generation: f64) -> bool {
         HudModel::sighted(self, unit, generation)
     }
@@ -365,9 +367,10 @@ pub struct Feed {
     tables: Tables,
     pub(super) squad_lines: [String; 4],
     units: HashMap<u32, UnitState>,
-    // Each distinct name is interned once. Keys are the source text, so a
-    // repeated name is found without building an uppercase copy.
+    // A player can be named exactly like a caption. Keep the two handles
+    // separate so the feed never changes the spelling of a player's name.
     texts: HashMap<String, u32>,
+    names: HashMap<String, u32>,
     // Shots whose unit this client does not have yet, with their expiry tick.
     waiting: Vec<(f64, Shot)>,
     // The vehicles, and whether they go by their crews (2004), in the battle
@@ -413,6 +416,7 @@ impl Feed {
             // grow only for a battle beyond that.
             units: HashMap::with_capacity(1024),
             texts: HashMap::with_capacity(256),
+            names: HashMap::new(),
             waiting: Vec::with_capacity(WAITING),
             hulls: Vec::with_capacity(l::SLOTS),
             by_crew: false,
@@ -889,7 +893,10 @@ impl Feed {
         if let Some(character) = self.character(own, receiver, unit) {
             let name = character.name();
             if !name.is_empty() {
-                return text(&mut self.texts, hud, &name);
+                if let Some(&id) = self.names.get(name.as_ref()) { return id; }
+                let id = hud.player_name(&name);
+                self.names.insert(name.into_owned(), id);
+                return id;
             }
         }
         if own.is((unit.id, unit.generation)) {

@@ -297,7 +297,7 @@ impl SpawnAnswer {
             Why::Team => caption(NO_TEAM).to_owned(),
         };
         self.note = Some(match (&self.instead, why) {
-            (Some(post), Why::PostLost) => message("{line}: you deploy at {post}", &[("line", &line), ("post", &caption(post))]),
+            (Some(post), Why::PostLost) => message("{line}: you deploy at {post}", &[("line", &line), ("post", &bfe_render::hud_model2::captions::post_name(post))]),
             (Some(class), _) => message("{line}: you deploy as {class}", &[("line", &line), ("class", &caption(class))]),
             (None, _) => line,
         });

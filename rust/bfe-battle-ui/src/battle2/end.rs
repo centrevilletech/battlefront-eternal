@@ -73,13 +73,14 @@ pub(super) fn black(p: &mut Painter<'_>, alpha: f32) {
 pub(super) fn draw(p: &mut Painter<'_>, end: EndShow) {
     let Some(won) = end.won else { return };
     p.place([0.5, 0.5]);
-    let language = &p.catalog.language;
-    let texture = match language.as_str() {
-        "french" => p.art("_localize_french_ig_victory_defeat"),
-        "german" => p.art("_localize_german_ig_victory_defeat"),
-        "italian" => p.art("_localize_italian_ig_victory_defeat"),
-        "spanish" => p.art("_localize_spanish_ig_victory_defeat"),
-        _ if bfe_render::hud_model2::language::active().code() == "en" => p.art("_localize_english_ig_victory_defeat"),
+    // A fallback language table may have artwork in a different language.
+    // Use a picture only if its lettering matches the display preference.
+    let texture = match bfe_render::hud_model2::language::active().code() {
+        "fr" => p.art("_localize_french_ig_victory_defeat"),
+        "de" => p.art("_localize_german_ig_victory_defeat"),
+        "it" => p.art("_localize_italian_ig_victory_defeat"),
+        "es" => p.art("_localize_spanish_ig_victory_defeat"),
+        "en" => p.art("_localize_english_ig_victory_defeat"),
         _ => 0,
     };
     if texture != 0 {
