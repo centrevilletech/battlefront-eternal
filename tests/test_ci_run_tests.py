@@ -456,17 +456,24 @@ class FreshProgramTests(unittest.TestCase):
 @unittest.skipUnless(shutil.which("cargo"), "needs cargo")
 class DocFlagTests(unittest.TestCase):
     """cargo test --doc runs the doc tests of a library with doctest = false; a plain cargo test
-    leaves them out. The runner's doc job must do as each does."""
+    leaves them out, with the features the whole selection gives. The runner's --doc does as the
+    first; without it, a selection with such a library is refused, never passed with fewer tests."""
 
-    def workspace(self, disabled_example):
+    def workspace(self, off_example, on_extra_example="assert!(true);"):
+        # on: a passing example, and one behind its feature extra. off: doctest = false, an example
+        # of its own, and on with extra (so a plain cargo test of both builds on's doc tests with it).
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "Cargo.toml").write_text('[workspace]\nmembers = ["off", "on"]\nresolver = "2"\n', encoding="utf-8")
-        for name, flag, example in (("off", "[lib]\ndoctest = false\n", disabled_example), ("on", "", "assert!(true);")):
+        manifests = {"on": "[features]\nextra = []\n",
+                     "off": '[lib]\ndoctest = false\n[dependencies]\non = { path = "../on", features = ["extra"] }\n'}
+        sources = {"on": f"/// ```\n/// assert!(true);\n/// ```\npub fn ok() {{}}\n"
+                         f'/// ```\n/// {on_extra_example}\n/// ```\n#[cfg(feature = "extra")]\npub fn extra() {{}}\n',
+                   "off": f"/// ```\n/// {off_example}\n/// ```\npub fn f() {{}}\n"}
+        for name in ("off", "on"):
             (folder / name / "src").mkdir(parents=True)
             (folder / name / "Cargo.toml").write_text(
-                f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n{flag}', encoding="utf-8")
-            (folder / name / "src" / "lib.rs").write_text(f"/// ```\n/// {example}\n/// ```\npub fn f() {{}}\n",
-                                                          encoding="utf-8")
+                f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n{manifests[name]}', encoding="utf-8")
+            (folder / name / "src" / "lib.rs").write_text(sources[name] + "#[test]\nfn unit_works() {}\n", encoding="utf-8")
         return folder
 
     def run_runner(self, folder, *arguments):
@@ -476,20 +483,34 @@ class DocFlagTests(unittest.TestCase):
                                 timeout=600)
         return result.returncode, result.stdout.decode(errors="replace")
 
-    def test_an_explicit_doc_run_runs_a_disabled_librarys_failing_example_and_fails(self):
+    def test_the_runners_doc_runs_a_disabled_librarys_failing_example_and_fails(self):
         folder = self.workspace("assert!(false);")
-        code, output = self.run_runner(folder, "--doc", "--", "--offline", "-p", "off", "--lib")
-        self.assertEqual(code, 1, output)
-        self.assertIn("off: doc test result FAILED with 1 failed", output)
+        for arguments in (["-p", "off", "--lib"], ["-p", "off"]):
+            code, output = self.run_runner(folder, "--doc", "--", "--offline", *arguments)
+            self.assertEqual(code, 1, output)
+            self.assertIn("off: doc test result FAILED with 1 failed", output)
 
-    def test_a_mixed_selection_runs_both_with_doc_and_only_the_enabled_one_without(self):
+    def test_a_mixed_selection_runs_both_with_doc_and_is_refused_without(self):
         folder = self.workspace("assert!(true);")
         code, output = self.run_runner(folder, "--doc", "--", "--offline", "-p", "off", "-p", "on", "--lib")
         self.assertEqual(code, 0, output)
-        self.assertIn("==> Doc tests: 2 passed", output)
-        code, output = self.run_runner(folder, "--", "--offline", "-p", "off", "-p", "on")
-        self.assertEqual(code, 0, output)
-        self.assertIn("==> Doc tests: 1 passed", output)
+        self.assertIn("==> Doc tests: 3 passed", output)
+        for arguments in (["-p", "off", "-p", "on"], ["--workspace"]):
+            code, output = self.run_runner(folder, "--", "--offline", *arguments)
+            self.assertEqual(code, 1, output)
+            self.assertIn("off: doctest = false in a selection without target flags", output)
+
+    def test_a_failing_example_behind_a_feature_the_selection_gives_is_never_passed(self):
+        # cargo test -p off -p on fails here (on's extra example, built with extra); so must the runner.
+        folder = self.workspace("assert!(true);", on_extra_example="assert!(false);")
+        for arguments in (["-p", "off", "-p", "on"], ["--workspace"]):
+            code, output = self.run_runner(folder, "--", "--offline", *arguments)
+            self.assertEqual(code, 1, output)
+        code, output = self.run_runner(folder, "--doc", "--", "--offline", "-p", "off", "-p", "on", "--lib")
+        self.assertEqual(code, 1, output)
+        self.assertIn("on: doc test result FAILED with 1 failed", output)
+        code, output = self.run_runner(folder, "--", "--offline", "-p", "on")
+        self.assertEqual(code, 0, output)  # on alone, without extra: cargo test passes too.
 
 
 if __name__ == "__main__":

@@ -104,40 +104,19 @@ def option_values(arguments, *names):
     return values
 
 
-SELECTION_FLAGS = {"--workspace", "--all"}
-SELECTION_OPTIONS = {"-p", "--package", "--exclude"}
-
-
-def without_packages(arguments):
-    """The arguments without their package selection."""
-    kept = []
-    arguments = list(arguments)
-    while arguments:
-        argument = arguments.pop(0)
-        if argument in SELECTION_FLAGS:
-            continue
-        if argument in SELECTION_OPTIONS:
-            if arguments:
-                arguments.pop(0)
-            continue
-        if argument.split("=", 1)[0] in SELECTION_OPTIONS and "=" in argument:
-            continue
-        kept.append(argument)
-    return kept
-
-
-def doc_selection(cargo_args, libraries, explicit):
-    """The cargo arguments of the doc job and the libraries it must run. cargo test --doc runs every
-    selected library's doc tests, doctest = false or not: so does an explicit --doc. A plain cargo
-    test leaves out those with doctest = false, so then the doc job selects only the others."""
-    if explicit or all(enabled for _, _, enabled in libraries):
-        return cargo_args, sorted(library for _, library, _ in libraries)
-    enabled = [(package, library) for package, library, on in libraries if on]
-    if not enabled:
-        return None, []
-    rest = without_packages(cargo_args)
-    return ([*rest, *(part for package, _ in enabled for part in ("-p", package))],
-            sorted(library for _, library in enabled))
+def doc_selection(libraries, explicit):
+    """The libraries the doc job must run. cargo test --doc runs every selected library's doc tests,
+    doctest = false or not, and so does the runner's --doc. A plain cargo test leaves out those with
+    doctest = false; a doc job without them would build the others with other features, so the
+    runner refuses that selection rather than run doc tests cargo test would not."""
+    if explicit:
+        return sorted(library for _, library, _ in libraries)
+    off = sorted(package for package, _, enabled in libraries if not enabled)
+    if off:
+        raise Failure(f"{', '.join(off)}: doctest = false in a selection without target flags; this runner"
+                      " cannot run the others' doc tests with cargo test's features. Run plain cargo test,"
+                      " or pass target flags with or without --doc")
+    return sorted(library for _, library, _ in libraries)
 
 
 def without_targets(arguments):
@@ -799,7 +778,8 @@ def main():
     parser.add_argument("--times", type=Path, default=TIMES, help="expected seconds per program and the timed ones")
     parser.add_argument("--write-times", type=Path, help="write the measured seconds and peaks of every program here")
     parser.add_argument("--doc", action="store_true",
-                        help="run the doc tests of the same packages too, when the cargo arguments select targets")
+                        help="run the doc tests of every selected library too (as cargo test --doc does, doctest = false"
+                             " or not)")
     parser.add_argument("--write-list", type=Path,
                         help="write every test of every program (program, test, ignored or run) here, sorted")
     parser.add_argument("rest", nargs=argparse.REMAINDER)
@@ -828,12 +808,12 @@ def main():
         metadata = cargo_metadata(cargo_args)
         expected, doc_libraries = expected_programs(metadata, cargo_args)
         _, targets = without_targets(cargo_args)
-        doc_args, doc_libraries = doc_selection(cargo_args, doc_libraries, explicit=bool(targets))
+        doc_libraries = doc_selection(doc_libraries, explicit=options.doc)
         built = build(cargo_args)
         print(f"\n==> Built in {time.monotonic() - started:.0f}s", flush=True)
         programs = split_parts(inventory(metadata, expected, built, recorded_runs(cargo_args, harness_args)), parts)
         if (not targets or options.doc) and doc_libraries:
-            programs.append(doc_program(doc_args, harness_args, doc_libraries))
+            programs.append(doc_program(cargo_args, harness_args, doc_libraries))
     except (Failure, subprocess.CalledProcessError, OSError, ValueError, KeyError) as error:
         print(f"error: {error}", flush=True)
         return 1
