@@ -103,6 +103,13 @@ fn locale(name: &str) -> String {
     }
 }
 
+/// A command and the line below a map title can use the same words in different senses.
+#[derive(Default)]
+pub struct MenuTranslations {
+    pub captions: HashMap<String, String>,
+    pub descriptions: HashMap<String, String>,
+}
+
 #[derive(Default)]
 pub struct Catalog {
     pub layout: Layout,
@@ -253,7 +260,7 @@ impl Catalog {
 
     /// Pair untranslated menu captions with the selected languages by prepared ID.
     /// Ambiguous English phrases fall back to the caller's own caption.
-    pub fn menu_translations<const N: usize>(root: &Path, names: [&str; N]) -> Result<[HashMap<String, String>; N], String> {
+    pub fn menu_translations<const N: usize>(root: &Path, names: [&str; N]) -> Result<[MenuTranslations; N], String> {
         #[derive(Deserialize)]
         struct TextIndex { languages: BTreeMap<String, String> }
         let folder = confined(root, "common/hud")?;
@@ -263,7 +270,7 @@ impl Catalog {
             json(&child(&folder, path)?, 8 << 20)
         };
         let english = read("en")?;
-        let mut result = std::array::from_fn(|_| HashMap::new());
+        let mut result = std::array::from_fn(|_| MenuTranslations::default());
         for (i, name) in names.into_iter().enumerate() {
             let Ok(local) = read(name) else { continue };
             type Pairs = HashMap<String, Option<String>>;
@@ -282,9 +289,8 @@ impl Catalog {
                     pair(&mut descriptions, label, value);
                 }
             }
-            let known = |pairs: Pairs| pairs.into_iter().filter_map(|(k, v)| Some((k, v?)));
-            result[i] = known(descriptions).collect();
-            result[i].extend(known(candidates));
+            let known = |pairs: Pairs| pairs.into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
+            result[i] = MenuTranslations { captions: known(candidates), descriptions: known(descriptions) };
         }
         Ok(result)
     }
@@ -448,6 +454,27 @@ mod tests {
     }
 
     #[test]
+    fn wording_ambiguous_descriptions_and_broken_tables_fall_back() {
+        let root = std::env::temp_dir().join(format!("bfe-description-pairs-{}", std::process::id()));
+        let hud = root.join("common/hud");
+        std::fs::create_dir_all(&hud).unwrap();
+        for (file, contents) in [
+            ("presentation.json", r#"{"languages":{"english":"en.json","french":"fr.json","italian":"it.json"}}"#),
+            ("en.json", r#"{"1":"Bay\nRow.","2":"Row.","3":"Cove\nGo."}"#),
+            ("fr.json", r#"{"1":"Baie\nRamez.","2":"Rangée.","3":"Crique\nAllez."}"#),
+            ("it.json", "{"),
+        ] { std::fs::write(hud.join(file), contents).unwrap(); }
+        let [fr, it, es] = Catalog::menu_translations(&root, ["fr", "it", "es"]).unwrap();
+        std::fs::write(hud.join("en.json"), "{").unwrap();
+        assert!(Catalog::menu_translations(&root, ["fr"]).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(it.descriptions.is_empty() && es.descriptions.is_empty());
+        assert_eq!(fr.descriptions["Go."], "Allez.");
+        assert_eq!(fr.descriptions["Row."], "Ramez.");
+        assert_eq!(fr.captions["Row."], "Rangée.");
+    }
+
+    #[test]
     fn menu_text_uses_prepared_ids_and_skips_ambiguous_labels() {
         let root = std::env::temp_dir().join(format!("bfe-text-pairs-{}", std::process::id()));
         let hud = root.join("common/hud");
@@ -458,12 +485,12 @@ mod tests {
             ("fr.json", r#"{"1":"Exemple A","2":"B1","3":"B2","4":"Baie\nTenez la marée.","5":"Crique"}"#),
         ] { std::fs::write(hud.join(file), contents).unwrap(); }
         let [fr, de] = Catalog::menu_translations(&root, ["fr", "de"]).unwrap();
-        assert_eq!(fr.get("Sample A").map(String::as_str), Some("Exemple A"));
-        assert_eq!(fr.get("SAMPLE A").map(String::as_str), Some("EXEMPLE A"));
-        assert!(!fr.contains_key("Sample B"));
-        assert_eq!(fr.get("Hold the tide.").map(String::as_str), Some("Tenez la marée."));
-        assert!(!fr.contains_key("Row."), "a translation without a line below its title says nothing of it");
-        assert!(de.is_empty());
+        assert_eq!(fr.captions.get("Sample A").map(String::as_str), Some("Exemple A"));
+        assert_eq!(fr.captions.get("SAMPLE A").map(String::as_str), Some("EXEMPLE A"));
+        assert!(!fr.captions.contains_key("Sample B"));
+        assert_eq!(fr.descriptions.get("Hold the tide.").map(String::as_str), Some("Tenez la marée."));
+        assert!(!fr.descriptions.contains_key("Row."), "a translation without a line below its title says nothing of it");
+        assert!(de.captions.is_empty() && de.descriptions.is_empty());
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -479,7 +506,7 @@ mod tests {
             let map = map.file_name().into_string().unwrap();
             let Some(line) = english.localized(&format!("mapname.description.{map}")).and_then(below_title) else { continue };
             checked += 1;
-            missing.extend(codes.iter().zip(&tables).filter(|(_, table)| !table.contains_key(&line)).map(|(code, _)| format!("{map} {code}")));
+            missing.extend(codes.iter().zip(&tables).filter(|(_, table)| !table.descriptions.contains_key(&line)).map(|(code, _)| format!("{map} {code}")));
         }
         assert!(checked > 15 && missing.is_empty(), "{checked} maps, without a translation: {missing:?}");
     }

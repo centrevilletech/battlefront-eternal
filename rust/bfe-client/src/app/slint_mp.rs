@@ -33,8 +33,14 @@ pub(super) fn map_description(state: &picker::PickerState, maps: &[picker::PickM
     } else {
         picker::description(state, maps)
     };
-    let custom = !state.all && state.help_mode.is_none() && maps.get(state.map).is_some_and(|m| m.mod_name.is_some());
-    (map_label(&title, custom), if custom && state.family == bfe_family::GameFamily::Swbf2 { line } else { browser_label(&line).to_string() })
+    let mode = picker::described_mode(state, maps);
+    let custom = !state.all && mode.is_none() && maps.get(state.map).is_some_and(|m| m.mod_name.is_some());
+    let line = if state.family == bfe_family::GameFamily::Swbf2 && !maps.is_empty() && (!state.all || mode.is_some()) {
+        if custom || mode.is_some_and(|m| m.authored_help) { line } else { super::text_language::prepared_description(line) }
+    } else {
+        browser_label(&line).to_string()
+    };
+    (map_label(&title, custom), line)
 }
 
 /// Only a known stock title may be translated when a server publishes its own map name.
@@ -1966,6 +1972,86 @@ pub(super) fn playlist_scenario_cell(title: &str, rule: &str, label: &str) -> St
 #[cfg(test)]
 mod tests {
     use super::playlist_scenario_cell;
+
+    fn wording_map() -> bfe_shell::data::ShellData {
+        use bfe_shell::data::{MapEraInfo, MapMode, ShellData, ShellMap};
+        let mut data = ShellData::default();
+        let mut map: ShellMap = serde_json::from_str(r#"{"id":"zz1","name":"SPACE","eras":{}}"#).unwrap();
+        map.family = bfe_family::GameFamily::Swbf2;
+        map.mod_name = Some("Example".into());
+        map.eras.insert("cw".into(), MapEraInfo {
+            modes: vec![MapMode { code: "con".into(), label: "Conquest".into() }],
+            ..Default::default()
+        });
+        data.later_texts.maps.insert(map.id.clone(), (map.name.clone(), "Archive is truncated.".into()));
+        data.maps.push(map);
+        data
+    }
+
+    #[test]
+    fn wording_a_prepared_map_follows_the_language_and_a_mod_keeps_its_words() {
+        crate::app::text_language::in_german(|| {
+            use bfe_render::hud_model2::language;
+            let mut data = wording_map();
+            data.later_texts.maps.insert("zz1".into(), ("Bay".into(), "Row out.".into()));
+            data.maps[0].mod_name = None;
+            let state = super::picker::PickerState { family: data.maps[0].family, ..Default::default() };
+            let mut maps = super::picker::maps_of(&data, state.family);
+            assert_eq!(super::map_description(&state, &maps).1, "Row out.");
+            let root = std::env::temp_dir().join(format!("bfe-menu-descriptions-{}", std::process::id()));
+            let hud = root.join("common/hud");
+            std::fs::create_dir_all(&hud).unwrap();
+            let index = r#"{"languages":{"english":"en","german":"de","french":"fr","spanish":"es","italian":"it"}}"#;
+            std::fs::write(hud.join("presentation.json"), index).unwrap();
+            let words = [("en", "Row out."), ("de", "Rudert hinaus."), ("fr", "Ramez."), ("es", "Remad."), ("it", "Remate.")];
+            for (code, line) in words {
+                let table = serde_json::json!({"00123456": format!("Bay\r\n{line}")});
+                std::fs::write(hud.join(code), table.to_string()).unwrap();
+            }
+            crate::app::text_language::load_prepared(&root);
+            for (code, line) in words.into_iter().skip(1).chain([("en", "Row out."), ("de", "Rudert hinaus.")]) {
+                language::preview(language::available().find(|lang| lang.code() == code).unwrap());
+                assert_eq!(super::map_description(&state, &maps).1, line);
+            }
+            maps[0].modes[0].help = "Row out.".into();
+            let hover = super::picker::PickerState { help_mode: Some("con".into()), ..state.clone() };
+            assert_eq!(super::map_description(&hover, &maps).1, "Rudert hinaus.");
+            maps[0].modes[0].authored_help = true;
+            assert_eq!(super::map_description(&hover, &maps).1, "Row out.");
+            maps[0].mod_name = Some("A. {mod}".into());
+            assert_eq!(super::map_description(&state, &maps).1, "Row out.");
+            std::fs::remove_dir_all(root).unwrap();
+        });
+    }
+
+    #[test]
+    fn wording_hover_without_help_keeps_the_mod_map_description() {
+        crate::app::text_language::in_german(|| {
+            let data = wording_map();
+            let state = super::picker::PickerState {
+                family: data.maps[0].family, help_mode: Some("con".into()), ..Default::default()
+            };
+            let maps = super::picker::maps_of(&data, state.family);
+            let (title, line) = super::map_description(&state, &maps);
+            assert_eq!((title.as_str(), line.as_str()), ("SPACE", "Archive is truncated."));
+        });
+    }
+
+    #[test]
+    fn wording_a_missions_own_help_is_literal_even_on_a_library_map() {
+        crate::app::text_language::in_german(|| {
+            let mut data = wording_map();
+            data.maps[0].mod_name = None;
+            data.later_texts.mission_help.insert("swbf2/zz1:cw:con".into(), "Archive is truncated.".into());
+            let maps = super::picker::maps_of(&data, data.maps[0].family);
+            for all in [false, true] {
+                let state = super::picker::PickerState {
+                    family: data.maps[0].family, help_mode: Some("con".into()), all, ..Default::default()
+                };
+                assert_eq!(super::map_description(&state, &maps).1, "Archive is truncated.");
+            }
+        });
+    }
 
     #[test]
     fn map_options_follow_the_extracted_names_and_their_origin() {

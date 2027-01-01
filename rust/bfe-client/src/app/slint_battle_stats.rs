@@ -80,7 +80,15 @@ impl BoardArt {
     pub(in crate::app) fn refresh_words(&mut self, catalog: &bfe_render::hud_model2::catalog::Catalog) {
         self.words = WORDS
             .iter()
-            .map(|&(key, english)| (key, catalog.localized(key).unwrap_or_else(|| super::text_language::caption(english)).to_owned()))
+            .map(|&(key, english)| {
+                let word = if key == "ifs.MPLobby.name_header" {
+                    super::text_language::table_words(catalog, key)
+                        .map_or_else(|| super::text_language::caption_in("PLAYER", "NAME"), str::to_owned)
+                } else {
+                    catalog.localized(key).unwrap_or_else(|| super::text_language::caption(english)).to_owned()
+                };
+                (key, word)
+            })
             .chain(
                 bfe_battle_ui::scoreboard::PERSONAL
                     .iter()
@@ -809,6 +817,21 @@ pub(super) fn hotspots(battle: &mut BattleController) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wording_a_loaded_board_uses_the_player_column_in_polish() {
+        let test = concat!(module_path!(), "::wording_a_loaded_board_uses_the_player_column_in_polish");
+        crate::app::text_language::in_language("pl", test, || {
+            let mut catalog = bfe_render::hud_model2::catalog::Catalog::default();
+            catalog.select_language("pl");
+            let mut art = BoardArt::load(&catalog);
+            let name = |art: &BoardArt| art.word("ifs.MPLobby.name_header", "Name");
+            assert_eq!(name(&art).as_str(), "GRACZ");
+            catalog.push_language([("ifs.MPLobby.name_header", "NAME")]);
+            art.refresh_words(&catalog);
+            assert_eq!(name(&art).as_str(), "GRACZ");
+        });
+    }
 
     #[test]
     fn complete_catalogues_cover_battle_text() {

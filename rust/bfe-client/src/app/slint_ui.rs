@@ -334,6 +334,14 @@ impl LabelSource {
     }
 }
 
+fn menu_row_label(profile: &bfe_shell::profile::ProfileState, id: &str, label: &str) -> slint::SharedString {
+    if id == "player" && !profile.typed_default_name && label == bfe_shell::profile::DEFAULT_PLAYER_NAME {
+        super::text_language::shown(label)
+    } else {
+        label.into()
+    }
+}
+
 #[test]
 fn still_labels_only_refresh_on_a_change_of_text_or_language() {
     super::text_language::in_german(|| {
@@ -889,12 +897,7 @@ impl SlintHost {
                 .zip(menu_places(rows))
                 .map(|(r, (line, part))| MenuRowItem {
                     id: r.id.as_str().into(),
-                    // Nobody has chosen this name yet, so it is the game's own word.
-                    label: if r.id == "player" && r.label == bfe_shell::profile::DEFAULT_PLAYER_NAME {
-                        super::text_language::shown(&r.label)
-                    } else {
-                        r.label.as_str().into()
-                    },
+                    label: menu_row_label(&shell.app.profile, &r.id, &r.label),
                     disabled: r.disabled,
                     line: line as i32,
                     place: match part {
@@ -1882,5 +1885,26 @@ mod ime_tests {
         assert!(gate.allowed(), "back in the shell, its fields ask again");
         gate.screens_want(false);
         assert!(!gate.allowed(), "shell field unfocused");
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    #[test]
+    fn wording_only_translates_an_automatic_player_name() {
+        crate::app::text_language::in_german(|| {
+            use bfe_shell::profile::ProfileState;
+            let mut profile = ProfileState::default();
+            let display = |p: &ProfileState| super::menu_row_label(p, "player", &p.name);
+            assert_eq!(display(&profile).as_str(), "SPIELER 1");
+            for name in ["SPACE", "Player 1", "A. {victim} died", "PLAYER 1"] {
+                profile.begin_edit("");
+                profile.draft = name.into();
+                assert_eq!(profile.submit(), name);
+                assert_eq!(display(&profile).as_str(), name);
+            }
+            profile.delete_profile();
+            assert_eq!(display(&profile).as_str(), "SPIELER 1");
+        });
     }
 }
