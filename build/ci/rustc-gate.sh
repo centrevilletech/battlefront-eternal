@@ -17,11 +17,17 @@
 # their own, so the one that came first is served first. Programs that link the client also take
 # one of a few link tokens, as many links at once made a slow disk stall the machine.
 #
+# A program that a compiler starts and that outlives it (a procedural macro could start one) keeps
+# the locks as a linker does, and the steps after it would wait for ever. A step therefore waits an
+# hour at most, then fails and names what is still held. It never takes a lock that is held. All
+# the large compiles of one CI test build, one after another, took at most 31 minutes on 4 threads.
+#
 #   rustc-gate.sh <rustc> <arguments...>
 #
 # Settings: BFE_RUSTC_GATE_MB (the budget in MB, instead of memory less reserve),
 # BFE_RUSTC_GATE_RESERVE_MB, BFE_RUSTC_GATE_LINKS (client programs linked side by side, at least 1),
-# BFE_RUSTC_GATE_DIR (the token folder; one per user by default, shared by every cargo run).
+# BFE_RUSTC_GATE_DIR (the token folder: on a CI runner one per job, in its RUNNER_TEMP; elsewhere one
+# per user, shared by the cargo runs of that user), BFE_RUSTC_GATE_WAIT_S (the longest wait, 3600).
 set -u
 rustc="$1"
 shift
@@ -112,26 +118,53 @@ else
   budget=$((memory - reserve))
 fi
 link_cap="${BFE_RUSTC_GATE_LINKS:-2}"
-if ! [[ "${budget}" =~ ^-?[0-9]+$ && "${link_cap}" =~ ^[0-9]+$ ]] || (( link_cap < 1 )); then
-  echo "rustc-gate: BFE_RUSTC_GATE_MB must be a number and BFE_RUSTC_GATE_LINKS at least 1" >&2
+wait_s="${BFE_RUSTC_GATE_WAIT_S:-3600}"
+if ! [[ "${budget}" =~ ^-?[0-9]+$ && "${link_cap}" =~ ^[0-9]+$ && "${wait_s}" =~ ^[0-9]+$ ]] ||
+  (( link_cap < 1 || wait_s < 1 )); then
+  echo "rustc-gate: BFE_RUSTC_GATE_MB must be a number," \
+    "BFE_RUSTC_GATE_LINKS and BFE_RUSTC_GATE_WAIT_S at least 1" >&2
   exit 2
 fi
 tokens=$((budget / 1024))
 (( tokens < 1 )) && tokens=1
 need=$(((weight + 1023) / 1024))
 (( need > tokens )) && need="${tokens}"
-gate="${BFE_RUSTC_GATE_DIR:-${TMPDIR:-/tmp}/bfe-rustc-gate-$(id -u)}"
+if [[ -n "${BFE_RUSTC_GATE_DIR:-}" ]]; then
+  gate="${BFE_RUSTC_GATE_DIR}"
+elif [[ -n "${RUNNER_TEMP:-}" ]]; then
+  gate="${RUNNER_TEMP}/bfe-rustc-gate"
+else
+  gate="${TMPDIR:-/tmp}/bfe-rustc-gate-$(id -u)"
+fi
 
 # Python's fcntl gives the same advisory locks on Linux and macOS (flock(1) is not on macOS).
 exec python3 -c '
-import fcntl, os, sys, time
+import fcntl, os, signal, sys, time
 gate = sys.argv[1]
-tokens, need, link_cap, large_link = map(int, sys.argv[2:6])
-command = sys.argv[6:]
+tokens, need, link_cap, large_link, wait_s = map(int, sys.argv[2:7])
+command = sys.argv[7:]
+deadline = time.monotonic() + wait_s
+class Expired(Exception):
+    pass
+def expire(*_):
+    raise Expired()
+def give_up(what, held):
+    sys.exit("rustc-gate: %s: waited %d s for %s; still held: %s. A program started by an earlier "
+             "compiler may have kept them: find it with fuser or lsof on those files." % (
+                 gate, wait_s, what, ", ".join(held)))
 try:
     os.makedirs(gate, mode=0o700, exist_ok=True)
     admission = os.open(os.path.join(gate, "admission"), os.O_RDWR | os.O_CREAT, 0o600)
-    fcntl.flock(admission, fcntl.LOCK_EX)
+    # Wait for admission in the kernel, as before; the timer ends that wait.
+    signal.signal(signal.SIGALRM, expire)
+    signal.setitimer(signal.ITIMER_REAL, wait_s)
+    try:
+        fcntl.flock(admission, fcntl.LOCK_EX)
+    except Expired:
+        give_up("admission", ["admission"])
+    finally:
+        # A timer still running would survive the exec and end the compiler.
+        signal.setitimer(signal.ITIMER_REAL, 0)
     def take(prefix, count, wanted):
         held = set()
         while len(held) < wanted:
@@ -150,6 +183,9 @@ try:
                     return
             # The compilers holding the rest free them when they end. Nobody else is admitted
             # meanwhile, so the room taken so far stays with this step.
+            if time.monotonic() >= deadline:
+                give_up("%d %s file(s) of %d" % (wanted, prefix, count),
+                        ["%s-%d" % (prefix, i) for i in range(count) if i not in held])
             time.sleep(0.25)
     if large_link:
         take("link", link_cap, 1)
@@ -158,4 +194,4 @@ try:
 except OSError as error:
     sys.exit("rustc-gate: %s: %s" % (gate, error))
 os.execvp(command[0], command)
-' "${gate}" "${tokens}" "${need}" "${link_cap}" "${large_link}" "${rustc}" "$@"
+' "${gate}" "${tokens}" "${need}" "${link_cap}" "${large_link}" "${wait_s}" "${rustc}" "$@"

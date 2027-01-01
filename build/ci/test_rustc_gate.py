@@ -13,7 +13,8 @@ import unittest
 GATE = Path(__file__).resolve().parent / "rustc-gate.sh"
 
 # Writes "start|end <name> <seconds>" lines. FAKE_SLEEP: how long it runs; FAKE_LINGER: a child
-# (the linker, say) that holds the inherited descriptors that long after the compiler has ended.
+# (the linker, say) that holds the inherited descriptors that long after the compiler has ended,
+# its process number written to FAKE_CHILD if that is set.
 FAKE = r'''
 import os, subprocess, sys, time
 args = sys.argv[1:]
@@ -25,8 +26,11 @@ def note(what):
 note("start")
 linger = float(os.environ.get("FAKE_LINGER", "0"))
 if linger:
-    subprocess.Popen([sys.executable, "-c", "import time, sys; time.sleep(%f)" % linger],
-                     close_fds=False)
+    child = subprocess.Popen([sys.executable, "-c", "import time, sys; time.sleep(%f)" % linger],
+                             close_fds=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if os.environ.get("FAKE_CHILD"):
+        with open(os.environ["FAKE_CHILD"], "w") as stream:
+            stream.write(str(child.pid))
 time.sleep(float(os.environ.get("FAKE_SLEEP", "0.5")))
 note("end")
 code = int(os.environ.get("FAKE_EXIT", "0"))
@@ -56,14 +60,14 @@ class GateTests(unittest.TestCase):
                 proc.kill()
                 proc.wait()
 
-    def step(self, name, extern=None, test=False, **env):
+    def step(self, name, extern=None, test=False, stderr=None, **env):
         args = ["bash", str(GATE), str(self.rustc), "--crate-name", name, "--edition=2021",
                 "--emit=dep-info,link"]
         if extern:
             args += ["--extern", "%s=/x/lib%s.rlib" % (extern, extern)]
         if test:
             args.append("--test")
-        proc = subprocess.Popen(args, env=dict(self.env, **env))
+        proc = subprocess.Popen(args, env=dict(self.env, **env), stderr=stderr, text=True)
         self.procs.append(proc)
         return proc
 
@@ -158,6 +162,71 @@ class GateTests(unittest.TestCase):
         self.assertGreater(time.monotonic() - began, 1.2)
         self.finish()
 
+    def held(self, name):
+        with open(self.dir / "gate" / name) as stream:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            fcntl.flock(stream, fcntl.LOCK_UN)
+            return False
+
+    def test_a_program_left_after_the_build_ends_the_wait_in_time_and_keeps_its_lock(self):
+        # A compiler starts a program that is still there when the build has ended.
+        child = self.dir / "child"
+        first = self.step("bfe_sim", FAKE_SLEEP="0.1", FAKE_LINGER="60", FAKE_CHILD=str(child))
+        self.assertEqual(first.wait(timeout=30), 0)
+        self.procs.remove(first)
+        self.wait_until(child.exists)
+        pid = int(child.read_text())
+        self.addCleanup(lambda: subprocess.run(["kill", "-9", str(pid)], stderr=subprocess.DEVNULL))
+        os.kill(pid, 0)
+        began = time.monotonic()
+        late = self.step("bfe_ui", stderr=subprocess.PIPE, BFE_RUSTC_GATE_WAIT_S="2")
+        _, error = late.communicate(timeout=30)
+        self.assertNotEqual(late.returncode, 0)
+        self.assertGreater(time.monotonic() - began, 1.5)
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertIn(str(self.dir / "gate"), error)
+        self.assertIn("token-0", error)
+        # The lock stays with the program that holds it, and the step never ran.
+        os.kill(pid, 0)
+        self.assertTrue(self.held("token-0"))
+        self.assertEqual(self.log.read_text().split().count("bfe_ui"), 0)
+        self.assertFalse(self.held("admission"))
+        # Once it ends, the next step runs at once.
+        os.kill(pid, signal.SIGKILL)
+        self.procs = []
+        began = time.monotonic()
+        self.assertEqual(self.step("bfe_ui", FAKE_SLEEP="0.1").wait(timeout=30), 0)
+        self.assertLess(time.monotonic() - began, 3)
+
+    def test_a_held_admission_ends_the_wait_in_time(self):
+        (self.dir / "gate").mkdir()
+        with open(self.dir / "gate" / "admission", "a") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            late = self.step("bfe_ui", stderr=subprocess.PIPE, BFE_RUSTC_GATE_WAIT_S="1")
+            _, error = late.communicate(timeout=30)
+            self.assertNotEqual(late.returncode, 0)
+            self.assertIn("admission", error)
+            self.assertIn(str(self.dir / "gate"), error)
+            self.assertTrue(self.held("admission"))
+        self.procs = []
+        self.assertFalse(self.log.exists())
+        # A step admitted before the time runs out is not stopped by it afterwards.
+        self.assertEqual(self.step("bfe_ui", FAKE_SLEEP="2", BFE_RUSTC_GATE_WAIT_S="1").wait(timeout=30), 0)
+
+    def test_a_ci_job_keeps_its_own_gate(self):
+        runner = self.dir / "runner"
+        runner.mkdir()
+        env = dict(self.env, RUNNER_TEMP=str(runner))
+        del env["BFE_RUSTC_GATE_DIR"]
+        self.env = env
+        self.assertEqual(self.step("bfe_ui", FAKE_SLEEP="0").wait(timeout=30), 0)
+        self.procs = []
+        self.assertTrue((runner / "bfe-rustc-gate" / "admission").exists())
+        self.assertFalse((self.dir / "gate").exists())
+
     def test_a_killed_step_frees_its_room_at_once(self):
         first = self.step("bfe_sim", FAKE_SLEEP="30")
         time.sleep(1)
@@ -191,7 +260,8 @@ class GateTests(unittest.TestCase):
         self.procs = []
 
     def test_settings_that_cannot_work_are_refused(self):
-        for env in ({"BFE_RUSTC_GATE_LINKS": "0"}, {"BFE_RUSTC_GATE_MB": "lots"}):
+        for env in ({"BFE_RUSTC_GATE_LINKS": "0"}, {"BFE_RUSTC_GATE_MB": "lots"},
+                    {"BFE_RUSTC_GATE_WAIT_S": "0"}, {"BFE_RUSTC_GATE_WAIT_S": "soon"}):
             proc = self.step("suite", "bfe_client", **env)
             self.assertEqual(proc.wait(timeout=10), 2)
         self.procs = []
