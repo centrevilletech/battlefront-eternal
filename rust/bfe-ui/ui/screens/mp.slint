@@ -158,6 +158,7 @@ export global MpModel {
 
     // Password prompt of a join (`bfe_shell::screens::password`)
     in property <bool> password-active: false;
+    // Who asks for the password, as a whole sentence.
     in property <string> password-server: "";
     in property <string> password-note: "";
     // Counts the asks: a new one (a refused password asked again) empties the field.
@@ -1715,7 +1716,7 @@ export component PasswordModal inherits Rectangle {
             y: 68px;
             width: root.card-w - 64px * root.sx;
             height: 52px;
-            text: MpModel.password-server == "" ? Theme.localized("This server asks for a password.") : MpModel.password-server + Theme.localized(" asks for a password.");
+            text: MpModel.password-server == "" ? Theme.localized("This server asks for a password.") : MpModel.password-server;
             font-family: Theme.font-family;
             font-size: pw-measure.preferred-width > self.width ? 14px : 18px;
             color: Theme.bfe-text;

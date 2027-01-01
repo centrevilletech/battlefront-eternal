@@ -953,8 +953,9 @@ impl SlintHost {
             mp.set_password_ask(ask);
             mp.set_password_draft("".into());
         }
-        if mp.get_password_server().as_str() != server {
-            mp.set_password_server(server.into());
+        let asks = if server.is_empty() { String::new() } else { say!("{server} asks for a password.", server) };
+        if mp.get_password_server().as_str() != asks {
+            mp.set_password_server(asks.into());
         }
         if mp.get_password_note().as_str() != note {
             mp.set_password_note(note.into());

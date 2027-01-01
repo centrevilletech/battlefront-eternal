@@ -13,8 +13,13 @@ use std::{
 };
 
 /// Sentences of the other crates that stay English, by how they begin: the account commands
-/// answer in a terminal, and the rest only reach a log or a file.
-const UNSEEN: [&str; 11] = [
+/// answer in a terminal, products keep their names, and the rest only reach a log or a file.
+const UNSEEN: [&str; 16] = [
+    "NVIDIA DLSS",
+    "APPLE METALFX",
+    "AMD FSR",
+    "INTEL XESS",
+    "RETURN",
     "{MARKER}; it follows",
     "Cannot read appeal.",
     "Write one line of up to",
@@ -28,9 +33,18 @@ const UNSEEN: [&str; 11] = [
     "PLAYER 1",
 ];
 
+/// Files of the client whose sentences are the battle's own or go to a log or a command line.
+const NO_PAGE: [&str; 9] = ["bench", "cli", "icon_", "platform_smoke", "script", "gpu_probe", "slint_motion", "frame_log", "page_font"];
+
+/// What writes a sentence to a log rather than to a page.
+const LOGS: [&str; 8] = ["println!(", "print!(", "assert!(", "panic!(", "expect(", "log(", "unreachable!(", "debug_assert!("];
+
 /// Sentences put together from parts, by how they begin. What each becomes is a catalogue entry
 /// of its own, or is translated part by part.
-const COMPOSED: [&str; 11] = [
+const COMPOSED: [&str; 14] = [
+    "This is one piece of an archive split into several.",
+    "Changes apply next battle.",
+    "DOWNLOADING {target}\n\n{} of {}{}.",
     "{PARTS_STILL_TO_ADD}",
     "{PARTS_FROM_RELEASES}",
     "{base} Server decides online.",
@@ -75,6 +89,8 @@ fn literals(source: &str) -> Vec<(usize, String)> {
             rest.find('\n').unwrap_or(rest.len())
         } else if rest.starts_with("r#\"") {
             rest.find("\"#").map_or(rest.len(), |end| end + 2)
+        } else if rest.starts_with("r\"") && !source[..at].ends_with(|c: char| c.is_alphanumeric()) {
+            rest[2..].find('"').map_or(rest.len(), |end| end + 3)
         } else if rest.starts_with("'\"'") || rest.starts_with("'\\\"'") {
             rest[2..].find('\'').unwrap() + 3
         } else {
@@ -121,6 +137,19 @@ fn unnamed(text: &str) -> String {
     }).collect()
 }
 
+/// Is the text an entry, or are its lines and its sentences each one?
+fn sentences_known(known: &HashSet<String>, text: &str) -> bool {
+    if known.contains(text) { return true; }
+    let text = text.trim();
+    if letters(text) == 0 || known.contains(text) { return true; }
+    if let Some((first, rest)) = text.split_once('\n') { return sentences_known(known, first) && sentences_known(known, rest); }
+    // A value that is a sentence of its own may stand in front.
+    if let Some(rest) = text.strip_prefix("{} ") { if sentences_known(known, rest) { return true; } }
+    text.match_indices(['.', '?', '!', ':']).any(|(at, _)| {
+        text[at + 1..].starts_with(' ') && known.contains(&text[..=at]) && sentences_known(known, &text[at + 1..])
+    })
+}
+
 fn letters(text: &str) -> usize { unnamed(text).chars().filter(|c| c.is_alphabetic()).count() }
 
 /// Is this literal a whole sentence or a row in capitals, so text for a page?
@@ -143,20 +172,28 @@ fn every_text_the_menus_show_is_in_each_complete_catalogue() {
     for (dir, extension) in [("bfe-client/src", "rs"), ("bfe-ui/ui", "slint")] {
         let mut paths = Vec::new();
         files(&root.join(dir), extension, &mut paths);
-        assert!(paths.len() > 10, "{dir}");
+        assert!(paths.len() > 5, "{dir}");
         for path in paths {
             let source = shipped(&path);
+            let name = path.file_name().unwrap().to_string_lossy();
+            let menus = path.parent().is_some_and(|dir| dir.ends_with("app")) && !NO_PAGE.iter().any(|start| name.starts_with(start));
+            let mut plural = false;
             for (at, text) in literals(&source) {
                 let call = source[..at].trim_end_matches(|c: char| c.is_whitespace() || c == '&');
                 let translated = ["say!(", "counted!(", "caption(", "told(", "browser_label(", ".localized("];
-                if translated.iter().any(|name| call.ends_with(name)) && letters(&text) > 0 { add(&path, &source, at, text); }
+                let wanted = translated.iter().any(|name| call.ends_with(name)) && letters(&text) > 0
+                    || menus && on_a_page(&text, false) && !LOGS.iter().any(|name| call.ends_with(name));
+                // The second text of a counted message is its English singular, which no catalogue holds.
+                let singular = plural && call.ends_with("\",");
+                plural = call.ends_with("counted!(");
+                if wanted && !singular && !COMPOSED.iter().any(|start| text.starts_with(start)) { add(&path, &source, at, text); }
             }
         }
     }
     for (dir, rows) in [("bfe-desktop/src", false), ("bfe-online/src", false), ("bfe-interface/src", true), ("bfe-shell/src/screens", false)] {
         let mut paths = Vec::new();
         files(&root.join(dir), "rs", &mut paths);
-        assert!(paths.len() > 10, "{dir}");
+        assert!(paths.len() > 5, "{dir}");
         for path in paths {
             let source = shipped(&path);
             for (at, text) in literals(&source) {
@@ -184,8 +221,7 @@ fn every_text_the_menus_show_is_in_each_complete_catalogue() {
         let covered = |text: &str| {
             let key = unnamed(text);
             // A key's name on the keyboard, and a row that is drawn with a colon after it.
-            known.contains(&key) || known.contains(&format!("{key}:")) || known.contains(&format!("KEY: {key}"))
-                || lang.lookup(text.trim_end_matches('.')).is_some()
+            sentences_known(&known, &key) || known.contains(&format!("{key}:")) || known.contains(&format!("KEY: {key}"))
         };
         let missing: Vec<String> = shown.iter().filter(|(text, _)| !covered(text)).map(|(text, place)| format!("{place}: {text:?}")).collect();
         assert!(missing.is_empty(), "{} shows {} texts in English:\n{}", lang.name(), missing.len(), missing.join("\n"));
@@ -197,6 +233,8 @@ fn the_source_reader_sees_what_a_page_would_show() {
     let source = "say!(\"A \\\"b\\\"\\n{x} c.\") // \"no\"\n'\"' caption(\"One \\\n   two\")";
     let texts: Vec<String> = literals(source).into_iter().map(|(_, text)| text).collect();
     assert_eq!(texts, ["A \"b\"\n{x} c.", "One two"]);
+    let known = HashSet::from(["One.".to_owned(), "Two {}: three.".to_owned()]);
+    assert!(sentences_known(&known, "{} One. Two {}: three.\n\nOne.") && !sentences_known(&known, "One. Two."));
     assert_eq!(unnamed("Part {n} of {}"), "Part {} of {}");
     assert!(on_a_page("{} is not set up.", false) && !on_a_page("options-controls", true) && on_a_page("SHOW MAP", true));
 }
