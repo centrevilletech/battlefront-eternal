@@ -119,7 +119,11 @@ impl ApplicationHandler<AuditEvent> for Audit {
     }
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta: (dx, _) } = event {
-            self.counts += dx;
+            // Phase 0 is the cursor's placement, before any grab. Some servers
+            // report that absolute move as raw motion and some do not.
+            if self.phase > 0 {
+                self.counts += dx;
+            }
         }
     }
     fn user_event(&mut self, el: &ActiveEventLoop, event: AuditEvent) {
