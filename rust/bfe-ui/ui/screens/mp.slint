@@ -510,15 +510,18 @@ export component MultiplayerScreen inherits Rectangle {
     }
 
     // The screen's search input shows the clear button once it holds text.
-    if MpModel.search-value != "": search-clear := Interaction {
+    if MpModel.search-value != "": Rectangle {
         x: root.search-x + root.search-w - 26px;
         y: root.filters-y;
         width: 22px;
         height: root.ctrl-h;
-        disabled: MpModel.modal-open || clock.leaving;
-        activated => {
-            MpModel.search-value = "";
-            MpModel.search-edited("");
+        search-clear := Interaction {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            disabled: MpModel.modal-open || clock.leaving;
+            activated => {
+                MpModel.search-value = "";
+                MpModel.search-edited("");
+            }
         }
         Text {
             x: 0px; y: 0px; width: parent.width; height: parent.height;

@@ -3,7 +3,12 @@ import { Interaction } from "interaction.slint";
 
 // Slider capture stays in TouchArea through a drag outside its bounds. Both
 // pointer and arrow changes publish a fraction; the model owns the setting.
-export component PageSlider inherits Interaction {
+export component PageSlider inherits Rectangle {
+    in property <bool> disabled: false;
+    in property <bool> focus-on-hover: true;
+    in property <ControlState> visual-state: hit.visual-state;
+    callback selected();
+    forward-focus: hit;
     in-out property <float> value: 0.5;
     in property <float> step: 0.05;
     // When true, the model owns `value` and writes it back after quantization,
@@ -12,8 +17,6 @@ export component PageSlider inherits Interaction {
     // Leaf fade supplied by OptionRow so sliders never allocate nested offscreen layers.
     in property <float> fade: 1;
     callback value-changed(float);
-    // The slider (.bfe-slider) uses the pointer cursor; the host maps no resize cursors.
-    cursor: pointer;
     min-width: 110px;
     preferred-width: 220px;
     preferred-height: 32px;
@@ -27,9 +30,17 @@ export component PageSlider inherits Interaction {
             root.value-changed(min(1, max(0, fraction)));
         }
     }
-    pointer-down(x, y) => { root.set-fraction(x / root.width); }
-    pointer-moved(x, y) => { if (root.pressed) { root.set-fraction(x / root.width); } }
-    stepped(delta) => { root.set-fraction(root.value + delta * root.step); Theme.sound-requested(MenuSound.accept); }
+    hit := Interaction {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        disabled: root.disabled;
+        focus-on-hover: root.focus-on-hover;
+        // The slider (.bfe-slider) uses the pointer cursor; the host maps no resize cursors.
+        cursor: pointer;
+        selected => { root.selected(); }
+        pointer-down(x, y) => { root.set-fraction(x / root.width); }
+        pointer-moved(x, y) => { if (self.pressed) { root.set-fraction(x / root.width); } }
+        stepped(delta) => { root.set-fraction(root.value + delta * root.step); Theme.sound-requested(MenuSound.accept); }
+    }
     Rectangle {
         x: 0px; width: parent.width;
         y: (parent.height - Theme.slider-height) / 2;

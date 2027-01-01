@@ -36,13 +36,21 @@ export struct FactItem {
 }
 
 // Sortable column header button inside `.bfe-browser-head`.
-export component BrowserColHeader inherits Interaction {
+export component BrowserColHeader inherits Rectangle {
+    in property <bool> disabled: false;
     in property <string> label;
     in property <bool> sorted: false;
     in property <int> sort-dir: 1;
+    callback activated();
+    forward-focus: hit;
     height: min(40px, max(30px, 3.8 * Theme.vh));
 
     property <color> text-ink: Theme.browser-head-ink;
+    hit := Interaction {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        disabled: root.disabled;
+        activated => { root.activated(); }
+    }
 
     // Outside the layout below: a hidden child there would still take a place.
     head-ruler := Text {
@@ -217,7 +225,10 @@ export component FlagCodeBadge inherits Rectangle {
 }
 
 // Single row in the 7-column server browser list (`.bfe-browser-row`).
-export component BrowserServerRow inherits Interaction {
+export component BrowserServerRow inherits Rectangle {
+    in property <bool> disabled: false;
+    out property <bool> hovered: hit.hovered;
+    forward-focus: hit;
     in property <BrowserRowItem> item;
     in property <int> row-index: 0;
     in property <bool> selected-row: false;
@@ -260,15 +271,19 @@ export component BrowserServerRow inherits Interaction {
     property <length> cell-font: min(16px, max(12px, 1.6 * Theme.vh));
     property <int> last-click-ms: -1000;
 
-    activated => {
-        root.picked();
-        if (animation-tick() / 1ms) - root.last-click-ms <= 400 {
-            root.last-click-ms = -1000;
-            if root.item.compatible {
-                root.double-clicked();
+    hit := Interaction {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        disabled: root.disabled;
+        activated => {
+            root.picked();
+            if (animation-tick() / 1ms) - root.last-click-ms <= 400 {
+                root.last-click-ms = -1000;
+                if root.item.compatible {
+                    root.double-clicked();
+                }
+            } else {
+                root.last-click-ms = animation-tick() / 1ms;
             }
-        } else {
-            root.last-click-ms = animation-tick() / 1ms;
         }
     }
 
@@ -752,10 +767,13 @@ export component BrowserSponsorBox inherits Rectangle {
             overflow: elide;
         }
 
-        if root.sponsor-url != "": sponsor-link := Interaction {
+        if root.sponsor-url != "": Rectangle {
             height: 22px;
-            disabled: root.disabled;
-            activated => { root.open-url(root.sponsor-url); }
+            sponsor-link := Interaction {
+                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                disabled: root.disabled;
+                activated => { root.open-url(root.sponsor-url); }
+            }
 
             Text {
                 x: 0px; y: 0px; width: parent.width; height: parent.height;

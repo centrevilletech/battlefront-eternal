@@ -5,20 +5,32 @@ import { FitText } from "typography.slint";
 import { Motion, MotionClock } from "../motion.slint";
 
 export enum OptionKind { choice, slider, fixed, action, binding, toggle }
-export component OptionArrow inherits Interaction {
+export component OptionArrow inherits Rectangle {
+    in property <bool> disabled: false;
+    in property <bool> focus-on-hover: true;
     in property <bool> previous: false;
     in property <bool> row-active: false;
     in property <float> fade: 1;
-    accept-sound: MenuSound.select;
+    callback activated();
+    callback selected();
+    forward-focus: hit;
     preferred-width: 14px;
     // No fixed height: the row's layout stretches the arrow so the glyph centres on the value.
     preferred-height: 21px;
+    hit := Interaction {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        disabled: root.disabled;
+        focus-on-hover: root.focus-on-hover;
+        accept-sound: MenuSound.select;
+        activated => { root.activated(); }
+        selected => { root.selected(); }
+    }
     Text {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         text: root.previous ? "\u{2039}" : "\u{203a}";
         font-size: Theme.option-font-size;
         font-weight: 700;
-        color: root.active ? Theme.bfe-text : root.row-active ? Theme.bfe-accent : Theme.bfe-text;
+        color: hit.active ? Theme.bfe-text : root.row-active ? Theme.bfe-accent : Theme.bfe-text;
         opacity: root.fade;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -26,7 +38,19 @@ export component OptionArrow inherits Interaction {
 }
 // OptionRow's model still chooses values and accepts changes. This shared
 // skin owns label/value layout, the focus rail and all pointer affordances.
-export component OptionRow inherits Interaction {
+export component OptionRow inherits Rectangle {
+    in property <bool> disabled: false;
+    in property <bool> focus-on-hover: true;
+    in property <bool> inert: clock.leaving;
+    in property <ControlState> visual-state: hit.visual-state;
+    out property <bool> hovered: hit.hovered;
+    out property <bool> pointer-lit: hit.pointer-lit;
+    out property <bool> active: root.visual-state == ControlState.hover
+        || root.visual-state == ControlState.pressed || root.visual-state == ControlState.focused;
+    callback selected();
+    callback pointer-entered();
+    callback stepped(int);
+    forward-focus: hit;
     in property <string> label;
     in property <string> value-text;
     in property <bool> in-view: true;
@@ -41,19 +65,15 @@ export component OptionRow inherits Interaction {
     callback value-changed(float);
     callback action();
     property <bool> bare: root.label == "";
-    accept-sound: root.kind == OptionKind.choice || root.kind == OptionKind.toggle ? MenuSound.select : MenuSound.accept;
     preferred-height: Theme.option-height;
     height: self.preferred-height;
     preferred-width: 600px;
-    interactive: root.kind != OptionKind.fixed;
-    cursor: root.kind == OptionKind.fixed ? default : pointer;
     // Moving (motion.slint): a page's rows slide in from 1.4vw to the right one after another,
     // in the order of their places; they leave with the page's body.
     clock := MotionClock {}
     property <int> motion-index: round(root.y / max(1px, root.height));
     property <float> motion-p: clock.entering ? Motion.row-in(root.motion-index) : 1;
     property <length> motion-x: (1 - root.motion-p) * 1.4 * Theme.vw;
-    inert: clock.leaving;
     // Apply fade on leaf elements rather than container opacity so each row avoids an extra FBO layer.
     property <float> row-alpha: (root.visual-state == ControlState.disabled ? Theme.option-disabled-opacity : 1) * root.motion-p;
     property <float> focus-alpha: root.active ? 1 : 0;
@@ -86,7 +106,19 @@ export component OptionRow inherits Interaction {
         root.last-label = root.label;
         root.last-value = root.watched-value;
     }
-    activated => { if (root.kind != OptionKind.fixed) { root.action(); } }
+    hit := Interaction {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        disabled: root.disabled;
+        interactive: root.kind != OptionKind.fixed;
+        focus-on-hover: root.focus-on-hover;
+        inert: root.inert;
+        cursor: root.kind == OptionKind.fixed ? default : pointer;
+        accept-sound: root.kind == OptionKind.choice || root.kind == OptionKind.toggle ? MenuSound.select : MenuSound.accept;
+        activated => { if (root.kind != OptionKind.fixed) { root.action(); } }
+        selected => { root.selected(); }
+        pointer-entered => { root.pointer-entered(); }
+        stepped(delta) => { root.stepped(delta); }
+    }
     Rectangle {
         x: root.motion-x; y: 0px; width: parent.width; height: parent.height;
         background: Theme.bfe-row-focus;
@@ -223,7 +255,13 @@ export component OptionRow inherits Interaction {
 }
 
 // Pill toggle switch from server-browser-view.js (.bfe-toggle).
-export component PageToggle inherits Interaction {
+export component PageToggle inherits Rectangle {
+    in property <bool> disabled: false;
+    in property <ControlState> visual-state: hit.visual-state;
+    out property <bool> pointer-lit: hit.pointer-lit;
+    out property <bool> active: root.visual-state == ControlState.hover
+        || root.visual-state == ControlState.pressed || root.visual-state == ControlState.focused;
+    forward-focus: hit;
     in property <string> label;
     in-out property <bool> checked: false;
     callback toggled(bool);
@@ -231,8 +269,12 @@ export component PageToggle inherits Interaction {
     preferred-height: 28px;
     height: self.preferred-height;
     preferred-width: 2.9 * root.size + toggle-text.preferred-width;
-    activated => { root.checked = !root.checked; root.toggled(root.checked); }
-    stepped(delta) => { root.checked = !root.checked; root.toggled(root.checked); Theme.sound-requested(MenuSound.accept); }
+    hit := Interaction {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        disabled: root.disabled;
+        activated => { root.checked = !root.checked; root.toggled(root.checked); }
+        stepped(delta) => { root.checked = !root.checked; root.toggled(root.checked); Theme.sound-requested(MenuSound.accept); }
+    }
     // One inner element carries the opacity so the compiler shares this component
     // between its uses instead of copying it into each (an opacity on a component's
     // own root forces a copy). The drawn parts keep their order.

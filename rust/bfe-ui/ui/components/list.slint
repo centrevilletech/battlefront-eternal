@@ -6,7 +6,19 @@ import { FitText } from "typography.slint";
 export struct ListEntry { cells: [string], badge: string, disabled: bool, label-color: color }
 // A row retains column weights, end alignment and badges. Selection and
 // keyboard focus remain separate, matching ListView's selected/focused CSS.
-export component PageListRow inherits Interaction {
+export component PageListRow inherits Rectangle {
+    in property <bool> disabled: false;
+    in property <MenuSound> accept-sound: MenuSound.select;
+    in property <ControlState> visual-state: hit.visual-state;
+    out property <bool> hovered: hit.hovered;
+    out property <bool> pressed: hit.pressed;
+    out property <bool> active: root.visual-state == ControlState.hover
+        || root.visual-state == ControlState.pressed || root.visual-state == ControlState.focused;
+    callback activated();
+    callback double-activated();
+    callback pointer-entered();
+    callback selected();
+    forward-focus: hit;
     in property <[string]> cells;
     in property <[float]> columns;
     in property <string> badge;
@@ -23,8 +35,6 @@ export component PageListRow inherits Interaction {
     // Translated names are measured only in the rows a list shows, however many it holds.
     in property <bool> in-view: true;
     property <bool> fitted: Theme.fit-text && root.in-view;
-    focus-on-hover: false;
-    accept-sound: MenuSound.select;
     property <bool> dual-badge: root.badge == "REP|CIS" || root.badge == "CIS|REP"
         || root.badge == "IMP|ALL" || root.badge == "ALL|IMP" || root.badge == "IMP|REB";
     property <string> badge-first: root.badge == "REP|CIS" ? "REP"
@@ -43,6 +53,16 @@ export component PageListRow inherits Interaction {
     property <bool> show-badge-line: root.badge-line && root.badge != "" && !root.dual-badge && root.cells.length >= 1 && !root.stacked;
     preferred-height: Theme.list-row-height;
     height: self.preferred-height;
+    hit := Interaction {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        disabled: root.disabled;
+        focus-on-hover: false;
+        accept-sound: root.accept-sound;
+        activated => { root.activated(); }
+        double-activated => { root.double-activated(); }
+        pointer-entered => { root.pointer-entered(); }
+        selected => { root.selected(); }
+    }
     // One inner element carries the opacity so the compiler shares this component
     // between its uses instead of copying it into each (an opacity on a component's
     // own root forces a copy). The drawn parts keep their order.

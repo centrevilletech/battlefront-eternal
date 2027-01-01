@@ -6,7 +6,23 @@ import { Motion, MotionClock, MotionRole } from "../motion.slint";
 export enum ButtonVariant { menu, small, dialog, accept, ghost }
 // button variants share one interaction owner. Pressed keeps the
 // browser's active fill; it does not introduce an extra native shrink state.
-export component PageButton inherits Interaction {
+export component PageButton inherits Rectangle {
+    in property <bool> disabled: false;
+    in property <bool> interactive: true;
+    in property <bool> focus-on-hover: true;
+    in property <bool> inert: root.is-leaving;
+    in property <MenuSound> accept-sound: MenuSound.accept;
+    // A dialog's buttons answer a question: hover never moves its highlight (see Interaction).
+    in property <bool> hover-selects: !root.dialog;
+    in property <ControlState> visual-state: hit.visual-state;
+    out property <bool> hovered: hit.hovered;
+    out property <bool> pressed: hit.pressed;
+    out property <bool> focus-visible: hit.focus-visible;
+    out property <bool> active: root.visual-state == ControlState.hover
+        || root.visual-state == ControlState.pressed || root.visual-state == ControlState.focused;
+    callback activated();
+    callback selected();
+    forward-focus: hit;
     in property <string> label;
     in property <bool> literal-label: false;
     in property <ButtonVariant> variant: ButtonVariant.menu;
@@ -19,8 +35,6 @@ export component PageButton inherits Interaction {
     in property <color> focus-ring-color: Theme.bfe-value-focus;
     property <bool> small: root.variant == ButtonVariant.small;
     property <bool> dialog: root.variant == ButtonVariant.dialog || root.variant == ButtonVariant.accept;
-    // A dialog's buttons answer a question: hover never moves its highlight (see Interaction).
-    hover-selects: !root.dialog;
     property <bool> lit: (!root.dialog && (root.active || root.highlighted)) || root.variant == ButtonVariant.accept;
     property <length> size: root.dialog ? root.dialog-font-size : root.small ? Theme.button-small-font-size : Theme.button-font-size * (root.compact ? 0.82 : 1);
     property <float> tracking: root.dialog ? Theme.spaced * 0.1 : root.small ? Theme.button-small-tracking : root.compact ? min(Theme.button-tracking, 0.12) : Theme.button-tracking;
@@ -90,9 +104,19 @@ export component PageButton inherits Interaction {
         : (1 - root.motion-p) * 6 * Theme.vw * (root.motion-back ? -1 : 1);
     property <length> motion-y: !root.moving || root.motion-role != MotionRole.foot || root.motion-steady ? 0px
         : root.is-leaving ? root.motion-p * 1.6 * Theme.vh : (1 - root.motion-p) * 2.4 * Theme.vh;
-    inert: root.is-leaving;
     accessible-role: button;
     accessible-label: root.label;
+    hit := Interaction {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        disabled: root.disabled;
+        interactive: root.interactive;
+        focus-on-hover: root.focus-on-hover;
+        inert: root.inert;
+        accept-sound: root.accept-sound;
+        hover-selects: root.hover-selects;
+        activated => { root.activated(); }
+        selected => { root.selected(); }
+    }
     // Drawn through one inner element so the button is compiled once and shared by every
     // use: an opacity on a component's own root makes the compiler copy it into each page.
     // The hit area stays outside and the order of the drawn parts is unchanged.

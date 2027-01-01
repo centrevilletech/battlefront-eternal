@@ -2,7 +2,19 @@ import { Theme, ControlState } from "../theme.slint";
 import { Interaction } from "interaction.slint";
 import { Surface } from "surface.slint";
 
-export component PageTab inherits Interaction {
+export component PageTab inherits Rectangle {
+    in property <bool> disabled: false;
+    in property <bool> focus-on-hover: true;
+    in property <bool> inert: false;
+    in property <ControlState> visual-state: hit.visual-state;
+    out property <bool> hovered: hit.hovered;
+    out property <bool> pointer-lit: hit.pointer-lit;
+    out property <bool> pressed: hit.pressed;
+    out property <bool> active: root.visual-state == ControlState.hover
+        || root.visual-state == ControlState.pressed || root.visual-state == ControlState.focused;
+    callback activated();
+    callback selected();
+    forward-focus: hit;
     in property <string> label;
     in property <length> label-size: Theme.tab-font-size;
     in property <length> label-padding: min(3.6 * Theme.tab-font-size, 4 * Theme.vw);
@@ -18,6 +30,14 @@ export component PageTab inherits Interaction {
     preferred-width: text.preferred-width + root.badge-gap + root.badge-w + root.label-padding;
     accessible-role: tab;
     accessible-label: root.label;
+    hit := Interaction {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        disabled: root.disabled;
+        focus-on-hover: root.focus-on-hover;
+        inert: root.inert;
+        activated => { root.activated(); }
+        selected => { root.selected(); }
+    }
     // One inner element carries the opacity so the compiler shares this component
     // between its uses instead of copying it into each (an opacity on a component's
     // own root forces a copy). The drawn parts keep their order.

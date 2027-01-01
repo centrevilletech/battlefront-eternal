@@ -211,16 +211,22 @@ component SetupTitle inherits Rectangle {
 }
 
 // .confirm-option card for ENHANCED SOUND.
-component SetupSoundOption inherits Interaction {
+component SetupSoundOption inherits Rectangle {
     in property <bool> checked: true;
     in property <bool> focused-item: false;
     in property <string> description;
-    property <bool> lit: root.active || root.focused-item;
+    callback activated();
+    forward-focus: hit;
+    property <bool> lit: hit.active || root.focused-item;
     preferred-height: max(48px, content-layout.preferred-height);
     height: self.preferred-height;
     accessible-role: checkbox;
     accessible-label: Theme.localized("ENHANCED SOUND");
     accessible-checked: root.checked;
+    hit := Interaction {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        activated => { root.activated(); }
+    }
 
     Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
@@ -1008,10 +1014,13 @@ export component SetupScreen inherits Rectangle {
                     spacing: 10px;
                     HorizontalLayout {
                         alignment: center;
-                        details-link := Interaction {
+                        Rectangle {
                             width: link-label.preferred-width + 16px;
                             height: link-label.preferred-height + 4px;
-                            activated => { SetupModel.details-toggled(); }
+                            details-link := Interaction {
+                                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                                activated => { SetupModel.details-toggled(); }
+                            }
                             link-label := Text {
                                 x: 8px; y: 2px;
                                 text: SetupModel.details-label != "" ? SetupModel.details-label : SetupModel.show-details ? Theme.localized("HIDE DETAILS") : Theme.localized("SHOW DETAILS");

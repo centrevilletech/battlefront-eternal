@@ -174,7 +174,11 @@ export component MessageField inherits Rectangle {
     }
 }
 
-export component SelectField inherits Interaction {
+export component SelectField inherits Rectangle {
+    in property <bool> disabled: false;
+    in property <ControlState> visual-state: hit.visual-state;
+    callback selected();
+    forward-focus: hit;
     in property <[string]> choices;
     in property <[bool]> disabled-choices;
     in-out property <int> current-index: 0;
@@ -201,16 +205,22 @@ export component SelectField inherits Interaction {
     property <length> arrow-room: 18px;
     preferred-width: root.uppercase ? max(120px, (root.fit-widest ? widest.preferred-width : label-text.preferred-width) + root.inset + 3.1 * Theme.field-font-size - 10px) : (root.fit-widest ? widest.preferred-width + root.inset + root.arrow-room + 8px : 230px);
     width: self.preferred-width;
-    activated => { root.open = !root.open; }
     // The rows leave focus on their field. Clicking a second field must
     // dismiss the first list so only one of them can take the next pad key.
-    changed has-focus => { if (!self.has-focus) { root.open = false; } }
-    stepped(delta) => {
-        if (root.choices.length > 0) {
-            if (root.disabled-choices.length == 0) {
-                root.current-index = mod(root.current-index + delta + root.choices.length, root.choices.length);
-                root.selection-changed(root.current-index);
-                Theme.sound-requested(MenuSound.accept);
+    property <bool> hit-focused: hit.has-focus;
+    changed hit-focused => { if (!self.hit-focused) { root.open = false; } }
+    hit := Interaction {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        disabled: root.disabled;
+        selected => { root.selected(); }
+        activated => { root.open = !root.open; }
+        stepped(delta) => {
+            if (root.choices.length > 0) {
+                if (root.disabled-choices.length == 0) {
+                    root.current-index = mod(root.current-index + delta + root.choices.length, root.choices.length);
+                    root.selection-changed(root.current-index);
+                    Theme.sound-requested(MenuSound.accept);
+                }
             }
         }
     }
