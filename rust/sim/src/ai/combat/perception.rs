@@ -485,7 +485,7 @@ impl Default for DeferredLos {
 }
 
 /// The candidate a controller's perception holds, while it lives.
-fn candidate_of<W: World + ?Sized>(w: &W, controller: Obj) -> Option<Obj> {
+pub(super) fn candidate_of<W: World + ?Sized>(w: &W, controller: Obj) -> Option<Obj> {
     let actor = w.ctl(controller);
     let target = resolve(w, actor.perception.as_ref()?.candidate)?;
     (!actor.unit.is_some_and(|unit| w.fooled_by_disguise(unit, target))).then_some(target)

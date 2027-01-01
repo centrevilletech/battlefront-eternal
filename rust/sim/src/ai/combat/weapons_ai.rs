@@ -2626,15 +2626,17 @@ mod swbf2_cadence_tests {
 
     #[test]
     fn a_disguise_blocks_new_and_retained_targets_only_until_revealed() {
-        use super::super::perception::{record_target, valid_target, TargetTracker};
+        use super::super::perception::{candidate_of, record_target, valid_target, TargetTracker};
         let mut w = grenade_world(vec![], 10.);
         let mut tracker = TargetTracker::new(10);
         let mut shared = Shared::default();
         assert!(valid_target(&mut w, 1, 2));
         record_target(&mut w, &mut shared, 10, 2, &Vector3::default());
         tracker.reset(&w, Some(2));
+        assert_eq!(candidate_of(&w, 10), Some(2));
         w.fooled = Some((1, 2));
         assert!(!valid_target(&mut w, 1, 2));
+        assert_eq!(candidate_of(&w, 10), None, "a target seen before the change starts no fight");
         assert!(tracker.select(&mut w));
         assert_eq!(tracker.target(&w), None);
         assert!(!tracker.select(&mut w));
