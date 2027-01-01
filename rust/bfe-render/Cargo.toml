@@ -8,6 +8,7 @@ description = "Battle renderer: the static world and soldiers drawn through glow
 
 [dependencies]
 bfe-family = { path = "../bfe-family" }
+bfe-text = { path = "../bfe-text" }
 three = { path = "../three" }
 v8math = { path = "../v8math" }
 jsrt = { path = "../jsrt" }

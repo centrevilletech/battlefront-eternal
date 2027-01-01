@@ -18,6 +18,7 @@ update-test-key = ["bfe-desktop/update-test-key"]
 dlss = ["dep:dlss_wgpu"]
 
 [dependencies]
+bfe-text = { path = "../bfe-text" }
 arrayvec = "0.7"
 gilrs = "0.11"
 bfe-wide = { path = "../bfe-wide" }
@@ -59,7 +60,6 @@ tempfile = "3"
 image = { version = "0.25", default-features = false }
 # Mod card pictures published as WebP (lossy or lossless); the same decoder the renderer uses.
 image-webp = "=0.2.4"
-fontdue = "0.9"
 
 audio-control = { path = "../audio-control" }
 audio-decode = { path = "../audio-decode" }
@@ -83,6 +83,8 @@ bfe-script = { path = "../bfe-script" }
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 
 [dev-dependencies]
+# Measures our fonts apart from the code that draws them.
+fontdue = "0.9"
 bfe-test-alloc = { path = "../bfe-test-alloc" }
 # The rotation tests run a server, which hosts 2005 battles under the test-only open gate.
 bfe-server = { path = "../bfe-server" }

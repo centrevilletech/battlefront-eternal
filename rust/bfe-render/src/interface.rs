@@ -326,26 +326,110 @@ impl Glyph {
         self.bounds.map(|v| (v * scale + 0.5).floor())
     }
 }
+/// Our own face behind a game's bitmap font, which stops at the Western European letters.
+/// Glyphs are drawn into the shared texture of `bfe_text` when a text first needs them.
+#[derive(Clone, Copy, Debug)]
+pub struct Own {
+    /// The handle of that texture.
+    pub page: u32,
+    pub weight: u16,
+    /// Device pixels of one interface unit.
+    pub unit: f64,
+    em: f64,
+    baseline: f64,
+    /// Width of our Latin and Cyrillic letters, as condensed as the game's.
+    narrow: f64,
+    /// Sizes of Thai and of Chinese, Japanese and Korean, which fill more of the line.
+    tall: [f64; 2],
+}
+impl Own {
+    /// The em and width of the letter `code` begins.
+    fn size(&self, code: u16) -> (f64, f64) {
+        match code {
+            0xe00..=0xe7f => (self.tall[0], 1.),
+            0x1100..=0x11ff | 0x2e80.. => (self.tall[1], 1.),
+            _ => (self.em, self.narrow),
+        }
+    }
+}
+#[derive(Clone)]
 pub struct Font {
     pub height: f64,
     pub glyphs: HashMap<u16, Glyph>,
+    pub own: Option<Own>,
 }
 impl Default for Font {
     fn default() -> Self {
-        Self { height: 18., glyphs: HashMap::new() }
+        Self { height: 18., glyphs: HashMap::new(), own: None }
     }
 }
+/// A letter of an alphabet, which joins its neighbours into a word; not Thai, Han or kana.
+fn letter(code: u16) -> bool {
+    matches!(code, 0x41..=0x5a | 0x61..=0x7a | 0xc0..=0xd6 | 0xd8..=0xf6 | 0xf8..=0x24f | 0x370..=0x52f | 0x1e00..=0x1fff)
+}
 impl Font {
-    // Fonts.width deliberately includes the trailing spacing and rounds each
-    // advance separately, including scaled countdown and stat text.
-    pub fn width(&self, text: &[u16], scale: f64, spacing: f64) -> f64 {
-        let mut width = 0.;
-        for ch in text {
-            if let Some(g) = self.glyphs.get(ch) {
-                width += (g.advance * scale + 0.5).floor() + spacing;
+    /// Add our face, as large as this font's capitals and on its baseline.
+    pub fn complete(&mut self, page: u32, weight: u16, unit: f64) {
+        let capital = [72, 69, 65].iter().find_map(|code| self.glyphs.get(code)).map(|g| g.bounds);
+        let [_, top, _, bottom] = capital.unwrap_or([0., self.height * 0.2, 0., self.height * 0.8]);
+        let em = (bottom - top) / 0.69;
+        // The same letters in both faces tell how condensed the game's is.
+        let (theirs, ours) = b"aeinorst".iter().fold((0., 0.), |(theirs, ours), &ch| {
+            let code = u16::from(ch);
+            match (self.glyphs.get(&code), bfe_text::advance(&[code], weight)) {
+                (Some(g), Some(advance)) => (theirs + g.advance, ours + advance * em),
+                _ => (theirs, ours),
             }
+        });
+        let narrow = if ours > 0. { (theirs / ours).clamp(0.82, 1.) } else { 1. };
+        let tall = [em.min(self.height / 1.15), (em * 0.9).min(self.height)];
+        self.own = Some(Own { page, weight, unit, em, baseline: bottom, narrow, tall });
+    }
+    /// The units our face draws together from `i`, when the letter there is not this font's:
+    /// it lacks the letter or the marks on it, another letter of the same word, or the letters
+    /// of the display language. A word never mixes the two faces.
+    fn own(&self, text: &[u16], i: usize) -> Option<(Own, usize)> {
+        let own = self.own?;
+        let code = text[i];
+        let count = bfe_text::cluster(text, i);
+        let needed = bfe_text::needed_letter();
+        let theirs = count == 1 && self.glyphs.contains_key(&code)
+            && (!letter(code) || (needed == 0 || self.glyphs.contains_key(&needed)) && self.spells(text, i));
+        (!theirs).then_some((own, count))
+    }
+    /// Whether this font has every letter of the word around `i`. Its first 256 characters are
+    /// taken as read: only a letter beyond them is looked up.
+    fn spells(&self, text: &[u16], i: usize) -> bool {
+        let held = |&c: &u16| c < 0x100 || self.glyphs.contains_key(&c);
+        text[i..].iter().take_while(|&&c| letter(c)).all(held)
+            && text[..i].iter().rev().take_while(|&&c| letter(c)).all(held)
+    }
+    /// Whether the text's letter at `i` can be drawn, or belongs to the one before it.
+    pub fn writes(&self, text: &[u16], i: usize) -> bool {
+        match self.own(text, i) {
+            Some((_, 0)) => true,
+            Some((own, count)) => bfe_text::advance(&text[i..i + count], own.weight).is_some(),
+            None => self.glyphs.contains_key(&text[i]),
         }
-        width
+    }
+    /// How far the pen moves over the unit at `i`: each advance rounds on its own, including
+    /// scaled countdown and stat text. Our face keeps its exact advances. A missing glyph and
+    /// a mark on the letter before it add nothing.
+    pub fn step(&self, text: &[u16], i: usize, scale: f64, spacing: f64) -> f64 {
+        match self.own(text, i) {
+            Some((_, 0)) => 0.,
+            Some((own, count)) => bfe_text::advance(&text[i..i + count], own.weight)
+                .map_or(0., |v| {
+                    let (em, narrow) = own.size(text[i]);
+                    v * em * narrow * scale + spacing
+                }),
+            None => self.glyphs.get(&text[i]).map_or(0., |g| (g.advance * scale + 0.5).floor() + spacing),
+        }
+    }
+    // Fonts.width deliberately includes the trailing spacing and rounds each
+    // advance separately.
+    pub fn width(&self, text: &[u16], scale: f64, spacing: f64) -> f64 {
+        (0..text.len()).fold(0., |width, i| width + self.step(text, i, scale, spacing))
     }
     // Fonts.capsMiddle uses the capital A rather than half a line height when
     // available. Flight prompts are capital labels; centring their visible box
@@ -369,13 +453,16 @@ impl Font {
         spacing: f64,
         z: f64,
     ) {
-        self.layout([x, y], text, align, scale, spacing, |g, rect| {
+        let unit = self.own.map_or(1., |own| own.unit);
+        self.layout([x, y], text, align, scale, spacing, unit, |g, rect| {
             batch.quad(m, rect, g.page, g.uv, tint, z, 0);
         });
     }
 
     /// Visit the same glyphs and boxes as draw, allowing a screen to align each
     /// finished box to its own pixel grid without rounding the running pen.
+    /// `unit` is the size of one unit of the boxes in device pixels.
+    #[allow(clippy::too_many_arguments)]
     pub fn layout(
         &self,
         [x, y]: [f64; 2],
@@ -383,6 +470,7 @@ impl Font {
         align: u32,
         scale: f64,
         spacing: f64,
+        unit: f64,
         mut emit: impl FnMut(&Glyph, [f64; 4]),
     ) {
         // Fonts.draw measures before moving the pen. Right/centre alignment includes
@@ -395,14 +483,27 @@ impl Font {
             2 => x - width * 0.5,
             _ => x,
         };
-        for ch in text {
-            if let Some(g) = self.glyphs.get(ch) {
-                let r = g.scaled_bounds(scale);
-                if g.bounds[0] < g.bounds[2] {
-                    emit(g, [pen + r[0], y + r[1], pen + r[2], y + r[3]]);
+        for i in 0..text.len() {
+            match self.own(text, i) {
+                Some((_, 0)) => {}
+                Some((own, count)) => {
+                    let (em, narrow) = own.size(text[i]);
+                    let em = em * scale;
+                    let drawn = bfe_text::glyph(&text[i..i + count], own.weight, em * unit, narrow);
+                    if let Some(g) = drawn.filter(|g| g.uv[0] < g.uv[2]) {
+                        let base = y + own.baseline * scale;
+                        let [l, t, r, b] = g.rect.map(|v| v * em);
+                        emit(&Glyph { page: own.page, uv: g.uv, ..Glyph::default() }, [pen + l, base + t, pen + r, base + b]);
+                    }
                 }
-                pen += (g.advance * scale + 0.5).floor() + spacing;
+                None => {
+                    if let Some(g) = self.glyphs.get(&text[i]).filter(|g| g.bounds[0] < g.bounds[2]) {
+                        let r = g.scaled_bounds(scale);
+                        emit(g, [pen + r[0], y + r[1], pen + r[2], y + r[3]]);
+                    }
+                }
             }
+            pen += self.step(text, i, scale, spacing);
         }
     }
 }

@@ -24,6 +24,8 @@ content-addressed update payload packer (build/native/update-payload.py):
         LICENSE
         THIRD-PARTY-NOTICES.md
         licenses/...
+      fonts/
+        noto-sans-cjk.ttc        (mapped when a text first needs Chinese, Japanese or Korean)
       assets/
         icon.png
         icon-512.png
@@ -406,6 +408,12 @@ def stage_tree(
     assets_dst = resources / 'assets'
     shutil.copytree(assets_src, assets_dst, symlinks=True)
     populate_hicolor_icons(assets_dst / 'icons' / 'hicolor', repo_root)
+
+    # One file of its own: an update downloads it only when the typeface itself changes.
+    fonts_dst = resources / 'fonts'
+    fonts_dst.mkdir()
+    shutil.copy2(repo_root / 'rust/bfe-client/assets/fonts/noto-sans-cjk.ttc', fonts_dst / 'noto-sans-cjk.ttc')
+    (fonts_dst / 'noto-sans-cjk.ttc').chmod(0o644)
 
     # The release's headlines: the game shows them after it updates, and the version before it
     # reads them through the release's manifest to say what the update brings.

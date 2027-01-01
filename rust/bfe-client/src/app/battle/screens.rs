@@ -8,6 +8,8 @@ mod lettering;
 mod linger;
 pub(in crate::app) use launcher::HeroRow;
 mod live;
+#[cfg(test)]
+mod scripts;
 mod sharp;
 mod view;
 pub use art::ScreenArt;

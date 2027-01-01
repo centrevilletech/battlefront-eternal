@@ -415,6 +415,7 @@ version = "0.1.0"
 dependencies = [
  "bfe-family",
  "bfe-render",
+ "bfe-text",
  "serde",
 ]
 
@@ -447,6 +448,7 @@ dependencies = [
  "bfe-storage",
  "bfe-test-alloc",
  "bfe-test-gate",
+ "bfe-text",
  "bfe-transport",
  "bfe-ui",
  "bfe-upscale",
@@ -668,6 +670,7 @@ version = "0.1.0"
 dependencies = [
  "bfe-family",
  "bfe-test-alloc",
+ "bfe-text",
  "glow 0.18.0",
  "image-webp",
  "jsrt",
@@ -736,6 +739,7 @@ dependencies = [
  "bfe-interface",
  "bfe-online",
  "bfe-render",
+ "bfe-text",
  "bfe-video",
  "bfe-wide",
  "content",
@@ -768,6 +772,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bfe-text"
+version = "0.1.0"
+dependencies = [
+ "bfe-family",
+ "bfe-test-alloc",
+ "fontique",
+ "harfrust",
+ "icu_segmenter",
+ "serde_json",
+ "swash",
+]
+
+[[package]]
 name = "bfe-transport"
 version = "0.1.0"
 dependencies = [
@@ -789,7 +806,9 @@ name = "bfe-ui"
 version = "0.1.0"
 dependencies = [
  "bfe-family",
+ "bfe-text",
  "i-slint-renderer-software",
+ "serde_json",
  "slint",
  "slint-build",
 ]

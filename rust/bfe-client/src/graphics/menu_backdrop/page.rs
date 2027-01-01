@@ -10,6 +10,7 @@ pub(crate) struct LoadingImages {
     gpu: Gpu,
     bindings: HashMap<u32, BindGroup>,
     next: u32,
+    glyphs: super::super::glyphs::Glyphs,
 }
 
 impl LoadingImages {
@@ -19,8 +20,9 @@ impl LoadingImages {
         Self {
             gpu: gpu.clone(),
             bindings: HashMap::from([(2, gpu.rgba([w, h], &rgba))]),
-            // ShellHost reserves 3, 4 and 5 for the movies on the page.
-            next: 6,
+            // ShellHost reserves 3, 4 and 5 for the movies on the page, then the glyphs.
+            next: crate::glyph_page::SHELL + 1,
+            glyphs: Default::default(),
         }
     }
 
@@ -39,6 +41,14 @@ impl LoadingImages {
         self.next = id.checked_add(1).ok_or("loading image handles exhausted")?;
         self.bindings.insert(id, self.gpu.rgba(size, rgba));
         Ok(id)
+    }
+
+    pub(crate) fn update_glyphs(&mut self) {
+        if self.glyphs.update(&self.gpu.device, &self.gpu.queue) {
+            if let Some(view) = &self.glyphs.view {
+                self.bindings.insert(crate::glyph_page::SHELL, self.gpu.bind_image(view));
+            }
+        }
     }
 
     pub(crate) fn remove(&mut self, id: u32) {

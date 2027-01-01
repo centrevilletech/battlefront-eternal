@@ -283,16 +283,13 @@ pub fn draw_loading2<'a>(
     let mut left = 0_f64;
     let mut right = 0_f64;
     if let Some(text) = &lettering {
-        let mut pen = 0.;
-        for glyph in label.iter().filter_map(|ch| text.word.glyphs.get(ch)) {
-            if !text.word_by_advance && glyph.bounds[0] < glyph.bounds[2] {
-                left = left.min(pen + glyph.bounds[0].round());
-                right = right.max(pen + glyph.bounds[2].round());
-            }
-            pen += glyph.advance.round();
-        }
         if text.word_by_advance {
-            right = pen;
+            right = text.word.width(label, 1., 0.);
+        } else {
+            text.word.layout([0.; 2], label, 0, 1., 0., 1., |_, rect| {
+                left = left.min(rect[0]);
+                right = right.max(rect[2]);
+            });
         }
     }
     let bitmap_scale = (WORD_MAX_WIDTH / (right - left).max(1.)).min(1.);

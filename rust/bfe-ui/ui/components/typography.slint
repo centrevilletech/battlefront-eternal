@@ -21,7 +21,7 @@ export component PageText inherits Text {
         : root.role == TextRole.prompt ? Theme.prompt-font-size
         : root.role == TextRole.corner ? 12px : Theme.label-font-size;
     font-weight: root.role == TextRole.heading ? 800 : root.role == TextRole.corner ? 600 : 700;
-    letter-spacing: self.font-size * (root.role == TextRole.heading ? 0.22 : root.role == TextRole.note ? 0.12
+    letter-spacing: Theme.spaced * self.font-size * (root.role == TextRole.heading ? 0.22 : root.role == TextRole.note ? 0.12
         : root.role == TextRole.popup ? 0.06 : root.role == TextRole.prompt ? 0.32 : root.role == TextRole.corner ? 0.08 : 0.2);
     color: root.shown >= 1 ? root.base-color : root.base-color.transparentize(1 - root.shown);
     vertical-alignment: center;
@@ -71,7 +71,7 @@ export component PageTitle inherits Rectangle {
         font-family: Theme.font-family;
         font-size: root.size;
         font-weight: 850;
-        letter-spacing: root.tracking * self.font-size;
+        letter-spacing: Theme.spaced * root.tracking * self.font-size;
         opacity: root.shown;
         color: Theme.bf1 ? #13204a : white;
         horizontal-alignment: center;
@@ -199,11 +199,11 @@ export component LoadingPlanetText inherits Rectangle {
         font-family: Theme.font-family;
         font-size: root.full;
         font-weight: root.weight;
-        letter-spacing: self.font-size * (Theme.bf2 ? 0.04 : 0.24);
+        letter-spacing: Theme.spaced * self.font-size * (Theme.bf2 ? 0.04 : 0.24);
     }
     property <float> fit: root.room > 0px ? min(1, root.room / max(1px, natural.preferred-width)) : 1;
     property <length> size: root.full * root.fit;
-    property <length> track: self.size * (Theme.bf2 ? 0.04 : 0.24);
+    property <length> track: Theme.spaced * self.size * (Theme.bf2 ? 0.04 : 0.24);
     width: glyph.preferred-width;
     height: glyph.preferred-height;
     shadow := Text {
@@ -254,11 +254,11 @@ export component LoadingWordText inherits Rectangle {
         font-family: Theme.font-family;
         font-size: root.full;
         font-weight: root.weight;
-        letter-spacing: self.font-size * (Theme.bf2 ? 0.04 : 0.24);
+        letter-spacing: Theme.spaced * self.font-size * (Theme.bf2 ? 0.04 : 0.24);
     }
     property <float> fit: root.room > 0px ? min(1, root.room / max(1px, natural.preferred-width)) : 1;
     property <length> size: root.full * root.fit;
-    property <length> track: self.size * (Theme.bf2 ? 0.04 : 0.24);
+    property <length> track: Theme.spaced * self.size * (Theme.bf2 ? 0.04 : 0.24);
     // The disk is turned about its vertical axis (DISK.turn), which squeezes the word with it.
     in property <float> turn: 0.866;
     width: word.preferred-width;

@@ -11,6 +11,7 @@ impl Bridge {
     /// groups into the native [`bfe_render::hud::HudPass`] GPU staging buffers.
     pub fn hud_sync_batch(&mut self, full: bool) -> u32 {
         use bfe_render::hud::*;
+        self.hud_upload_glyphs();
         let b = &self.hud_model.batch;
         let h = &mut self.r.hud;
         let (start, end) = if full { (0, b.count * 4) } else { (b.start, b.end) };

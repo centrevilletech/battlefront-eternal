@@ -226,7 +226,7 @@ fn builtin_font(height: f64, advance: f64) -> Font {
             },
         );
     }
-    Font { height, glyphs }
+    Font { height, glyphs, own: None }
 }
 
 #[cfg(test)]

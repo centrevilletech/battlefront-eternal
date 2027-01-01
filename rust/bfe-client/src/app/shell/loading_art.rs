@@ -39,6 +39,13 @@ impl LoadingArt {
         }
     }
 
+    /// Draw the letters beyond the game's font for a window `height` pixels high.
+    pub(super) fn resize(&mut self, height: i32) {
+        if let Some(Some(stock)) = &mut self.stock {
+            stock.fonts.set_unit(f64::from(height) / 768.);
+        }
+    }
+
     /// Forgets the 2005 art when other content replaces the one it was read from; its
     /// textures go with the rest of that content's.
     pub(super) fn forget_stock(&mut self) {
@@ -185,6 +192,8 @@ impl ShellHost {
             .and_then(|led| library.path(&format!("common/shell/{led}")).ok())
             .and_then(|path| upload(&path).ok())
             .map_or(0, |(handle, _, _)| handle);
-        Ok(Stock { fonts: fonts?, lamp, floor: lamps.floor, colours: lamps.colours })
+        let mut fonts = fonts?;
+        fonts.complete(glyph_page::SHELL, HUD_WEIGHT, f64::from(self.size[1]) / 768.);
+        Ok(Stock { fonts, lamp, floor: lamps.floor, colours: lamps.colours })
     }
 }

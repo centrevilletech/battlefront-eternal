@@ -769,13 +769,9 @@ impl ClassicSpawnView {
         self.scratch_paragraphs.clear();
         for obj in &objectives {
             let start = self.scratch_utf16.len();
-            for u in bfe_render::hud_model2::captions::caption(obj).encode_utf16() {
-                let c = if (b'a' as u16..=b'z' as u16).contains(&u) {
-                    u - 32
-                } else {
-                    u
-                };
-                self.scratch_utf16.push(c);
+            let mut units = [0; 2];
+            for c in bfe_render::hud_model2::captions::caption(obj).chars().flat_map(bfe_text::upper_char) {
+                self.scratch_utf16.extend_from_slice(c.encode_utf16(&mut units));
             }
             let end = self.scratch_utf16.len();
             self.scratch_paragraphs.push((start, end));

@@ -729,11 +729,11 @@ fn balance_prose(
     let wrap = |limit: f64| -> Vec<String> {
         let mut lines = Vec::new();
         let mut current = String::new();
-        for word in text.split_whitespace() {
+        for (word, spaced) in bfe_text::words(text) {
             let candidate = if current.is_empty() {
                 word.to_string()
             } else {
-                format!("{current} {word}")
+                format!("{current}{}{word}", if spaced { " " } else { "" })
             };
             let chars: Vec<u16> = candidate.encode_utf16().collect();
             if !current.is_empty() && font.width(&chars, size / 64., spacing) > limit {

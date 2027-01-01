@@ -69,6 +69,7 @@ wave_crates=(
   bfe-script
   bfe-test-alloc
   bfe-wide
+  bfe-text
   bfe-ui
   bfe-interface
   bfe-shell

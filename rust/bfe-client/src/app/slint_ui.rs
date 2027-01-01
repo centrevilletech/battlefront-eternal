@@ -392,6 +392,7 @@ impl SlintHost {
         }))
         .map_err(|e| e.to_string())?;
         let root = GameUi::new().map_err(|e| e.to_string())?;
+        bfe_ui::follow_language(&root);
         // Handed to the screens once; `sync_shell` only edits their rows afterwards.
         let replay_entries = Rc::new(slint::VecModel::<ReplayEntryItem>::default());
         root.set_replay_entries(slint::ModelRc::from(replay_entries.clone()));
@@ -789,6 +790,7 @@ impl SlintHost {
         self.last_shell_dropdown = shell.page.dropdown;
         // Show the cursor while browsing without applying a different look
         // until the player confirms it.
+        bfe_ui::follow_language(&self.root);
         let shown = if shell.page.dropdown { shell.page.dropdown_cursor as i32 } else { theme_idx };
         if self.root.get_theme_index() != shown {
             self.root.set_theme_index(shown);

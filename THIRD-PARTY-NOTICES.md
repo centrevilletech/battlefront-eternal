@@ -13,7 +13,10 @@ player's machine.
 
 | Component | Where | Copyright | License |
 | --- | --- | --- | --- |
-| [Saira](https://github.com/Omnibus-Type/Saira) typeface | `rust/bfe-client/assets/fonts/saira-latin.ttf`; also used to draw `build/native/assets/steam/` and the menu logo in `rust/bfe-ui/art/` | Copyright 2020 The Saira Project Authors (https://github.com/Omnibus-Type/Saira) | SIL Open Font License 1.1 (full text in `licenses/OFL-Saira.txt`) |
+| [Saira](https://github.com/Omnibus-Type/Saira) typeface | `rust/bfe-client/assets/fonts/saira-*`, reduced to the letters the game needs by `tools/prepare-page-font.py`; also used to draw `build/native/assets/steam/` and the menu logo in `rust/bfe-ui/art/` | Copyright 2020 The Saira Project Authors (https://github.com/Omnibus-Type/Saira) | SIL Open Font License 1.1 (full text in `licenses/OFL-Saira.txt`) |
+| [Exo 2](https://github.com/googlefonts/Exo-2.0) typeface | `rust/bfe-client/assets/fonts/exo2-*.ttf`: Cyrillic and rare Latin letters, prepared like Saira and given its line metrics | Copyright 2013 The Exo 2 Project Authors (https://github.com/googlefonts/Exo-2.0) | SIL Open Font License 1.1 (full text in `licenses/OFL-Exo-2.txt`) |
+| [Chakra Petch](https://github.com/cadsondemak/Chakra-Petch) typeface | `rust/bfe-client/assets/fonts/chakra-petch-*.ttf`: Thai, prepared the same way | Copyright 2018 The Chakra Petch Project Authors (https://github.com/m4rc1e/Chakra-Petch.git) | SIL Open Font License 1.1 (full text in `licenses/OFL-Chakra-Petch.txt`) |
+| [Noto Sans CJK](https://github.com/notofonts/noto-cjk) 2.004 typeface | `rust/bfe-client/assets/fonts/noto-sans-cjk.ttc`: Chinese characters, kana and Hangul, prepared the same way; installed as `resources/fonts/noto-sans-cjk.ttc` | Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source' | SIL Open Font License 1.1 (full text in `licenses/OFL-Noto-Sans-CJK.txt`) |
 | Chromium audio platform | `rust/audio/src/hrtf.rs` translates HRTF kernel preparation, spatial convolution and delay; `rust/audio-decode/src/resample.rs` translates streaming asset-rate conversion; `rust/audio/data/irc-composite.f32` is its decoded composite response resource | Copyright 2015 The Chromium Authors<br>Copyright (C) 2010 Google Inc. All rights reserved. | BSD-3-Clause and the WebKit two-clause license (below) |
 | [OpenAL Soft](https://github.com/kcat/openal-soft) 1.20.1 | `rust/audio/src/stabilizer.rs` translates its band splitter and front stabilizer; `rust/audio/src/stereo.rs` retains its stereo panning law; `rust/audio/src/layouts.rs` carries its speaker decoder coefficients | OpenAL Soft contributors | LGPL-2.0-or-later. The derived code is distributed under GPL-3.0-only, as section 3 of that license allows. |
 | [libebur128](https://github.com/jiixyj/libebur128) | The K-weighting filter design in `rust/audio/src/meter.rs` and `tools/enhance_audio.py` | Copyright (c) 2011 Jan Kokemüller | MIT |
@@ -201,7 +204,6 @@ across the shipped native targets (`x86_64-unknown-linux-gnu`,
 | `foldhash` | `0.2.0` | Zlib | Orson Peters &lt;orsonpeters@gmail.com&gt; | <https://github.com/orlp/foldhash> |
 | `font-types` | `0.12.7` | MIT OR Apache-2.0 | The crate authors | <https://github.com/googlefonts/fontations> |
 | `fontdb` | `0.24.0` | MIT | Yevhenii Reizner &lt;razrfalcon@gmail.com&gt; | <https://github.com/RazrFalcon/fontdb> |
-| `fontdue` | `0.9.5` | MIT OR Apache-2.0 OR Zlib | Joe Cumbo &lt;mooman219@gmail.com&gt; | <https://github.com/mooman219/fontdue> |
 | `fontique` | `0.11.1` | Apache-2.0 OR MIT | The crate authors | <https://github.com/linebender/parley> |
 | `foreign-types` | `0.5.0` | MIT/Apache-2.0 | Steven Fackler &lt;sfackler@gmail.com&gt; | <https://github.com/sfackler/foreign-types> |
 | `foreign-types-macros` | `0.2.4` | MIT/Apache-2.0 | Steven Fackler &lt;sfackler@gmail.com&gt; | <https://github.com/sfackler/foreign-types> |

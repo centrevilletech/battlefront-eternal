@@ -1362,6 +1362,7 @@ pub fn build_fallback_ascii_font(page_handle: u32) -> (Vec<u8>, u32, u32, ShellF
         Font {
             height: line_h,
             glyphs,
+            own: None,
         }
     };
 

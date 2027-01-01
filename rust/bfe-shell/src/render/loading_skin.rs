@@ -148,8 +148,8 @@ impl<'a> LoadingSkin<'a> {
         text.chars().flat_map(move |ch| {
             let lower = shouted && !start;
             start = !ch.is_alphanumeric() && ch != '\'';
-            let raised = upper.then(|| ch.to_uppercase()).into_iter().flatten();
-            let lowered = lower.then(|| ch.to_lowercase()).into_iter().flatten();
+            let raised = upper.then(|| bfe_text::upper_char(ch)).into_iter().flatten();
+            let lowered = lower.then(|| bfe_text::lower_char(ch)).into_iter().flatten();
             raised.chain(lowered).chain((!upper && !lower).then_some(ch))
         })
     }
@@ -328,6 +328,7 @@ mod tests {
                     (code, glyph)
                 })
                 .collect(),
+            own: None,
         };
         ShellFonts {
             tiny: font(first),

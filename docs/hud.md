@@ -6,6 +6,41 @@ bitmap fonts and stack number labels. Native hosts use both modules directly.
 The `bfe-render::hud` pass consumes the resulting vertices and ordered
 texture/mask draw records with its Rust-owned program.
 
+## Text in every language
+
+The games' bitmap fonts hold ASCII and the Western European letters.
+`interface::Font::complete` puts our own typefaces behind one: Saira for the
+other Latin letters, Exo 2 for Cyrillic, Chakra Petch for Thai and Noto Sans CJK
+for Han, kana and Hangul. They take the height of the game's capitals, its
+baseline and, for Latin and Cyrillic, its width. A word never mixes the two: one
+the game's font can spell keeps the game's pictures, except in a language that
+font cannot write (Polish, Turkish), where every word is in ours. Names and chat may hold any of these scripts
+in every language.
+
+`bfe-text` draws a glyph when a text first needs it, at the size it is shown,
+into one texture of 1024 pixels a side. The texture grows once, to 2048, and is
+then started again with the letters still in use. Each renderer copies only the
+rows that changed. Text on screen costs no allocation after its first frame. The
+CJK collection (`resources/fonts/noto-sans-cjk.ttc`) is mapped when a text first
+has such a character.
+
+Rules for new text:
+
+- Measure with the font that draws: `Font::width`, `Font::step`, and
+  `bfe_text::width` for the page labels.
+- Wrap with `bfe_text::breaks` or `bfe_text::words`. Thai has no spaces between
+  words, and Chinese and Japanese may not start a line with a closing mark.
+- Change case with `bfe_text::upper`, `lower` and `title`, which know Turkish and
+  leave scripts without case alone. Dictionary keys keep the plain
+  `to_uppercase`.
+- A letter and its marks are one picture (`bfe_text::cluster`); never draw half.
+
+`tools/prepare-page-font.py` prepares the typefaces from their official releases
+and checks each download. With `BFE_SAVE_PICTURES=<folder>`, the tests
+`both_huds_have_every_letter_of_every_language` (client, with
+`BFE_HUD_LIBRARIES`) and `every_language_is_drawn_in_our_own_fonts` (`bfe-ui`)
+save a sample line of each language.
+
 The client writes scalar game facts into a reusable generated input block. Its
 schema is `rust/sim/schema/hud.json`; `cargo xtask schema` generates the
 standalone layouts in `rust/sim` and `hud_model/layout.rs`. Weapon,

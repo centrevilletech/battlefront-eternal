@@ -56,6 +56,7 @@ pub fn available() -> impl Iterator<Item = Language> {
 
 pub fn preview(language: Language) {
     ACTIVE.store(language.index, Ordering::Relaxed);
+    bfe_text::set_language(language.code);
 }
 
 pub fn save(language: Language) -> io::Result<()> {

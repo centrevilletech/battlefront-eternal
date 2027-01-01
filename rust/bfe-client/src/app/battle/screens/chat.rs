@@ -3,7 +3,6 @@
 use super::{join_chat, view, Live, Surface};
 use bfe_battle_ui::{ChatController, HudBatchSurface};
 use bfe_render::interface::Batch;
-use image::GrayImage;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
 #[derive(Default)]
@@ -48,10 +47,22 @@ impl Live {
             }
         }
         self.page_chat.last = None;
-        let ink = raster(batch, size, self.font_atlas.handle, &self.font_atlas.coverage)?;
+        let game = &self.font_atlas.coverage;
+        let own = self.art.fonts[0].own.map_or(0, |own| own.page);
+        let ink = bfe_text::read_pixels(|side, pixels| raster(batch, size, &[
+            Ink { page: self.font_atlas.handle, size: [game.width() as usize, game.height() as usize], coverage: game.as_raw() },
+            Ink { page: own, size: [side; 2], coverage: pixels },
+        ]))?;
         self.page_chat.last = Some((size, batch.count, ink.clone()));
         Some(ink)
     }
+}
+
+/// The coverage of a page of glyphs; every other texture is solid.
+pub(super) struct Ink<'a> {
+    pub page: u32,
+    pub size: [usize; 2],
+    pub coverage: &'a [u8],
 }
 
 fn bounds(batch: &Batch, i: usize, [w, h]: [i32; 2]) -> [i32; 4] {
@@ -63,7 +74,7 @@ fn bounds(batch: &Batch, i: usize, [w, h]: [i32; 2]) -> [i32; 4] {
 
 // The message painter snaps every glyph to a whole pixel. Crop the transparent
 // margins and copy the atlas coverage in draw order, including the shadow.
-fn raster(batch: &Batch, size: [i32; 2], font: u32, mask: &GrayImage) -> Option<Image> {
+pub(super) fn raster(batch: &Batch, size: [i32; 2], pages: &[Ink<'_>]) -> Option<Image> {
     let [mut left, mut top] = size;
     let (mut right, mut bottom) = (0, 0);
     for i in 0..batch.count {
@@ -83,20 +94,21 @@ fn raster(batch: &Batch, size: [i32; 2], font: u32, mask: &GrayImage) -> Option<
     let mut out = SharedPixelBuffer::<Rgba8Pixel>::new(w as u32, h as u32);
     let pixels = out.make_mut_bytes();
     for draw in &batch.draws {
+        let ink = pages.iter().find(|ink| ink.page == draw.texture);
+        let [width, height] = ink.map_or([0; 2], |ink| ink.size);
         for i in draw.first / 6..(draw.first + draw.count) / 6 {
             let [l, t, r, b] = bounds(batch, i, size);
             let uv = &batch.uv[i * 8..];
             let tint = &batch.tint[i * 16..];
-            let ink = draw.texture == font;
-            let u = |j: usize| (uv[j] * mask.width() as f32).round() as i32;
-            let v = |j: usize| (uv[j] * mask.height() as f32).round() as i32;
+            let u = |j: usize| (uv[j] * width as f32).round() as i32;
+            let v = |j: usize| (uv[j] * height as f32).round() as i32;
             let (sx, sy, sw, sh) = (u(0), v(1), u(6) - u(0), v(7) - v(1));
             for y in t..b {
                 let row = sy + (y - t) * sh / (b - t);
                 for x in l..r {
-                    let coverage = if ink {
+                    let coverage = if let Some(ink) = ink {
                         let col = sx + (x - l) * sw / (r - l);
-                        mask.get_pixel_checked(col as u32, row as u32)?[0]
+                        *ink.coverage.get(row as usize * width + col as usize)?
                     } else {
                         255 // solid draft strip
                     };
@@ -122,18 +134,21 @@ mod tests {
     fn menu_ink_crops_at_physical_pixels_and_preserves_alpha_shadow_and_draw_order() {
         let mut batch = Batch::new();
         let matrix = anchor(0., 0., false, 768.);
-        let mask = GrayImage::from_raw(2, 2, vec![255, 128, 0, 255]).unwrap();
-        assert_eq!(raster(&batch, [1024, 768], 72, &mask).unwrap().size().width, 0);
+        let pages = || [
+            Ink { page: 72, size: [2; 2], coverage: &[255, 128, 0, 255] },
+            Ink { page: 73, size: [0; 2], coverage: &[] },
+        ];
+        assert_eq!(raster(&batch, [1024, 768], &pages()).unwrap().size().width, 0);
         batch.quad(matrix, [11., 11., 13., 13.], 72, UV, [0., 0., 0., 1.], 0., 0);
         batch.quad(matrix, [10., 10., 12., 12.], 72, UV, [1., 1., 0., 1.], 0., 0);
-        let image = raster(&batch, [1024, 768], 72, &mask).unwrap();
+        let image = raster(&batch, [1024, 768], &pages()).unwrap();
         assert_eq!((image.size().width, image.size().height), (3, 3));
         let pixels = image.to_rgba8_premultiplied().unwrap();
         let bytes = pixels.as_bytes();
         assert_eq!(&bytes[..8], &[255, 255, 0, 255, 128, 128, 0, 128]);
         assert_eq!(&bytes[16..20], &[255, 255, 0, 255]);
         assert_eq!(&bytes[32..36], &[0, 0, 0, 255]);
-        let large = raster(&batch, [2048, 1536], 72, &mask).unwrap();
+        let large = raster(&batch, [2048, 1536], &pages()).unwrap();
         assert_eq!((large.size().width, large.size().height), (6, 6));
     }
 }

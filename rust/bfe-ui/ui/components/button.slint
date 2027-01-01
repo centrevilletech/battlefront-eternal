@@ -23,7 +23,7 @@ export component PageButton inherits Interaction {
     hover-selects: !root.dialog;
     property <bool> lit: (!root.dialog && (root.active || root.highlighted)) || root.variant == ButtonVariant.accept;
     property <length> size: root.dialog ? root.dialog-font-size : root.small ? Theme.button-small-font-size : Theme.button-font-size * (root.compact ? 0.82 : 1);
-    property <float> tracking: root.dialog ? 0.1 : root.small ? Theme.button-small-tracking : root.compact ? min(Theme.button-tracking, 0.12) : Theme.button-tracking;
+    property <float> tracking: root.dialog ? Theme.spaced * 0.1 : root.small ? Theme.button-small-tracking : root.compact ? min(Theme.button-tracking, 0.12) : Theme.button-tracking;
     property <length> pad-x: root.dialog ? Theme.dialog-button-pad-x : root.compact ? 0.6 * root.size
         : root.small ? Theme.label-inset : Theme.button-padding;
     // A popup can give an over-wide action a row of its own and size
