@@ -8,7 +8,7 @@ use bfe_presentation::{
 // unheld, it takes the released random turn of its own.
 fn drawn_turn(held: bool) -> [f64; 4] {
     let mut content: serde_json::Value =
-        serde_json::from_str(include_str!("../../../tests/fixtures/presentation.json")).unwrap();
+        serde_json::from_str(include_str!("../../../../tests/fixtures/presentation.json")).unwrap();
     let mut model = content["definitions"][0].clone();
     model["geometry"]["type"] = serde_json::json!("geometry");
     model["spawner"]["startRotation"] = serde_json::json!([0, 0]);

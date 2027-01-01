@@ -6,7 +6,7 @@ use serde_json::json;
 
 fn present_flat(swbf2: bool, nested: bool, registered: bool, rotation: f64) -> Presentation {
     let mut content: serde_json::Value =
-        serde_json::from_str(include_str!("../../../tests/fixtures/presentation.json")).unwrap();
+        serde_json::from_str(include_str!("../../../../tests/fixtures/presentation.json")).unwrap();
     let mut flat = content["definitions"][0].clone();
     flat["geometry"]["type"] = json!("billboard");
     flat["spawner"]["positionScale"] = json!([0, 0]);

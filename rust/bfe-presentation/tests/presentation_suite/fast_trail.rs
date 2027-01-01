@@ -13,7 +13,7 @@ const FRAMES: usize = 30;
 // flare's z and size.
 fn flares(register_step: bool) -> (f64, Vec<(f64, f64)>) {
     let mut content: serde_json::Value =
-        serde_json::from_str(include_str!("../../../tests/fixtures/presentation.json")).unwrap();
+        serde_json::from_str(include_str!("../../../../tests/fixtures/presentation.json")).unwrap();
     let mut flare = content["definitions"][0].clone();
     flare["burstDelay"] = serde_json::json!([0.01, 0.01]);
     flare["burstCount"] = serde_json::json!([1, 1]);

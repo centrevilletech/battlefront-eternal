@@ -16,7 +16,7 @@ fn spawn_particles(
     count: usize,
 ) -> Vec<DrawnParticle> {
     let mut content: serde_json::Value =
-        serde_json::from_str(include_str!("../../../tests/fixtures/presentation.json")).unwrap();
+        serde_json::from_str(include_str!("../../../../tests/fixtures/presentation.json")).unwrap();
     let mut def = content["definitions"][0].clone();
     def["burstCount"] = serde_json::json!([count, count]);
     def["maxParticles"] = serde_json::json!([count, count]);

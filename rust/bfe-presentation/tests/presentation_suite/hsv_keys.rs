@@ -12,7 +12,7 @@ fn drawn_colour(hsv_keys: bool) -> [f64; 4] {
 
 fn drawn(hsv_keys: bool, channels: serde_json::Value, keys: serde_json::Value) -> [f64; 4] {
     let mut content: serde_json::Value =
-        serde_json::from_str(include_str!("../../../tests/fixtures/presentation.json")).unwrap();
+        serde_json::from_str(include_str!("../../../../tests/fixtures/presentation.json")).unwrap();
     let mut grey = content["definitions"][0].clone();
     grey["burstCount"] = serde_json::json!([1, 1]);
     grey["maxParticles"] = serde_json::json!([1, 1]);
