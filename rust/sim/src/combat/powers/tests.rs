@@ -1500,6 +1500,18 @@ mod live {
     }
 
     #[test]
+    fn a_missing_blade_explosion_loses_only_that_blast_not_the_battles_powers() {
+        let class = hero(&[SLAM_BLADE, SHOVE]);
+        let mut a = arena(&class, soldier(1.0, [0.0; 3], 0.0), vec![]);
+        let unit = record(&class);
+        world::install_in(&mut a.w, 8, [("inv_hero", &unit)], |_| None).unwrap();
+        let kit = world::powers_in(&a.w).unwrap().kit_of("inv_hero").unwrap();
+        let kit = world::powers_in(&a.w).unwrap().kit(kit).unwrap();
+        assert!(kit.blast.is_none(), "the missing explosion gives no blast");
+        assert_eq!(kit.iter().count(), 1, "the class keeps its other power");
+    }
+
+    #[test]
     fn a_blade_blast_falls_off_from_where_the_character_stands_and_spares_it() {
         let class = hero(&[SLAM_BLADE]);
         let mut a = arena(&class, soldier(1.0, [0.0, 0.0, 0.0], 0.0), vec![

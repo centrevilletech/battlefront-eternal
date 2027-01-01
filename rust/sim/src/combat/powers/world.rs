@@ -447,11 +447,18 @@ impl Powers {
             let mut kit = PowerKit::default();
             for weapon in record.get("weapons").and_then(Value::as_array).unwrap_or(&[]) {
                 // A blade that names an explosion sets it off from its combo.
+                // A missing or unreadable one loses only that blast, never
+                // the battle's other powers.
                 if weapon.get("base").and_then(Value::as_str) == Some("melee") {
                     if let Some(blast) = weapon.get("ExplosionName").and_then(Value::as_str).filter(|n| !n.is_empty()) {
-                        let record = explosion(blast).ok_or_else(|| PowerDefError { weapon: blast.to_owned(), message: "an explosion missing from the prepared classes" })?;
-                        kit.blast = Some(def::Blast::from_record(blast, &record)?);
-                        kit.blast_weapon = weapon.get("class").and_then(Value::as_str).map_or(0, zero_fnv1a_lower);
+                        match explosion(blast).map(|record| def::Blast::from_record(blast, &record)) {
+                            Some(Ok(parsed)) => {
+                                kit.blast = Some(parsed);
+                                kit.blast_weapon = weapon.get("class").and_then(Value::as_str).map_or(0, zero_fnv1a_lower);
+                            }
+                            Some(Err(error)) => eprintln!("skipping blast for {name}: {error}"),
+                            None => eprintln!("skipping blast for {name}: power {blast}: an explosion missing from the prepared classes"),
+                        }
                     }
                 }
                 // Unsupported mod weapons (e.g. chaining emitters) must not
@@ -476,7 +483,7 @@ impl Powers {
                 }
                 let slot = weapon.get("slot").and_then(Value::as_f64).unwrap_or(0.0) as u32;
                 if !kit.push(slot, def) {
-                    return Err(PowerDefError { weapon: name.to_owned(), message: "more powers than weapon slots" });
+                    eprintln!("skipping power for {name}: more powers than weapon slots");
                 }
             }
             if !kit.is_empty() {
