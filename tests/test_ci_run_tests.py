@@ -107,6 +107,38 @@ else:
 sys.exit(101 if case == "nonzero" else 0)
 '''
 
+# A test program with libtest's filters: names containing a filter, less those containing a --skip.
+# In the parts-both case it lists one test whatever the filter; in parts-none it skips one more.
+PARTS_PROGRAM = r'''
+here = os.path.dirname(os.path.abspath(__file__))
+names, ignored = ["m::played::x", "m::played::y", "m::other", "m::more"], {"m::played::y"}
+args, filters, skips = sys.argv[1:], [], []
+while args:
+    arg = args.pop(0)
+    if arg == "--skip":
+        skips.append(args.pop(0))
+    elif arg in ("--format", "--test-threads", "--color"):
+        args.pop(0)
+    elif not arg.startswith("-"):
+        filters.append(arg)
+chosen = [name for name in names if (not filters or any(f in name for f in filters)) and not any(f in name for f in skips)]
+if case == "parts-both" and filters:
+    chosen.append("m::other")
+if case == "parts-none" and skips:
+    chosen.remove("m::more")
+if "--list" in sys.argv:
+    print("\n".join(f"{name}: test" for name in chosen if "--ignored" not in sys.argv or name in ignored))
+    sys.exit()
+with open(os.path.join(here, "ran"), "a") as ran:
+    ran.write(" ".join(sys.argv[1:]) + "\n")
+print(f"running {len(chosen)} tests")
+for name in chosen:
+    print(f"test {name} ... {'ignored' if name in ignored else 'ok'}")
+done = sum(name not in ignored for name in chosen)
+print(f"\ntest result: ok. {done} passed; 0 failed; {len(chosen) - done} ignored; 0 measured;"
+      f" {len(names) - len(chosen)} filtered out; finished in 0.00s")
+'''
+
 
 def script(path, body, case):
     path.write_text("#!" + sys.executable + "\nimport json, os, subprocess, sys, time\ncase = "
@@ -115,14 +147,14 @@ def script(path, body, case):
 
 
 class RunnerTests(unittest.TestCase):
-    def run_case(self, case, *extra, env=None, harness=()):
+    def run_case(self, case, *extra, env=None, harness=(), times=None):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         script(folder / "cargo", CARGO, case)
         for name in ("a", "b", "c"):
-            script(folder / name, PROGRAM, case)
+            script(folder / name, PARTS_PROGRAM if case.startswith("parts") and name == "b" else PROGRAM, case)
         if case == "cannot-start":
             (folder / "b").chmod(0o644)
-        (folder / "test-times.json").write_text("{}", encoding="utf-8")
+        (folder / "test-times.json").write_text(json.dumps(times or {}), encoding="utf-8")
         environment = dict(os.environ, PATH=str(folder) + os.pathsep + os.environ["PATH"], **(env or {}))
         result = subprocess.run(
             [sys.executable, str(RUNNER), "--jobs", "2", "--times", str(folder / "test-times.json"),
@@ -200,6 +232,45 @@ class RunnerTests(unittest.TestCase):
         # All tests pass, but a child process's line landed inside the parent's: the names cannot
         # be proved from the lines, so the run fails, naming the cause.
         self.assert_fails("spliced", "a child process writing to this program's output")
+
+    PARTS = {"timed": {"p test b [played]": "real clocks"},
+             "parts": {"p test b": {"played": ["::played::"]}}}
+
+    def test_a_program_in_parts_runs_each_part_and_lists_each_test_once(self):
+        code, output, ran, listed = self.run_case("parts", times=self.PARTS)
+        self.assertEqual(code, 0, output)
+        self.assertIn("==> p test b: 4 tests in 2 parts, played 2, rest 2", output)
+        self.assertIn("p test b [played]: ok", output)
+        self.assertIn("p test b [rest]: ok", output)
+        self.assertIn("::played::", " ".join(ran))
+        self.assertIn("--skip ::played::", " ".join(ran))
+        self.assertEqual([row for row in listed.splitlines() if row.startswith("p test b")], [
+            "p test b\tm::more\trun", "p test b\tm::other\trun",
+            "p test b\tm::played::x\trun", "p test b\tm::played::y\tignored"])
+
+    def test_a_test_in_two_parts_fails_before_any_test_runs(self):
+        code, output, ran, _ = self.run_case("parts-both", times=self.PARTS)
+        self.assertEqual(code, 1, output)
+        self.assertIn("1 in two parts ['m::other']", output)
+        self.assertEqual(ran, [])
+
+    def test_a_test_in_no_part_fails_before_any_test_runs(self):
+        code, output, ran, _ = self.run_case("parts-none", times=self.PARTS)
+        self.assertEqual(code, 1, output)
+        self.assertIn("1 in none ['m::more']", output)
+        self.assertEqual(ran, [])
+
+    def test_a_part_whose_filter_holds_no_test_fails(self):
+        times = {"parts": {"p test b": {"played": ["::gone::"]}}}
+        code, output, _, _ = self.run_case("parts", times=times)
+        self.assertEqual(code, 1, output)
+        self.assertIn("hold no test", output)
+
+    def test_parts_that_are_no_filters_are_refused(self):
+        for named in ({}, {"rest": ["x"]}, {"played": []}, {"played": ["--exact"]}):
+            code, output, _, _ = self.run_case("parts", times={"parts": {"p test b": named}})
+            self.assertEqual(code, 1, output)
+            self.assertIn("are not named filters", output)
 
     def test_failing_doc_tests_fail(self):
         self.assert_fails("doc-failure", "cargo exited with 101")

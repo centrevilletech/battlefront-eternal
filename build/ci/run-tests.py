@@ -15,6 +15,9 @@ use one core for most of their time. This runs the same programs, several at a t
    doc tests (cargo test --doc, when cargo test would run them or --doc asks) as one more job.
 
 Programs named there as timed (they measure real time) run first, each alone, with all the cores.
+A program can be run in parts there: one job for each named part, with that part's filters (test
+names containing them), and one job for the rest (skipping them all); its parts must together
+list its tests each once, ignored as it lists them, and one part can be timed and the rest not.
 The others then run together: the longest at the ordinary priority, the rest at a lower one. Each
 gets RUST_TEST_THREADS (half the cores, at least 2) unless it is set (cargo's environment
 otherwise), and counts for as many threads as it has tests to run, up to that; together they stay
@@ -204,9 +207,9 @@ def expected_programs(metadata, cargo_args):
 
 def load_times(path):
     if not path.exists():
-        return {}, {}, {}
+        return {}, {}, {}, {}
     data = json.loads(path.read_text(encoding="utf-8"))
-    return data.get("seconds", {}), data.get("timed", {}), data.get("peak_mb", {})
+    return data.get("seconds", {}), data.get("timed", {}), data.get("peak_mb", {}), data.get("parts", {})
 
 
 def memory_available_mb():
@@ -222,9 +225,14 @@ def memory_available_mb():
 
 
 class Program:
-    def __init__(self, key, argv, cwd, env, doc=False, harness=()):
+    def __init__(self, key, argv, cwd, env, doc=False, harness=(), part=None, select=()):
         self.key = key
-        self.argv = argv
+        # A part of a program runs it with a test filter of its own (select) after cargo's
+        # arguments: its tests are those the program lists with that filter.
+        self.part = part
+        self.select = list(select)
+        self.label = key if part is None else f"{key} [{part}]"
+        self.argv = list(argv) + self.select
         self.cwd = cwd
         self.env = env
         self.doc = doc
@@ -240,6 +248,8 @@ class Program:
         self.tests = []
         self.everything = None
         self.ignored = None
+        self.whole = None
+        self.whole_ignored = None
         self.threads = 1
         self.peak_mb = None
         self.doc_libraries = []
@@ -254,7 +264,9 @@ class Program:
         if self.doc or not unfiltered(self.harness):
             return
         try:
-            self.everything, self.ignored = self.listed(), self.listed("--ignored")
+            self.everything, self.ignored = self.listed(*self.select), self.listed("--ignored", *self.select)
+            self.whole, self.whole_ignored = ((self.listed(), self.listed("--ignored")) if self.select
+                                              else (self.everything, self.ignored))
         except OSError as error:
             self.problem(f"could not list its tests: {error}")
             return
@@ -339,11 +351,12 @@ class Program:
         if not set(ignored) <= set(everything):
             self.problem(f"lists as ignored tests it does not list: {sorted(set(ignored) - set(everything))[:5]}")
         ran = self.counts["passed"] + self.counts["failed"] + self.counts["ignored"]
-        if (ran != len(everything) or self.counts["ignored"] != len(ignored) or self.counts["filtered"]
+        filtered = len(self.whole) - len(everything) if self.whole is not None else 0
+        if (ran != len(everything) or self.counts["ignored"] != len(ignored) or self.counts["filtered"] != filtered
                 or self.counts["measured"]):
             self.problem(f"its result ({ran} run, {self.counts['ignored']} ignored, {self.counts['filtered']}"
                          f" filtered out, {self.counts['measured']} measured) is not its list"
-                         f" ({len(everything)} tests, {len(ignored)} ignored)")
+                         f" ({len(everything)} tests, {len(ignored)} ignored, {filtered} filtered out)")
         if captured(self.harness):
             # One line per test: every listed test, once or more (a test that runs its own program
             # again prints the line of that run too), ignored exactly when it is listed so.
@@ -434,9 +447,9 @@ class Scheduler:
         self.children_lock = threading.Lock()
         self.children = set()
         for program in programs:
-            program.timed = program.key in timed
+            program.timed = program.label in timed
         self.pending = sorted(programs, key=lambda program: (not program.timed, not program.doc,
-                                                             -self.seconds.get(program.key, UNKNOWN_SECONDS)))
+                                                             -self.seconds.get(program.label, UNKNOWN_SECONDS)))
         self.running = []
         self.done = []
         self.internal = []
@@ -453,7 +466,7 @@ class Scheduler:
         self.long = {key for key, value in seconds.items() if value >= LONG_SHARE * longest}
 
     def need_mb(self, program):
-        return self.peaks.get(program.key, DOC_PEAK_MB if program.doc else UNKNOWN_PEAK_MB)
+        return self.peaks.get(program.label, DOC_PEAK_MB if program.doc else UNKNOWN_PEAK_MB)
 
     def _may_start(self, program, available):
         if any(other.timed for other in self.running):
@@ -474,7 +487,7 @@ class Scheduler:
             if not self._may_start(program, available):
                 continue
             self.pending.remove(program)
-            program.low = not program.doc and not program.timed and program.key not in self.long
+            program.low = not program.doc and not program.timed and program.label not in self.long
             self.running.append(program)
             self.threads += program.threads
             self.reserved_mb += self.need_mb(program)
@@ -484,7 +497,7 @@ class Scheduler:
                 self._release(program)
                 program.code = -1
                 program.problem(f"internal error: could not start its thread: {error!r}")
-                self.internal.append(f"starting {program.key}: {error!r}")
+                self.internal.append(f"starting {program.label}: {error!r}")
                 self.done.append(program)
                 self.pending.clear()
                 self.wake.notify_all()
@@ -503,7 +516,7 @@ class Scheduler:
             program.code = program.code if program.code not in (None, 0) else -1
             program.problem(f"internal error while running it: {error!r}")
             with self.lock:
-                self.internal.append(f"{program.key}: {error!r}")
+                self.internal.append(f"{program.label}: {error!r}")
         finally:
             with self.wake:
                 self._release(program)
@@ -511,7 +524,7 @@ class Scheduler:
                 try:
                     report(program, len(self.done), self.total)
                 except BaseException as error:
-                    self.internal.append(f"reporting {program.key}: {error!r}")
+                    self.internal.append(f"reporting {program.label}: {error!r}")
                 try:
                     self._start_ready()
                 except BaseException as error:
@@ -553,7 +566,7 @@ class Scheduler:
 def report(program, index, total):
     counts = program.counts
     state = "ok" if program.ok else "FAILED"
-    print(f"\n==> [{index}/{total}] {program.key}: {state} in {program.seconds:.1f}s "
+    print(f"\n==> [{index}/{total}] {program.label}: {state} in {program.seconds:.1f}s "
           f"({counts['passed']} passed, {counts['failed']} failed, {counts['ignored']} ignored"
           f"{', at low priority' if program.low else ''}"
           f"{f', {program.peak_mb} MB at most' if program.peak_mb is not None else ''})")
@@ -562,7 +575,7 @@ def report(program, index, total):
     if program.output and not program.output.endswith("\n"):
         sys.stdout.write("\n")
     for problem in program.problems:
-        print(f"error: {program.key}: {problem}")
+        print(f"error: {program.label}: {problem}")
     sys.stdout.flush()
 
 
@@ -662,6 +675,65 @@ def inventory(metadata, expected, built, runs):
     return programs
 
 
+def split_parts(programs, parts):
+    """A program named in the parts (test-times.json) runs as one job per part, each with its
+    filters, and one more, the rest, that skips them all; unless the harness arguments filter."""
+    known = {program.key for program in programs}
+    for key, named in parts.items():
+        filters = [text for texts in named.values() for text in texts]
+        if (not named or "rest" in named or not all(texts for texts in named.values())
+                or not all(isinstance(text, str) and text and not text.startswith("-") for text in filters)):
+            raise Failure(f"the parts of {key} in the times are not named filters: {named!r}")
+        if key not in known:
+            print(f"==> {key} (in parts) is not in this selection", flush=True)
+    split = []
+    for program in programs:
+        named = parts.get(program.key)
+        if program.doc or not named or not unfiltered(program.harness):
+            split.append(program)
+            continue
+        skips = [part for text in (text for texts in named.values() for text in texts) for part in ("--skip", text)]
+        for part, select in [*named.items(), ("rest", skips)]:
+            split.append(Program(program.key, program.argv, program.cwd, program.env, harness=program.harness,
+                                 part=part, select=select))
+    return split
+
+
+def check_parts(programs):
+    """The parts of a program together list every test it lists, each once, ignored as it lists it."""
+    problems = []
+    groups = {}
+    for program in programs:
+        if program.part is not None:
+            groups.setdefault(program.key, []).append(program)
+    for key, group in sorted(groups.items()):
+        lists = [(program.everything, program.ignored, program.whole, program.whole_ignored) for program in group]
+        if any(value is None for row in lists for value in row):
+            problems.append(f"{key}: its parts could not all be listed")
+            continue
+        whole, whole_ignored = group[0].whole, group[0].whole_ignored
+        if any(program.whole != whole or program.whole_ignored != whole_ignored for program in group):
+            problems.append(f"{key}: it listed its tests differently for different parts")
+            continue
+        held = Counter(name for program in group for name in program.everything)
+        twice = sorted(name for name, count in held.items() if count > 1)
+        missing = sorted(set(whole) - set(held))
+        other = sorted(set(held) - set(whole))
+        ignored = sorted(name for program in group for name in program.ignored)
+        empty = [program.part for program in group if program.part != "rest" and not program.everything]
+        if empty:
+            problems.append(f"{key}: its parts {empty} hold no test (the filters in the times are stale)")
+        if twice or missing or other or ignored != sorted(whole_ignored):
+            problems.append(f"{key}: its parts ({', '.join(program.part for program in group)}) are not its tests"
+                            f" each once: {len(twice)} in two parts {twice[:3]}, {len(missing)} in none"
+                            f" {missing[:3]}, {len(other)} not its own {other[:3]}"
+                            + ("" if ignored == sorted(whole_ignored) else ", ignored differently"))
+        else:
+            print(f"==> {key}: {len(whole)} tests in {len(group)} parts, "
+                  + ", ".join(f"{program.part} {len(program.everything)}" for program in group), flush=True)
+    return problems
+
+
 def doc_program(cargo_args, harness_args, libraries):
     rest, _ = without_targets(cargo_args)
     # Cargo's headers plain, whatever colour the job asks for (CI asks for colour).
@@ -699,7 +771,7 @@ def main():
         jobs = options.jobs or len(os.sched_getaffinity(0))
     except AttributeError:
         jobs = options.jobs or os.cpu_count() or 1
-    seconds, timed, peaks = load_times(options.times)
+    seconds, timed, peaks, parts = load_times(options.times)
     started = time.monotonic()
     scheduler = None
 
@@ -716,7 +788,7 @@ def main():
         expected, doc_libraries = expected_programs(metadata, cargo_args)
         built = build(cargo_args)
         print(f"\n==> Built in {time.monotonic() - started:.0f}s", flush=True)
-        programs = inventory(metadata, expected, built, recorded_runs(cargo_args, harness_args))
+        programs = split_parts(inventory(metadata, expected, built, recorded_runs(cargo_args, harness_args)), parts)
         _, targets = without_targets(cargo_args)
         if (not targets or options.doc) and doc_libraries:
             programs.append(doc_program(cargo_args, harness_args, doc_libraries))
@@ -728,10 +800,15 @@ def main():
     # own) unless it is set, and counts as no more threads than it has tests to run.
     test_threads = max(2, jobs // 2)
     for program in programs:
-        if not program.doc and program.key not in timed and "RUST_TEST_THREADS" not in program.env:
+        if not program.doc and program.label not in timed and "RUST_TEST_THREADS" not in program.env:
             program.env = dict(program.env, RUST_TEST_THREADS=str(test_threads))
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        list(pool.map(lambda program: program.prepare(jobs if program.key in timed else test_threads), programs))
+        list(pool.map(lambda program: program.prepare(jobs if program.label in timed else test_threads), programs))
+    problems = check_parts(programs)
+    if problems:
+        for problem in problems:
+            print(f"error: {problem}")
+        return 1
 
     built_at = time.monotonic()
     scheduler = Scheduler(programs, jobs, seconds, timed, peaks)
@@ -746,14 +823,14 @@ def main():
             (doc if program.doc else totals)[key] += program.counts[key]
     print("\n==> Slowest programs")
     for program in sorted(done, key=lambda program: -program.seconds)[:12]:
-        print(f"  {program.seconds:7.1f}s  {program.key}")
+        print(f"  {program.seconds:7.1f}s  {program.label}")
     measured = [program for program in done if program.peak_mb is not None]
     if measured:
-        print("==> Most memory: " + ", ".join(f"{program.key} {program.peak_mb} MB" for program in
+        print("==> Most memory: " + ", ".join(f"{program.label} {program.peak_mb} MB" for program in
                                              sorted(measured, key=lambda program: -program.peak_mb)[:5]))
     if scheduler.lowest_mb is not None:
         print(f"==> Lowest memory available while running: {scheduler.lowest_mb} MB")
-    unknown = [program.key for program in done if program.key not in seconds]
+    unknown = [program.label for program in done if program.label not in seconds]
     if unknown:
         print(f"\n==> Not yet in {options.times.name}: {', '.join(sorted(unknown))}")
     print(f"\n==> {sum(not program.doc for program in done)} test programs in"
@@ -763,8 +840,8 @@ def main():
           + f" in {time.monotonic() - started:.0f}s", flush=True)
     if options.write_times:
         options.write_times.write_text(json.dumps({
-            "seconds": {program.key: round(program.seconds, 1) for program in done},
-            "peak_mb": {program.key: program.peak_mb for program in done if program.peak_mb is not None},
+            "seconds": {program.label: round(program.seconds, 1) for program in done},
+            "peak_mb": {program.label: program.peak_mb for program in done if program.peak_mb is not None},
         }, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     if options.write_list:
         rows = sorted(f"{program.key}\t{name}\t{'ignored' if ignored else 'run'}"
@@ -781,7 +858,7 @@ def main():
         print(f"\nerror: internal: {text}")
         status = 1
     if failed:
-        print("\nerror: these test programs failed: " + ", ".join(program.key for program in failed))
+        print("\nerror: these test programs failed: " + ", ".join(program.label for program in failed))
         status = 1
     sys.stdout.flush()
     return status
