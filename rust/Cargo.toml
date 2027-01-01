@@ -25,6 +25,12 @@ naga = { path = "wgpu-spirv" }
 # Keep a single set of naga types across the pinned wgpu source and crates.io.
 naga-types = { version = "=30.0.1" }
 
+# A plain cargo build or cargo test keeps file and line numbers for backtraces
+# and leaves out the rest of the debug information, which more than doubles the
+# link time of the test programs. For a debugger: CARGO_PROFILE_DEV_DEBUG=2.
+[profile.dev]
+debug = "line-tables-only"
+
 # Layout tests redraw entire pages in software for each language and theme.
 # Optimize the renderer while keeping the generated UI on the test defaults.
 [profile.test.package.i-slint-renderer-software]

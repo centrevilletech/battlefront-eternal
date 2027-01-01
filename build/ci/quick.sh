@@ -28,10 +28,10 @@ base="$(git rev-parse "${base}^{commit}")"
 export BFE_POLICY_BASE="${base}"
 echo "quick check against ${base}"
 
-# As in CI: no debug information. No memory gate: a build host has the memory a runner lacks.
+# As in CI: no debug information. Incremental compiling stays on, as Cargo's default is: this runs
+# again and again on one tree. No memory gate: a build host has the memory a runner lacks.
 export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
 export CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-0}"
-export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
 
 changed="$(git diff --name-only "${base}" HEAD; git diff --name-only HEAD; git ls-files --others --exclude-standard)"
 changed="$(printf '%s\n' "${changed}" | sed '/^$/d' | sort -u)"
@@ -129,7 +129,7 @@ if [[ "${#crates[@]}" -gt 0 ]]; then
   test_args=()
   for crate in "${crates[@]}"; do test_args+=(-p "${crate}"); done
   tests_status=0
-  cargo test --manifest-path "${manifest}" --locked "${test_args[@]}" || tests_status=$?
+  python3 build/ci/run-tests.py -- --manifest-path "${manifest}" --locked "${test_args[@]}" || tests_status=$?
   if [[ "${tests_status}" == 0 ]] && printf '%s\n' "${crates[@]}" | grep -qx bfe-script; then
     echo "==> bfe-script tests in release"
     cargo test --manifest-path "${manifest}" --locked --release -p bfe-script || tests_status=$?
