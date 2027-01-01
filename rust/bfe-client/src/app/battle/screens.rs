@@ -119,7 +119,26 @@ fn bind_keyboard_hints(screens: &mut Screens, settings: &bfe_interface::Settings
         }).collect();
         if catalog.preferred(id).is_none() && bfe_render::hud_model2::language::active().code() != "en" {
             let key = keys.first().map_or("", String::as_str);
+            let is = |slot: usize| id == tips::DEFS[slot].text;
+            // Keys held together, after the control's own name: "Sprint: [W] + [SHIFT]".
+            let held = |name: &str, rest: &[String]| format!("{} [{key}] + [{}]",
+                crate::app::text_language::label(crate::app::text_language::caption(name), false), rest.join("] / ["));
             return match id {
+                _ if is(JETPACK) => bfe_render::say!("Jetpack: [{jump}] twice to activate, [{jump}] again to deactivate.", jump = key),
+                _ if is(SPRINT) => held("SPRINT:", &keys[1..]),
+                _ if is(BOOST) || is(THRUSTERS) => held("BOOST:", &keys[1..2]),
+                _ if is(EVASIVE) => held("EVASIVE MANEUVER:", &keys[1..]),
+                _ if is(FIRE_AND_SWITCH) => bfe_render::say!("[{fire}] or [{second}] to fire and [{next}] or [{other}] to switch weapons.",
+                    fire = key, second = keys[1], next = keys[2], other = keys[3]),
+                _ if is(TARGET) => bfe_render::say!("[{key}] to target an enemy; hold down to deselect.", key = key),
+                _ if is(SABER_ATTACK) => bfe_render::say!("Lightsaber attack: [{key}]", key = key),
+                _ if is(SABER_BLOCK) => bfe_render::say!("Lightsaber block: tap [{key}].", key = key),
+                _ if is(FORCE_JUMP) => bfe_render::say!("Force jump: [{key}] twice.", key = key),
+                _ if is(FORCE_POWERS) => bfe_render::say!("Force powers: [{key}]", key = key),
+                _ if is(PRIMARY_FIRE) => bfe_render::say!("Primary fire: [{key}]", key = key),
+                _ if is(SECONDARY_FIRE) => bfe_render::say!("Secondary fire: [{key}]", key = key),
+                _ if is(LOCK_ON) => bfe_render::say!("Lock-on to or switch targets: [{key}].", key = key),
+                _ if is(CLEAR_TARGETS) => bfe_render::say!("Clear targets: hold down [{key}].", key = key),
                 CHANGE_UNIT => bfe_render::say!("Change unit: [{key}]", key = key),
                 _ if id == tips::DEFS[ENTER_VEHICLE].text => bfe_render::say!("Enter/Exit vehicle: [{key}]", key = key),
                 _ if id == tips::DEFS[ENTER_TURRET].text => bfe_render::say!("Enter/Exit turret: [{key}]", key = key),
@@ -278,6 +297,31 @@ mod tests {
     }
 
     // Every settings change refreshes the captions after the pad has set its own for the frame.
+    #[test]
+    fn hints_the_files_lack_are_the_catalogues_sentences_with_the_players_keys() {
+        use bfe_battle_ui::battle2::tips::{slot::*, DEFS};
+        let test = concat!(module_path!(), "::hints_the_files_lack_are_the_catalogues_sentences_with_the_players_keys");
+        crate::app::text_language::in_language("pt", test, || {
+            let mut screens = Screens::new(Default::default());
+            // The files' English, which must not show.
+            let english: Vec<_> = DEFS.iter().map(|def| (def.text, "English [E] [E] [E] [E]")).collect();
+            screens.catalog.push_language(english);
+            let mut settings = bfe_interface::Settings::new();
+            bfe_interface::hotkeys::ControlContext::Infantry.rebind(&mut settings, "presses.jump", Some("KeyJ"));
+            apply_screen_bindings(&mut screens, &settings);
+            let hints = &screens.keyboard_hints;
+            let lang = bfe_render::hud_model2::language::active();
+            let firing = lang.lookup("[{fire}] or [{second}] to fire and [{next}] or [{other}] to switch weapons.").unwrap();
+            let word = firing.rsplit(['[', ']']).next().unwrap();
+            assert!(!word.is_empty() && hints[FIRE_AND_SWITCH].ends_with(word), "{}", hints[FIRE_AND_SWITCH]);
+            assert_eq!(hints[JETPACK].matches("[J]").count(), 2, "{}", hints[JETPACK]);
+            for (slot, hint) in hints.iter().enumerate().filter(|(_, hint)| !hint.is_empty()) {
+                assert!(slot == STEER || !hint.contains("English"), "{slot}: {hint}");
+                assert!(!hint.contains("[]") && !hint.contains('{'), "{slot}: {hint}");
+            }
+        });
+    }
+
     #[test]
     fn a_settings_change_keeps_the_pads_captions_until_the_keyboard_is_back() {
         use bfe_interface::hotkeys::ControlContext::Starfighter;

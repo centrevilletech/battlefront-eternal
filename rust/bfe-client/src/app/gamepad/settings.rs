@@ -236,10 +236,10 @@ pub(super) fn hint_texts(profile: &Profile, face: Face, craft_entry: Option<&str
         say!("[{fire}] or [{second}] to fire and [{next}] or [{other}] to switch weapons.", fire = key(Infantry, Fire(0)), second = key(Infantry, Fire(1)), next = key(Infantry, Press(Action::NextPrimary)), other = key(Infantry, Press(Action::NextSecondary))),
         say!("[{key}] to target an enemy; hold down to deselect.", key = key(Infantry, Lock)),
         say!("Activate boost: push forward and click [{key}].", key = key(Vehicle, Boost)),
-        bfe_battle_ui::battle2::tips::bind(
-            craft_entry.filter(|text| !text.is_empty()).unwrap_or("Enter/Exit vehicle: [E]"),
-            &[key(Infantry, Press(Action::Use)).to_owned()],
-        ),
+        match craft_entry.filter(|text| !text.is_empty()) {
+            Some(pattern) => bfe_battle_ui::battle2::tips::bind(pattern, &[key(Infantry, Press(Action::Use)).to_owned()]),
+            None => say!("Enter/Exit vehicle: [{key}]", key = key(Infantry, Press(Action::Use))),
+        },
         say!("Enter/Exit turret: [{key}]", key = key(Infantry, Press(Action::Use))),
         say!("Take off / land: [{key}]", key = land),
         say!("Switch seats in vehicle: [{key}]", key = key(Vehicle, Press(Action::NextPrimary))),
@@ -247,7 +247,7 @@ pub(super) fn hint_texts(profile: &Profile, face: Face, craft_entry: Option<&str
         say!("Lightsaber block: tap [{key}].", key = key(Jedi, Block)),
         say!("Force jump: [{key}] twice.", key = key(Jedi, Press(Action::Jump))),
         say!("Force powers: [{key}]", key = key(Jedi, Fire(1))),
-        "Use the left stick to climb, dive and turn; the right stick sets the speed.".into(),
+        crate::app::text_language::caption("Use the left stick to climb, dive and turn; the right stick sets the speed.").into(),
         say!("Primary fire: [{key}]", key = key(Starfighter, Fire(0))),
         say!("Secondary fire: [{key}]", key = key(Starfighter, Fire(1))),
         say!("Evasive maneuvers: [{key}] with a left stick direction.", key = key(Starfighter, Flight(FlightAction::Trick))),
