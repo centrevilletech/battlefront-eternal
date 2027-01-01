@@ -2576,7 +2576,7 @@ impl ApplicationHandler for StandaloneWindowApp {
     ) {
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
             if self.pointer_locked && self.focused {
-                if dx != 0. || dy != 0. { self.pad_keyboard_mouse(); }
+                if dx != 0. || dy != 0. { self.pad_keyboard_mouse(gamepad::OtherInput::Motion); }
                 if let AppState::Battle(battle) = &mut self.state {
                     if let Some(observer) = &mut battle.scene.spectator {
                         observer.motion(dx, dy);
@@ -2605,7 +2605,7 @@ impl ApplicationHandler for StandaloneWindowApp {
             return;
         }
         // A screenshot is independent of the input device. Claim both edges
-        // before switching devices, which would release held controller inputs.
+        // before switching prompts or routing the key to a menu.
         if let (AppState::Battle(battle), WindowEvent::KeyboardInput { event, is_synthetic, .. }) = (&mut self.state, &event) {
             if let PhysicalKey::Code(key) = event.physical_key {
                 if let Some(code) = keycode_to_dom_code(key).filter(|code| {
@@ -2632,9 +2632,8 @@ impl ApplicationHandler for StandaloneWindowApp {
                 }
             }
         }
-        if matches!(event, WindowEvent::CursorMoved { .. } | WindowEvent::MouseInput { .. }
-            | WindowEvent::MouseWheel { .. } | WindowEvent::KeyboardInput { is_synthetic: false, .. }) {
-            self.pad_keyboard_mouse();
+        if self.pad_window_input(&event, window_id, event_loop) {
+            return;
         }
         if let WindowEvent::KeyboardInput { event: key, is_synthetic, .. } = &event {
             if matches!(self.state, AppState::Shell)
@@ -2772,7 +2771,7 @@ impl ApplicationHandler for StandaloneWindowApp {
                 self.focused = focused;
                 if !focused {
                     self.pad.silence();
-                    self.pad_keyboard_mouse();
+                    self.pad_keyboard_mouse(gamepad::OtherInput::Reset);
                     self.release_pad_menu_keys();
                     if let AppState::Battle(battle) = &mut self.state {
                         battle.input.clear();

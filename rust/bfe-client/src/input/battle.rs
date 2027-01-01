@@ -565,6 +565,9 @@ fn release_pad(device: &mut Input, pad: &mut super::controller::Controller) {
 pub struct BattleInput {
     pub device: Input,
     pub controller: super::controller::Controller,
+    /// Relative motion since the last command, even if pitch was clamped
+    /// or two reports cancelled out. Mouse aim gets no pad assistance.
+    mouse_aim: bool,
     /// The touch screen's own virtual pad ([`super::touch`]); without touches it has no seat and does nothing.
     pub touch: super::controller::Controller,
     swbf2: Option<Swbf2Input>,
@@ -664,6 +667,7 @@ impl BattleInput {
     }
 
     pub fn motion(&mut self, x: f64, y: f64) {
+        self.mouse_aim |= x != 0. || y != 0.;
         self.device.motion(x, y);
     }
 
@@ -873,8 +877,12 @@ impl BattleInput {
         }
     }
 
+    pub(crate) fn controller_assist_allowed(&self) -> bool {
+        !self.mouse_aim && self.controller.tuning.assist
+    }
+
     pub(crate) fn controller_primary_only(&self) -> bool {
-        self.controller.firing_primary() && !self.device.primary_down()
+        !self.mouse_aim && self.controller.firing_primary() && !self.device.primary_down()
             && self.device.fire[0] == self.controller.fire_presses[0]
             && !self.swbf2.as_ref().is_some_and(|s| !s.held.and(Intent::Primary.bit()).is_zero())
     }
@@ -889,6 +897,7 @@ impl BattleInput {
     }
 
     pub fn clear(&mut self) {
+        self.mouse_aim = false;
         self.controller.clear();
         self.touch.clear();
         self.device.clear();
@@ -961,6 +970,7 @@ impl BattleInput {
         if !active && self.swbf2.is_some() {
             self.clear();
         }
+        self.mouse_aim = false;
         let mut commands = self.device.sample(tick, generation, active, aspect, mouse_scale, invert);
         let mut extra = self.swbf2.as_mut().map(|input| input.sample(&mut commands)).unwrap_or_default();
         if active {

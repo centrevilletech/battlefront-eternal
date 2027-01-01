@@ -71,7 +71,7 @@ impl TouchScreen {
 
 /// Whether this event is another device taking over. Motion alone is not: X11 moves the mouse
 /// cursor along with the first finger.
-fn takes_over(event: &WindowEvent) -> bool {
+pub(super) fn takes_over(event: &WindowEvent) -> bool {
     match event {
         WindowEvent::MouseInput { state, .. } => *state == ElementState::Pressed,
         WindowEvent::MouseWheel { .. } => true,
@@ -168,7 +168,7 @@ impl StandaloneWindowApp {
                 let grabbed = self.x11_grab.is_some();
                 #[cfg(not(target_os = "linux"))]
                 let grabbed = false;
-                self.pad_keyboard_mouse();
+                self.pad_keyboard_mouse(super::gamepad::OtherInput::Reset);
                 self.sync_pointer_lock();
                 if grabbed {
                     // This finger belonged to the mouse grab that has just gone. A server may end

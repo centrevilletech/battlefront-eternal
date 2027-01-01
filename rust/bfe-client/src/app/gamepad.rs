@@ -3,6 +3,8 @@
 //! macOS also reads extended gamepads through Game Controller.
 #[cfg(any(target_os = "macos", test))]
 mod apple;
+mod activity;
+pub(super) use activity::OtherInput;
 mod browser;
 pub(crate) mod rumble;
 mod settings;
@@ -628,8 +630,7 @@ pub(super) struct Pad {
     browser: Option<browser::Browser>,
     battle_captions: Option<(usize, [&'static str; 3])>,
     last_hint: Option<(Face, bool, u8, usize, usize, usize)>,
-    axes: [f32; 4],
-    active: bool,
+    activity: activity::Activity,
     pointer: bool,
     clicking: bool,
     synthetic: bool,
@@ -650,7 +651,7 @@ pub(super) struct Pad {
 impl Pad {
     /// The pad is the input in use and hid the cursor (not its own pointer, not an event it sent).
     pub(super) fn hides_cursor(&self) -> bool {
-        self.active && !self.pointer && !self.synthetic
+        self.activity.active && !self.pointer && !self.synthetic
     }
 
     /// The window event being handled is one the pad sent.
@@ -676,7 +677,7 @@ impl Pad {
 
     /// The pad was the last device used.
     pub(super) fn in_use(&self) -> bool {
-        self.active
+        self.activity.active
     }
 
     pub(super) fn new(dir: &Path, name: &str) -> Self {
@@ -696,8 +697,7 @@ impl Pad {
             browser: None,
             battle_captions: None,
             last_hint: None,
-            axes: [0.; 4],
-            active: false,
+            activity: Default::default(),
             pointer: false,
             clicking: false,
             synthetic: false,
@@ -749,7 +749,7 @@ impl Pad {
         let game_over = online.hud.game_over || online.hud.over;
         let gain = self.profile.tuning.vibration.gain();
         let active_battle =
-            focused && self.active && gain > 0.0 && !overlay && !game_over && !watching;
+            focused && self.activity.active && gain > 0.0 && !overlay && !game_over && !watching;
 
         if own_alive {
             self.death_tail_s = 0.0;
@@ -924,28 +924,57 @@ fn step_open_list(ui: &super::slint_ui::SlintHost, delta: i32) {
 }
 
 impl StandaloneWindowApp {
-    pub(super) fn pad_keyboard_mouse(&mut self) {
-        if !self.pad.synthetic {
-            self.pad.silence();
+    /// A gyro can also move the system cursor. Keep those moves out of
+    /// every menu, including battle overlays. A click still lands where
+    /// the mouse moved, even before the next cursor event.
+    pub(super) fn pad_window_input(
+        &mut self,
+        event: &WindowEvent,
+        window: winit::window::WindowId,
+        el: &ActiveEventLoop,
+    ) -> bool {
+        if self.pad.synthetic {
+            return false;
         }
-        if self.pad.synthetic || !self.pad.active {
+        if let WindowEvent::CursorMoved { position, .. } = event {
+            self.pad_keyboard_mouse(OtherInput::Motion);
+            return self.pad.activity.defer_cursor(*position, self.pointer_locked);
+        }
+        if super::touch::takes_over(event) {
+            self.pad_keyboard_mouse(OtherInput::Press);
+            if let WindowEvent::MouseInput { device_id, .. } | WindowEvent::MouseWheel { device_id, .. } = event {
+                if let Some(position) = self.pad.activity.take_cursor(self.pointer_locked) {
+                    self.window_event(el, window, WindowEvent::CursorMoved {
+                        device_id: *device_id, position,
+                    });
+                }
+            }
+        }
+        false
+    }
+
+    pub(super) fn pad_keyboard_mouse(&mut self, source: OtherInput) {
+        let input = match &mut self.state {
+            AppState::Battle(b) => Some(&mut b.input),
+            _ => None,
+        };
+        if !self.pad.activity.switch(source, self.pad.last_frame, input) {
             return;
         }
-        self.pad.active = false;
+        self.pad.silence();
+        if source == OtherInput::Reset {
+            if let (Some((.., true)), AppState::Battle(b)) = (self.pad.board.take(), &mut self.state) {
+                b.handle_key("Tab", false, false, &mut self.settings);
+            }
+        }
         self.pad.last_hint = None;
-        self.pad.axes = [0.; 4];
         self.pad.nav = None;
         self.pad.rebind = None;
         if let Some(browser) = self.pad.browser.take() {
             browser.cancel();
         }
         self.pad.battle_captions = None;
-        let board = self.pad.board.take();
         if let AppState::Battle(b) = &mut self.state {
-            if matches!(board, Some((.., true))) {
-                b.handle_key("Tab", false, false, &mut self.settings);
-            }
-            b.input.controller.handoff();
             b.restore_control_captions(&self.settings);
         }
         self.pad.pointer = false;
@@ -977,7 +1006,7 @@ impl StandaloneWindowApp {
 
     fn pad_rumble_allowed(&self) -> bool {
         self.focused
-            && self.pad.active
+            && self.pad.activity.active
             && self.pad.profile.tuning.vibration.is_enabled()
             && matches!(
                 &self.state,
@@ -996,7 +1025,7 @@ impl StandaloneWindowApp {
         start: Option<std::path::PathBuf>,
         message: String,
     ) -> bool {
-        if !self.pad.active {
+        if !self.pad.activity.active {
             return false;
         }
         let home = std::env::var_os("USERPROFILE")
@@ -1140,7 +1169,6 @@ impl StandaloneWindowApp {
             return;
         }
         if down {
-            self.pad.active = true;
             if let Some(w) = &self.window {
                 w.set_cursor_visible(false);
             }
@@ -1208,7 +1236,7 @@ impl StandaloneWindowApp {
                 }
                 let seat = battle.controller_context();
                 let game = battle.authority.family();
-                if !down && !self.pad.active {
+                if !down && battle.input.controller.seat.is_none() {
                     return;
                 }
                 battle.input.controller.occupy(game, seat);
@@ -1392,12 +1420,14 @@ impl StandaloneWindowApp {
                 devices.trace.delivered(input);
             }
             match input {
-                Input::Button(key, down) => self.pad_button(key, down, el),
+                Input::Button(key, down) => {
+                    if self.focused {
+                        self.pad.activity.button(key, down, now);
+                    }
+                    self.pad_button(key, down, el);
+                }
                 Input::Stick(i, v) => {
-                    self.pad.axes[i] = if self.focused { v } else { 0. };
-                    if self.focused && v.abs() > f32::from(self.pad.profile.tuning.dead_zone) / 100.
-                    {
-                        self.pad.active = true;
+                    if self.focused && self.pad.activity.stick(i, v, self.pad.profile.tuning.dead_zone, now) {
                         if let Some(w) = &self.window {
                             w.set_cursor_visible(false);
                         }
@@ -1413,21 +1443,19 @@ impl StandaloneWindowApp {
                     if self.pad.clicking {
                         self.pad_click(false, el);
                     }
-                    self.pad.axes = [0.; 4];
-                    self.pad_keyboard_mouse();
+                    self.pad_keyboard_mouse(OtherInput::Reset);
                 }
             }
         }
         if !self.focused {
             self.pad.silence();
-            self.pad.axes = [0.; 4];
             self.pad.nav = None;
             return;
         }
         // Releasing the battle's pointer lock (pause, spawn screen) shows the system cursor
         // again; a player on the pad keeps it hidden until the mouse moves.
         let lock = (self.pointer_locked, self.mission_cursor_hidden);
-        if self.pad.active && self.pad.lock_seen != Some(lock) {
+        if self.pad.activity.active && self.pad.lock_seen != Some(lock) {
             if let Some(w) = &self.window {
                 w.set_cursor_visible(false);
             }
@@ -1435,7 +1463,7 @@ impl StandaloneWindowApp {
         self.pad.lock_seen = Some(lock);
         self.pad_board_hold();
         if let AppState::Battle(b) = &mut self.state {
-            if self.pad.active {
+            if self.pad.activity.active {
                 use bfe_interface::hotkeys::ControlContext::{Infantry, Starfighter};
                 let game = b.authority.family();
                 let face = self.pad.face();
@@ -1463,12 +1491,11 @@ impl StandaloneWindowApp {
             self.pad.nav = None;
             self.pad.pointer = false;
             if let AppState::Battle(b) = &mut self.state {
-                if self.pad.active {
+                if self.pad.activity.active || b.input.controller.seat.is_some() {
                     b.input
                         .controller
                         .occupy(b.authority.family(), b.controller_context());
-                    b.input.controller.axes = self.pad.axes;
-                    b.input.controller.tuning = self.pad.profile.tuning;
+                    self.pad.activity.apply(&mut b.input, self.pad.profile.tuning);
                     b.input.controller.rate_turret = b.rate_turret();
                 }
             }
@@ -1478,7 +1505,7 @@ impl StandaloneWindowApp {
                     b.input.release_controller();
                 }
             }
-            let [lx, ly, rx, ry] = self.pad.axes;
+            let [lx, ly, rx, ry] = if self.pad.activity.active { self.pad.activity.axes } else { [0.; 4] };
             let nav = direction(lx, ly);
             self.pad.repeat -= dt;
             if let Some(key) = nav {
@@ -1506,7 +1533,6 @@ impl StandaloneWindowApp {
                     (y + f64::from(ry) * speed).clamp(0., f64::from((h - 1).max(0))),
                 );
                 self.pad.cursor = Some([xy.0, xy.1]);
-                self.pad.active = true;
                 self.pad.pointer = true;
                 self.pad_event(
                     WindowEvent::CursorMoved {
@@ -1707,7 +1733,7 @@ impl StandaloneWindowApp {
     }
 
     fn update_pad_hint(&mut self) {
-        if !self.pad.active {
+        if !self.pad.activity.active {
             return;
         }
         let Some(ui) = &self.slint_ui else { return };
