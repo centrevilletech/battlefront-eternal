@@ -174,11 +174,42 @@ impl BattleLoadTarget {
             Self::InstantAction { request, playlist_index } => {
                 let battle = request.battle_at(*playlist_index);
                 let era = battle.era.or(request.era.as_deref()).unwrap_or("cw");
-                format!("instant action {}/{}:{era}:{}", battle.family.as_str(), battle.map, battle.mode)
+                let name = format!("instant action {}/{}:{era}:{}", battle.family.as_str(), battle.map, battle.mode);
+                match request.playlist.as_ref() {
+                    Some(list) if list.entries.len() > 1 => {
+                        format!("{name} (round {} of {})", playlist_index + 1, list.entries.len())
+                    }
+                    _ => name,
+                }
             }
             Self::Replay(target) => format!("replay {}/{}", target.family.as_str(), target.map),
             Self::Online { .. } => "online join".into(),
         }
+    }
+
+    /// Only skip a missing mission in this run. Removing one entry on every
+    /// failure also bounds the work when the whole list is unavailable.
+    fn after_missing_mission(&self, error: &str) -> Option<BattleRequest> {
+        let Self::InstantAction { request, playlist_index } = self else { return None };
+        let list = request.playlist.as_ref()?;
+        let battle = request.battle_at(*playlist_index);
+        if list.entries.len() < 2 || *playlist_index >= list.entries.len()
+            || battle.family != bfe_family::GameFamily::Swbf2
+        {
+            return None;
+        }
+        let era = battle.era.unwrap_or("cw");
+        let path = format!("maps/{}/scripts/{era}-{}.json", battle.map, battle.mode);
+        if error.strip_prefix("Content: prepared mission scripts: missing mission manifest ")? != path {
+            return None;
+        }
+        let mut entries = list.entries.clone();
+        entries.remove(*playlist_index);
+        // The following battle now occupies this index. The last wraps to zero.
+        let mut next = BattleRequest::from_rotation(None, None, entries, *playlist_index as isize, list.random).ok()?;
+        next.ai = request.ai.clone();
+        next.seed = request.seed;
+        Some(next)
     }
 
     /// Returns the map identifier (`"nab2"`, `"tat1"`, `"bes1"`, etc.) for the battle being loaded.
@@ -1891,6 +1922,29 @@ impl StandaloneWindowApp {
                 open_page(url);
             }
         }
+    }
+
+    fn load_playlist_round(&mut self, request: BattleRequest) {
+        let playlist_index = request.playlist.as_ref().map_or(0, |p| p.round);
+        let planned = request.battle_at(playlist_index);
+        if let Err(refused) = instant::check(planned) {
+            self.leave_failed_battle(false, refused.to_string());
+            return;
+        }
+        if let Some(shell) = &mut self.shell {
+            if let Err(message) = shell.prepare_instant_loading(planned, &self.audio_router) {
+                self.leave_failed_battle(false, message);
+                return;
+            }
+        }
+        self.state = AppState::BattleLoading {
+            target: BattleLoadTarget::InstantAction {
+                request,
+                playlist_index,
+            },
+            frames_drawn: 0,
+            work: Box::default(),
+        };
     }
 
     /// Disconnects the live battle audio stream and re-installs a [`ShellAudioMixer`]
@@ -4253,7 +4307,10 @@ impl StandaloneWindowApp {
                             pace,
                             move || context.gl(),
                         )
-                    }).map_err(|error| (error, target.log_label()));
+                    }).map_err(|error| {
+                        let next = target.after_missing_mission(&error);
+                        (error, target.log_label(), next)
+                    });
                     let mut handover = None;
                     let drawing = Instant::now();
                     let frame = if let Some(shell) = self.shell.as_mut().filter(|_| result.is_ok()) {
@@ -4311,7 +4368,7 @@ impl StandaloneWindowApp {
                             }
                         }
                     }
-                    if let Err((error, what)) = result {
+                    if let Err((error, what, next)) = result {
                         // A battle whose sound files are damaged says so in plain words, by whether the start-up
                         // sound step is still repairing them or what would let it; the error itself goes to the log.
                         let plain = sound_repair::for_failure(
@@ -4327,9 +4384,13 @@ impl StandaloneWindowApp {
                             });
                         }
                         eprintln!("battle admission failed: {error}");
-                        self.restore_shell_audio(&root);
+                        if next.is_none() {
+                            self.restore_shell_audio(&root);
+                        }
                         if let Some(shell) = &mut self.shell {
-                            shell.app.return_to_battle_menu(error_screen);
+                            if next.is_none() {
+                                shell.app.return_to_battle_menu(error_screen);
+                            }
                             // A server that refused the password: its prompt again, saying why.
                             let asked = joined.as_ref().is_some_and(|launch| shell.app.password_refused(launch, &error));
                             if !asked {
@@ -4346,6 +4407,11 @@ impl StandaloneWindowApp {
                                     &self.gpu_driver,
                                     &logged,
                                 );
+                                if let Some(request) = next {
+                                    eprintln!("skipping {what}: {error}");
+                                    self.load_playlist_round(request);
+                                    return Ok(());
+                                }
                                 // Damaged sound files say so in plain words. A battle that stopped while
                                 // loading is named with what happened, never as one this version does not
                                 // play (it does) and never in the loader's or the driver's own text.
@@ -4633,28 +4699,7 @@ impl StandaloneWindowApp {
                         match t {
                             // nextUrl wraps and optionally reshuffles
                             // an Instant Action playlist; quitting is a separate menu action.
-                            BattleTransition::NextPlaylistBattle { request } => {
-                                let playlist_index = request.playlist.as_ref().map_or(0, |p| p.round);
-                                let planned = request.battle_at(playlist_index);
-                                if let Err(refused) = instant::check(planned) {
-                                    self.leave_failed_battle(false, refused.to_string());
-                                    return Ok(());
-                                }
-                                if let Some(shell) = &mut self.shell {
-                                    if let Err(message) = shell.prepare_instant_loading(planned, &self.audio_router) {
-                                        self.leave_failed_battle(false, message);
-                                        return Ok(());
-                                    }
-                                }
-                                self.state = AppState::BattleLoading {
-                                    target: BattleLoadTarget::InstantAction {
-                                        request,
-                                        playlist_index,
-                                    },
-                                    frames_drawn: 0,
-                                    work: Box::default(),
-                                };
-                            }
+                            BattleTransition::NextPlaylistBattle { request } => self.load_playlist_round(request),
                             // When the player confirms `RESTART MISSION` in the Escape pause menu,
                             // re-enter `AppState::BattleLoading` for the same `playlist_index` so
                             // `BattleController::prepare_instant_action` re-admits the mission from tick 0.
@@ -4950,8 +4995,31 @@ mod preparing_help_tests {
         let report = Report { log_places: vec![dir.path().to_owned()], ..Default::default() };
         let prepared = prepare(&report, &Scrubber::default(), "");
         let (_, log) = prepared.fields.iter().find(|(name, _)| name == "log battle-errors.log").unwrap();
-        assert!(log.contains("instant action swbf2/cor1:gcw:ctf"), "{log}");
+        assert!(log.contains("instant action swbf2/cor1:gcw:ctf (round 2 of 2)"), "{log}");
         assert!(log.contains("error: Content: prepared mission scripts: missing mission manifest maps/cor1/scripts/gcw-ctf.json"), "{log}");
+    }
+
+    #[test]
+    fn a_missing_mission_skips_only_that_entry_and_cannot_loop() {
+        use bfe_shell::launch::parse_rotation;
+        let entries = parse_rotation(Some("swbf2/geo1:cw:con,swbf2/cor1:gcw:ctf,swbf2/geo1:gcw:con"));
+        let mut request = BattleRequest::from_rotation(None, None, entries, 1, false).unwrap();
+        request.seed = Some(37);
+        let target = BattleLoadTarget::InstantAction { request, playlist_index: 1 };
+        let missing = "Content: prepared mission scripts: missing mission manifest maps/cor1/scripts/gcw-ctf.json";
+        assert!(target.after_missing_mission("battle admission worker stopped").is_none());
+        assert!(target.after_missing_mission(&missing.replace("missing", "invalid")).is_none());
+        assert!(target.after_missing_mission(&missing.replace("gcw", "cw")).is_none());
+        let next = target.after_missing_mission(missing).unwrap();
+        assert_eq!(next.format_prefixed(), "swbf2/geo1:gcw:con");
+        assert_eq!(next.seed, Some(37));
+        let target = BattleLoadTarget::InstantAction { request: next, playlist_index: 1 };
+        let missing = "Content: prepared mission scripts: missing mission manifest maps/geo1/scripts/gcw-con.json";
+        let last = target.after_missing_mission(missing).unwrap();
+        assert_eq!(last.format_prefixed(), "swbf2/geo1:cw:con");
+        assert_eq!(last.playlist.as_ref().unwrap().round, 0);
+        let target = BattleLoadTarget::InstantAction { request: last, playlist_index: 0 };
+        assert!(target.after_missing_mission(&missing.replace("gcw", "cw")).is_none());
     }
 
     /// OPEN LOG FOLDER starts the system's own file browser on the logs folder.
