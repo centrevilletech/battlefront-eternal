@@ -17,10 +17,27 @@ You need the pinned Rust toolchain (`1.99.0`, installed automatically by
 (see [CONTRIBUTING.md](../CONTRIBUTING.md#preparing-your-own-game-copy-for-testing)
 for `BFE_FAMILY=swbf2` commands alongside the 2004 examples below).
 
+For a quick check from the repository root, choose the binary first. An optional
+test name filters the cases in that binary. These examples need no game files.
+
 ```bash
-cd rust
-cargo test --locked                        # unit tests; no game files needed
-cd ..
+python3 build/ci/focus.py --lib sim configured_limits_override_provisional_defaults
+python3 build/ci/focus.py --test bfe-client audio
+python3 build/ci/focus.py --ui menu_layout instant_action_shuffle_button_fits_and_answers
+```
+
+`--ui` enables the `game` feature of `bfe-ui`. Combine selectors to run checks in
+order, for example `python3 build/ci/focus.py --lib sim wire:: --test bfe-client audio`.
+The command reports build and test times separately and stops on the first
+failure or if no tests run for a selection.
+
+Use `bash build/ci/quick.sh` for the pre-push checks. To run the full workspace
+suite, run `cargo test --locked` from `rust/`. A test name alone still makes Cargo
+build unrelated test binaries.
+
+To launch the game with an extracted map, run the following from the repository root.
+
+```bash
 python3 tools/extract.py bes2              # one map, read from your copy of the game
 python3 tools/zero_shell.py --catalog      # Instant Action's map catalog (shell.json)
 cargo run --manifest-path rust/Cargo.toml --release --locked -p bfe-client
