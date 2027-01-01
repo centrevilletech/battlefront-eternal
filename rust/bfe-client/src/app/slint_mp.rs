@@ -310,7 +310,7 @@ pub(super) fn setting_row(control: &match_pages::Control, values: &match_pages::
         match_pages::Kind::Choice(_) => (false, 0.0),
     };
     SettingRow {
-        label: Some("Hero unlock time").filter(|_| control.id == "heroAtTime")
+        label: (control.id == "heroAtTime").then_some("Hero unlock time")
             .and_then(|label| bfe_render::hud_model2::language::active().lookup(label))
             .unwrap_or_else(|| caption(control.label)).into(),
         value: told(&match_pages::shown(values, control.id)).into(),

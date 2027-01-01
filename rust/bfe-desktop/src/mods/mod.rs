@@ -5367,7 +5367,7 @@ echo '@@{"event":"finished"}'
         put_record(&ctx, "big", serde_json::json!({"game": "swbf2", "installedAt": "2026-12-29", "addonDirs": ["QQ1"], "kinds": ["map"]}));
         ctx.free_for_tests = gb(2.0);
         let refused = ctx.prepare_mod("big", &CancelToken::new(), |_| panic!("nothing starts")).unwrap_err();
-        assert!(refused.contains("About 2.6 GB is needed") && refused.ends_with("then choose PREPARE."), "{refused}");
+        assert!(refused.contains("About 2.6 GB is needed") && refused.ends_with("then choose PREPARE again."), "{refused}");
         let work = dir.join("prepared").join(format!("{}.work", ctx.current_generation(GameFamily::Swbf2)));
         hollow(&work.join("earlier"), GB - 1000);
         assert!(ctx.prepare_needs(&read_mod_record(&dir).unwrap()).unwrap().text().starts_with("About 1.6 GB of free disk space and 5 to 10 minutes."));
