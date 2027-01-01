@@ -130,17 +130,20 @@ fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
     Ok(())
 }
 
+/// How long the swap waits for another writer. A save on a slow or busy drive can take many
+/// seconds, and giving up here puts off a whole preparation.
+const LOCK_WAIT: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 30 });
+
 /// Serialized with the tools' save, across the swap and the whole handover. The lock is outside
 /// the folders being renamed. A read-only cache cannot participate in a handover.
 pub(crate) fn lock(records: &Path) -> io::Result<fs::File> {
     fs::create_dir_all(records)?;
     let file = fs::OpenOptions::new().create(true).truncate(false).write(true).read(true).open(records.with_file_name("sound.lock"))?;
     let start = Instant::now();
-    let wait = Duration::from_secs(3);
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(file),
-            Err(fs::TryLockError::WouldBlock) if start.elapsed() < wait => std::thread::sleep(Duration::from_millis(20)),
+            Err(fs::TryLockError::WouldBlock) if start.elapsed() < LOCK_WAIT => std::thread::sleep(Duration::from_millis(20)),
             Err(fs::TryLockError::WouldBlock) => return Err(io::ErrorKind::TimedOut.into()),
             Err(fs::TryLockError::Error(error)) => return Err(error),
         }
