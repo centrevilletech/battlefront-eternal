@@ -316,7 +316,6 @@ pub(super) fn panel_rect(shell: &ShellHost) -> Option<[f64; 4]> {
 pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels) {
     let theme = root.global::<super::slint_ui::Theme>();
     let language = bfe_render::hud_model2::language::active().code();
-    let german = language == "de";
     if theme.get_text_language().as_str() != language {
         theme.set_text_language(language.into());
     }

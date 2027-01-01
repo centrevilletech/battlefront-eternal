@@ -776,7 +776,7 @@ fn replace_whole_word_gog(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{action_row_breaks, replace_whole_word_gog, text_language};
+    use super::{action_row_breaks, replace_whole_word_gog, text_language, uppercase};
 
     #[test]
     fn preserves_uppercase_gog_in_title_case() {

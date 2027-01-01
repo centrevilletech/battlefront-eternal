@@ -2710,7 +2710,7 @@ mod tests {
     fn the_first_starts_sentences_are_in_both_other_languages() {
         let tables = [include_str!("catalogue-fr.json"), include_str!("catalogue-de.json")]
             .map(|text| serde_json::from_str::<Value>(text).unwrap());
-        let mut said = vec![UPDATING_TITLE, PREPARING_TITLE, super::super::sound_stage::LEFT_OUT, super::super::sound_stage::LEFT_OUT_SLOW];
+        let mut said = vec!["UPDATING {game}", "PREPARING {game}", super::super::sound_stage::LEFT_OUT, super::super::sound_stage::LEFT_OUT_SLOW];
         said.extend([(true, true), (true, false), (false, true), (false, false)].map(|(second, sound)| still_to_come(second, sound)));
         let mut setup = Setup::missing(false);
         for (first, sound, resume) in [(true, true, false), (false, true, false), (false, false, false), (false, true, true)] {
