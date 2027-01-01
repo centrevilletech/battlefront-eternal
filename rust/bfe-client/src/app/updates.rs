@@ -1029,7 +1029,9 @@ mod tests {
 
     #[test]
     fn whats_new_update_notice_and_options_group_new_and_bug_fixes() {
-        let mut ui = UpdateUi::start(Path::new(""), true, true);
+        // Showing the panel writes a record. Keep it out of the package Cargo watches.
+        let user_data = tempfile::tempdir().unwrap();
+        let mut ui = UpdateUi::start(user_data.path(), true, true);
         ui.status.running = "0.1.0-preview.404".into();
         ui.status.target = "0.1.0-preview.405".into();
         ui.status.phase = Phase::Ready;
@@ -1042,6 +1044,9 @@ mod tests {
 
         // First dialog_due shows What's new with grouped sections.
         let popup = ui.dialog_due(true).expect("whats-new popup");
+        let record = std::fs::read(user_data.path().join(SHOWN_FILE)).unwrap();
+        let shown: serde_json::Value = serde_json::from_slice(&record).unwrap();
+        assert_eq!(shown["shown"], ui.status.running.as_str());
         match popup {
             PopupState::Choice { kind, notes: Some(notes), buttons, selected, .. } => {
                 assert_eq!(kind, WHATS_NEW);
