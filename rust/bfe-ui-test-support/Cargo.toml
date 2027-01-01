@@ -1,0 +1,11 @@
+[package]
+name = "bfe-ui-test-support"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+description = "Page drawing and picture comparison for the UI layout tests."
+
+[dependencies]
+slint.workspace = true
+i-slint-renderer-software.workspace = true

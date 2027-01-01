@@ -10,6 +10,7 @@ use bfe_ui::{
     BattleModel, BattlePauseActionModel, BoardPlan, GameUi, HostLine, IaModel, ListEntry,
     ManageModel, MpModel, PickTick, Stats2Column, Stats2Model, Stats2Rect, Stats2Team, Theme,
 };
+use bfe_ui_test_support::{diff_bounds, diff_bounds_edge, diff_bounds_in};
 use i_slint_renderer_software::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{self, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{Color, ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, Rgb8Pixel, SharedString, VecModel};
@@ -184,12 +185,7 @@ impl Stage {
     }
 
     fn render(&self, w: u32, h: u32) -> Vec<Rgb8Pixel> {
-        let mut pixels = vec![Rgb8Pixel::default(); (w * h) as usize];
-        self.window.request_redraw();
-        assert!(self.window.draw_if_needed(|renderer| {
-            renderer.render(&mut pixels, w as usize);
-        }));
-        pixels
+        bfe_ui_test_support::render(&self.window, w, h)
     }
 }
 
@@ -201,82 +197,6 @@ fn save_ppm(name: &str, w: u32, h: u32, pixels: &[Rgb8Pixel]) {
         bytes.extend(pixels.iter().flat_map(|p| [p.r, p.g, p.b]));
         std::fs::write(path.join(format!("{name}.ppm")), bytes).unwrap();
     }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Rect {
-    min_x: u32,
-    min_y: u32,
-    max_x: u32,
-    max_y: u32,
-}
-
-fn diff_bounds(a: &[Rgb8Pixel], b: &[Rgb8Pixel], w: u32) -> Option<Rect> {
-    let mut min_x = u32::MAX;
-    let mut min_y = u32::MAX;
-    let mut max_x = 0u32;
-    let mut max_y = 0u32;
-    let mut found = false;
-    for (i, (p, q)) in a.iter().zip(b).enumerate() {
-        if p != q {
-            let x = i as u32 % w;
-            let y = i as u32 / w;
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x);
-            max_y = max_y.max(y);
-            found = true;
-        }
-    }
-    found.then_some(Rect { min_x, min_y, max_x, max_y })
-}
-
-fn diff_bounds_edge(a: &[Rgb8Pixel], b: &[Rgb8Pixel], w: u32, max_x: u32) -> Option<Rect> {
-    let h = (a.len() as u32) / w;
-    let x_end = max_x.min(w);
-    let mut min_x = u32::MAX;
-    let mut min_y = u32::MAX;
-    let mut max_x_seen = 0u32;
-    let mut max_y = 0u32;
-    let mut found = false;
-    for y in 0..h {
-        let row = (y * w) as usize;
-        for x in 0..x_end {
-            let p = a[row + x as usize];
-            let q = b[row + x as usize];
-            if p != q {
-                min_x = min_x.min(x);
-                min_y = min_y.min(y);
-                max_x_seen = max_x_seen.max(x);
-                max_y = max_y.max(y);
-                found = true;
-            }
-        }
-    }
-    found.then_some(Rect { min_x, min_y, max_x: max_x_seen, max_y })
-}
-
-fn diff_bounds_in(a: &[Rgb8Pixel], b: &[Rgb8Pixel], w: u32, y_min: u32, y_max: u32) -> Option<Rect> {
-    let mut min_x = u32::MAX;
-    let mut min_y = u32::MAX;
-    let mut max_x = 0u32;
-    let mut max_y = 0u32;
-    let mut found = false;
-    for (i, (p, q)) in a.iter().zip(b).enumerate() {
-        if p != q {
-            let y = i as u32 / w;
-            if y < y_min || y > y_max {
-                continue;
-            }
-            let x = i as u32 % w;
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x);
-            max_y = max_y.max(y);
-            found = true;
-        }
-    }
-    found.then_some(Rect { min_x, min_y, max_x, max_y })
 }
 
 fn lang_tag(lang: u8) -> &'static str {

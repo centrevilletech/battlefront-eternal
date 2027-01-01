@@ -159,12 +159,7 @@ impl Stage {
             platform::update_timers_and_animations();
         }
         let (w, h, _) = self.size.get();
-        let mut pixels = vec![Rgb8Pixel::default(); (w * h) as usize];
-        self.window.request_redraw();
-        self.window.draw_if_needed(|renderer| {
-            renderer.render(&mut pixels, w as usize);
-        });
-        pixels
+        bfe_ui_test_support::render(&self.window, w, h)
     }
 
     fn save(&self, name: &str, pixels: &[Rgb8Pixel]) {
@@ -181,16 +176,13 @@ impl Stage {
     /// Where two pictures differ, in logical pixels.
     fn changed(&self, a: &[Rgb8Pixel], b: &[Rgb8Pixel]) -> Option<Ink> {
         let (w, _, scale) = self.size.get();
-        let mut found: Option<[u32; 4]> = None;
-        for (i, _) in a.iter().zip(b).enumerate().filter(|(_, (p, q))| p != q) {
-            let (x, y) = (i as u32 % w, i as u32 / w);
-            if self.left_half.get() && x >= w / 2 {
-                continue;
-            }
-            let [l, t, r, d] = found.unwrap_or([x, y, x, y]);
-            found = Some([l.min(x), t.min(y), r.max(x), d.max(y)]);
-        }
-        found.map(|[l, t, r, d]| Ink { left: l as f32 / scale, top: t as f32 / scale, right: (r + 1) as f32 / scale, bottom: (d + 1) as f32 / scale })
+        let columns = if self.left_half.get() { w / 2 } else { w };
+        bfe_ui_test_support::diff_bounds_edge(a, b, w, columns).map(|rect| Ink {
+            left: rect.min_x as f32 / scale,
+            top: rect.min_y as f32 / scale,
+            right: (rect.max_x + 1) as f32 / scale,
+            bottom: (rect.max_y + 1) as f32 / scale,
+        })
     }
 
     fn with_word(&self, key: &str, text: &str) -> Vec<Rgb8Pixel> {

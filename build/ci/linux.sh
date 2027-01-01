@@ -71,6 +71,7 @@ wave_crates=(
   bfe-wide
   bfe-text
   bfe-ui
+  bfe-ui-test-support
   bfe-interface
   bfe-shell
   bfe-video
