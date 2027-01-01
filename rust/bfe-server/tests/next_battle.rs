@@ -192,9 +192,34 @@ fn until<T>(seconds: u32, players: &mut [&mut Player], service: &Service, what: 
     loop {
         for player in players.iter_mut() { player.turn(); }
         if let Some(value) = step(players) { return value; }
-        assert!(start.elapsed() < Duration::from_secs(seconds.into()), "{what}: not within {seconds} s\n{}", service.log());
+        assert!(start.elapsed() < Duration::from_secs(seconds.into()), "{what}: not within {seconds} s\n{}\n{}", service.log(), timeline(players, start));
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// What each player was told about the vote and the next battle, and when (ms from `from`).
+fn timeline(players: &[&mut Player], from: Instant) -> String {
+    let mut text = String::new();
+    for (index, player) in players.iter().enumerate() {
+        for (at, message) in &player.told {
+            let kind = message["type"].as_str().unwrap_or("");
+            if matches!(kind, "map-ballot" | "match" | "next-battle") {
+                let ms = at.checked_duration_since(from).map_or_else(|| format!("-{}", (from - *at).as_millis()), |d| d.as_millis().to_string());
+                let detail = match kind {
+                    "map-ballot" => {
+                        let vote = &message["vote"];
+                        format!("left {} set {} counts {}", vote["left"], vote["set"], vote["counts"])
+                    }
+                    "match" => format!("delayMs {}", message["delayMs"]),
+                    _ => format!("delayMs {} ready {}/{} counted {} pressed {} loading {}",
+                        message["delayMs"], message["ready"], message["players"],
+                        message["counted"], message["pressed"], message["loading"]),
+                };
+                text += &format!("player {index} at {ms} ms: {kind} {detail}\n");
+            }
+        }
+    }
+    text
 }
 
 /// Until the results of the battle `players` are in come up and tell all `count` of them apart; when they came.
