@@ -115,16 +115,31 @@ pub fn uppercase(text: &str) -> String {
 pub fn told(text: &str) -> String {
     let lang = language::active();
     if lang.code() == "en" || text.is_empty() { return text.to_owned(); }
-    type Seen = (usize, HashMap<String, String>);
+    #[derive(Default)]
+    struct Seen {
+        language: usize,
+        bytes: usize,
+        messages: HashMap<String, String>,
+    }
     thread_local!(static SEEN: RefCell<Seen> = RefCell::default());
-    SEEN.with_borrow_mut(|(index, seen)| {
-        if *index != lang.index() || seen.len() > 256 {
-            seen.clear();
-            *index = lang.index();
+    SEEN.with_borrow_mut(|seen| {
+        if seen.language != lang.index() {
+            seen.messages.clear();
+            seen.bytes = 0;
+            seen.language = lang.index();
         }
-        if let Some(known) = seen.get(text) { return known.clone(); }
+        if let Some(known) = seen.messages.get(text) { return known.clone(); }
         let out = told_in(lang, text);
-        if text.len() <= 4096 { seen.insert(text.to_owned(), out.clone()); }
+        // Keep long lists of short labels warm without retaining large diagnostics.
+        let size = text.len() + out.len();
+        if size <= 8192 {
+            if seen.messages.len() >= 1024 || seen.bytes + size > 256 * 1024 {
+                seen.messages.clear();
+                seen.bytes = 0;
+            }
+            seen.bytes += size;
+            seen.messages.insert(text.to_owned(), out.clone());
+        }
         out
     })
 }
@@ -246,9 +261,10 @@ fn recognised(lang: Language, text: &str, depth: usize) -> Option<String> {
             return lang.lookup(key).map(str::to_owned);
         }
     }
-    let (key, values) = patterns(lang).iter().find_map(|&(pattern, key)| {
-        if multiline && !pattern.contains('\n') || fields && !pattern.contains(" · ") { return None; }
-        Some((key, values_of(pattern, text)?))
+    let (key, values) = patterns(lang).iter().find_map(|p| {
+        if !text.starts_with(p.prefix) || !text.ends_with(p.suffix) { return None; }
+        if multiline && !p.pattern.contains('\n') || fields && !p.pattern.contains(" · ") { return None; }
+        Some((p.key, values_of(p.pattern, text)?))
     })?;
     let spoken: Vec<(&str, String)> = values.into_iter().map(|(name, value)| {
         let shown = if depth < 3 && SPOKEN.contains(&name) { spoken(lang, value, depth + 1) } else { value.to_owned() };
@@ -280,7 +296,12 @@ fn fixed(pattern: &str) -> usize {
 
 /// Borrow keys from the selected dictionary. Try the most specific first, in stable
 /// order even when several keys have the same number of fixed letters.
-type Pattern = (&'static str, &'static str);
+struct Pattern {
+    pattern: &'static str,
+    key: &'static str,
+    prefix: &'static str,
+    suffix: &'static str,
+}
 
 fn patterns(lang: Language) -> &'static [Pattern] {
     static TABLES: [OnceLock<Vec<Pattern>>; language::ALL.len()] = [const { OnceLock::new() }; language::ALL.len()];
@@ -291,7 +312,12 @@ fn patterns(lang: Language) -> &'static [Pattern] {
                 || NUMBERS.iter().any(|name| key.contains(&format!("{{{name}}}"))))
             .map(|key| (key, key)).chain(WRITTEN).collect();
         keys.sort_by_cached_key(|&(pattern, key)| (std::cmp::Reverse((fixed(pattern), pattern.len())), pattern, key));
-        keys
+        keys.into_iter().map(|(pattern, key)| Pattern {
+            pattern,
+            key,
+            prefix: pattern.split_once('{').unwrap().0,
+            suffix: pattern.rsplit_once('}').map_or("", |(_, suffix)| suffix),
+        }).collect()
     })
 }
 
