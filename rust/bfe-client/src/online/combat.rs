@@ -3,6 +3,7 @@
 //! automatic rounds keep their own visual lives without an authoritative World.
 pub mod swbf2;
 mod jets;
+mod ride;
 use jets::{Attachment, JetEffects};
 #[cfg(test)]
 pub(super) use jets::wing_frames;
@@ -283,11 +284,15 @@ struct Rocket {
     anchor_pos: [f64; 3],
     anchor_vel: [f64; 3],
     last_pos: [f64; 3],
+    // Previous authoritative sample `(server_age, velocity)` and whether the
+    // grenade is riding a moving carrier (no ballistic gravity or static clip).
+    prev_server: Option<(f64, [f64; 3])>,
+    carried: bool,
 }
 impl Rocket {
     fn sample_at(&self, now: f64, world: &GrenadeWorld) -> ([f64; 3], [f64; 3], [f64; 4], f64) {
         let (mut position, mut velocity, quaternion, life) = self.projected(now);
-        if self.launcher.grenade {
+        if self.launcher.grenade && !self.carried {
             // Sweep after easing, including flight before the first server sample.
             world.clip(self.last_pos, &mut position, &mut velocity);
         }
@@ -305,6 +310,9 @@ impl Rocket {
                 .sqrt();
             let (base_pos, velocity) = if speed < 0.25 {
                 (self.anchor_pos, [0.; 3])
+            } else if self.carried {
+                let pos = std::array::from_fn(|i| self.anchor_pos[i] + self.anchor_vel[i] * dt);
+                (pos, self.anchor_vel)
             } else {
                 let pos = std::array::from_fn(|i| {
                     self.anchor_pos[i] + self.anchor_vel[i] * dt
@@ -346,6 +354,20 @@ impl Rocket {
         world: &GrenadeWorld,
     ) {
         let (drawn_pos, _, _, _) = self.sample_at(now, world);
+        if let Some((prev_age, prev_vel)) = self.prev_server {
+            let dt_s = server_age - prev_age;
+            if dt_s > 1e-4 && self.launcher.fall > 0. {
+                let dvy = velocity[1] - prev_vel[1];
+                let expected_drop = -self.launcher.fall * dt_s;
+                let falling = (dvy - expected_drop).abs() <= 0.4 * self.launcher.fall * dt_s;
+                if falling {
+                    self.carried = false;
+                } else if dvy > 0.5 * expected_drop && dvy.abs() < 2.0 {
+                    self.carried = true;
+                }
+            }
+        }
+        self.prev_server = Some((server_age, velocity));
         let speed = (velocity[0] * velocity[0] + velocity[1] * velocity[1] + velocity[2] * velocity[2]).sqrt();
         let ahead = if speed < 0.25 {
             0.
@@ -354,18 +376,22 @@ impl Rocket {
         };
         let mut target_pos = std::array::from_fn(|i| {
             position[i] + velocity[i] * ahead
-                - if i == 1 { 0.5 * self.launcher.fall * ahead * ahead } else { 0. }
+                - if !self.carried && i == 1 { 0.5 * self.launcher.fall * ahead * ahead } else { 0. }
         });
         let mut target_vel = if speed < 0.25 {
             [0.; 3]
+        } else if self.carried {
+            velocity
         } else {
             std::array::from_fn(|i| {
                 velocity[i] - if i == 1 { self.launcher.fall * ahead } else { 0. }
             })
         };
-        // The link delay alone can carry a falling grenade past a floor.
-        // Keep the anchor above it before computing the smoothing offset.
-        world.clip(position, &mut target_pos, &mut target_vel);
+        if !self.carried {
+            // The link delay alone can carry a falling grenade past a floor.
+            // Keep the anchor above it before computing the smoothing offset.
+            world.clip(position, &mut target_pos, &mut target_vel);
+        }
         self.anchored = true;
         self.anchor_time = now;
         self.anchor_pos = target_pos;
@@ -489,6 +515,7 @@ pub struct Combat {
     launchers: Vec<Vec<Option<Launcher>>>,
     rockets: Vec<Rocket>,
     grenade_world: GrenadeWorld,
+    riders: ride::Riders,
     // Where and at which tick a round drawn ahead ended, and its lead: the blast
     // record beside its end is shown as early.
     own_ends: Vec<(f64, f64, [f64; 3])>,
@@ -1396,6 +1423,7 @@ impl Combat {
             launchers,
             rockets: Vec::with_capacity(ROCKETS),
             grenade_world: GrenadeWorld { collision, world },
+            riders: ride::Riders::new(limits::NET_SLOTS),
             own_ends: Vec::with_capacity(ROCKETS),
             trace: std::env::var_os("BFE_HUD_TRACE").is_some(),
             names: std::iter::once(String::new()).chain(defs.registry.definitions().map(|(name, _)| name.clone())).collect(),
@@ -1714,6 +1742,8 @@ impl Combat {
             anchor_pos: origin,
             anchor_vel: [0.; 3],
             last_pos: origin,
+            prev_server: None,
+            carried: false,
         });
         if self.trace {
             eprintln!("ord: rocket key={} def={} wall={:.1} at={origin:.3?} dir={:.4?}", key.0, self.names[launcher.definition], wall(), [direction.x, direction.y, direction.z]);
@@ -1811,6 +1841,7 @@ impl Combat {
         x[n::SCHEMA] = 7.;
         x[n::TICK] = self.tick;
         self.net_bound.remove(&r.key);
+        self.riders.forget(r.slot);
         self.net[r.slot].expiry = self.tick;
         net_count + 1
     }
@@ -1836,6 +1867,42 @@ impl Combat {
     pub fn end_glow(&mut self, handle: u32) {
         self.effects.kill(handle);
     }
+    /// Locks sticky grenades that travel rigidly with a hull onto that hull's
+    /// drawn frame (ride.rs) so both the thrower and observers see them ride
+    /// moving and turning hulls without lag or gravity sag. Call after `draw`
+    /// and before `append`.
+    pub fn ride(&mut self, receiver: &Receiver, hulls: &super::hulls::Hulls, dt: f64) {
+        let three = |row: &[f64], at: usize| [row[at], row[at + 1], row[at + 2]];
+        self.riders.begin();
+        for field in receiver.publications.iter().filter(|f| f.row[wire::KIND] == wk::MOUNT as f64) {
+            let row = &field.row;
+            self.riders.lean((row[wire::ID] as u32, row[wire::GENERATION] as u32), row[wire::TILT], row[wire::MOUNT_ROLL]);
+        }
+        for row in receiver.active().filter(|r| r[wire::KIND] == wk::VEHICLE as f64) {
+            let key = (row[wire::ID] as u32, row[wire::GENERATION] as u32);
+            let Some(flying) = hulls.flies(key) else { continue };
+            let turn = [row[wire::QUATERNION], row[wire::QUATERNION + 1], row[wire::QUATERNION + 2], row[wire::QUATERNION + 3]];
+            self.riders.hull(key, row[wire::TICK], three(row, wire::POSITION), turn, flying);
+        }
+        self.riders.settle(|key, point, reach| hulls.touches(key, point, reach));
+        for (slot, net) in self.net.iter_mut().enumerate() {
+            if !net.active || !net.shown {
+                continue;
+            }
+            if let Some((pos, quat, riding)) = self.riders.draw(slot, &mut net.matrix, dt, |key| hulls.drawn(key)) {
+                if let Some(trail) = net.trail {
+                    self.effects.sync(trail, pos, Some(quat), None);
+                }
+                if let Some(rocket) = self.rockets.iter_mut().find(|r| r.slot == slot) {
+                    rocket.last_pos = pos;
+                    if riding {
+                        rocket.carried = true;
+                    }
+                }
+            }
+        }
+    }
+
     pub fn find_effect_group(&self, name: &str) -> Option<usize> {
         lookup_effect_swbf2(&self.effect_names, name)
     }
@@ -2018,6 +2085,7 @@ impl Combat {
             self.bolts.fill(Bolt::default());
             self.top = 0;
             self.net_bound.clear();
+            self.riders.reset();
             self.net_free.clear();
             self.net_free.extend((0..limits::NET_SLOTS).rev());
             // A trail emits until it is stopped: none outlives its round.
@@ -2120,6 +2188,7 @@ impl Combat {
                         if let Some(at) = drawn {
                             let r = self.rockets.swap_remove(at);
                             self.net_bound.remove(&r.key);
+                            self.riders.forget(r.slot);
                             self.net[r.slot].expiry = tick;
                             if self.own_ends.len() < ROCKETS {
                                 self.own_ends.push((stamp, stamp - tick, position));
@@ -2350,6 +2419,7 @@ impl Combat {
                             let launch_tick = u32::from_le_bytes(bytes[21..25].try_into().unwrap()) as f64;
                             let was_unmatched = self.rockets[at].world.is_none();
                             let server_age = (stamp - launch_tick).max(0.) / 60.;
+                            self.riders.grenade(self.rockets[at].slot, key, stamp, position, quaternion);
                             self.rockets[at].reconcile_grenade(self.clock, server_age, position, velocity, quaternion, &self.grenade_world);
                             if was_unmatched && self.trace {
                                 let r = &self.rockets[at];
@@ -2423,6 +2493,11 @@ impl Combat {
                     }
                     for i in 0..4 {
                         x[n::QUATERNION + i] = scalar(49 + i * 4);
+                    }
+                    if bytes[8] as u32 == nt::GRENADE {
+                        let pos = [x[n::POSITION], x[n::POSITION + 1], x[n::POSITION + 2]];
+                        let quat = [x[n::QUATERNION], x[n::QUATERNION + 1], x[n::QUATERNION + 2], x[n::QUATERNION + 3]];
+                        self.riders.grenade(slot, key, stamp, pos, quat);
                     }
                     x[n::LIFE] = scalar(77);
                     if self.trace {
@@ -2930,6 +3005,7 @@ impl Combat {
                     self.effects.stop(trail);
                 }
                 self.net_bound.remove(&(net.id, net.generation));
+                self.riders.forget(slot);
                 net.active = false;
                 net.shown = false;
                 self.net_free.push(slot);
@@ -3663,8 +3739,32 @@ mod tests {
             anchor_pos: [0., 1.5, 0.],
             anchor_vel: [0.; 3],
             last_pos: [0., 1.5, 0.],
+            prev_server: None,
+            carried: false,
         };
         (floor, grenade)
+    }
+
+    #[test]
+    fn carried_predicted_grenade_moves_without_gravity_sag_and_falls_on_detach() {
+        let (floor, mut grenade) = grenade_above_floor();
+        let q = grenade.quaternion;
+        // Two horizontal samples from a 15 m/s vehicle (constant vy = 0, no -g*dt drop).
+        grenade.reconcile_grenade(10.10, 0.10, [0., 1.2, 0.], [15., 0., 0.], q, &floor);
+        grenade.reconcile_grenade(10.15, 0.15, [0.75, 1.2, 0.], [15., 0., 0.], q, &floor);
+        assert!(grenade.carried, "constant horizontal velocity must mark grenade as carried");
+        grenade.offset = [0.; 3];
+        let (later_pos, later_vel, _, _) = grenade.sample_at(10.20, &floor);
+        assert!((later_pos[1] - 1.2).abs() < 1e-9, "no fake downward gravity sag: y={}", later_pos[1]);
+        assert!((later_pos[0] - 1.5).abs() < 1e-9);
+        assert_eq!(later_vel[1], 0.);
+
+        // Next sample accelerates downward at -g (vehicle destroyed, grenade detached).
+        grenade.reconcile_grenade(10.20, 0.20, [1.5, 1.18, 0.], [15., -0.49, 0.], q, &floor);
+        assert!(!grenade.carried, "ballistic fall must clear carried flag");
+        grenade.offset = [0.; 3];
+        let (fall_pos, fall_vel, _, _) = grenade.sample_at(10.25, &floor);
+        assert!(fall_pos[1] < 1.18 && fall_vel[1] < -0.49);
     }
 
     #[test]
