@@ -1384,21 +1384,22 @@ impl Ordnance {
                 break;
             }
         }
-        // Use the contact at the displayed tick. A later sample can already
-        // have let go, or still be waiting for its hull to come into view.
-        if n.kind == nt::GRENADE && a.end != a.position {
-            if let Some(at) = contact(a.end) {
-                self.net[slot as usize].shown = false;
-                let [x, y, z, w] = a.quaternion;
-                self.draw_net_view(&style, slot, &at, &at, &Quaternion::new(x, y, z, w), &a.velocity, n.flags);
-                return;
-            }
-        }
         let fraction = if b.tick > a.tick {
             max(0.0, min(1.0, (render_tick - a.tick) / (b.tick - a.tick)))
         } else {
             0.0
         };
+        let mut q = Quaternion::new(a.quaternion[0], a.quaternion[1], a.quaternion[2], a.quaternion[3]);
+        q.slerp(&Quaternion::new(b.quaternion[0], b.quaternion[1], b.quaternion[2], b.quaternion[3]), fraction);
+        // Use the contact at the displayed tick. A later sample can already
+        // have let go, or still be waiting for its hull to come into view.
+        if n.kind == nt::GRENADE && a.end != a.position {
+            if let Some(at) = contact(a.end) {
+                self.net[slot as usize].shown = false;
+                self.draw_net_view(&style, slot, &at, &at, &q, &a.velocity, n.flags);
+                return;
+            }
+        }
         let mut position = a.position;
         position.lerp(&b.position, fraction);
         let mut velocity = a.velocity;
@@ -1440,8 +1441,6 @@ impl Ordnance {
             self.smooth(slot, &mut position, &velocity, &path, tick, last.tick, a.changed || b.changed, render_tick >= n.samples[0].tick);
         }
         let previous = position;
-        let mut q = Quaternion::new(a.quaternion[0], a.quaternion[1], a.quaternion[2], a.quaternion[3]);
-        q.slerp(&Quaternion::new(b.quaternion[0], b.quaternion[1], b.quaternion[2], b.quaternion[3]), fraction);
         let mut end = a.end;
         end.lerp(&b.end, fraction);
         let mut direction = Vector3::default();
@@ -1583,7 +1582,8 @@ fn grenade_mesh_trail_and_light_ride_the_drawn_hull_until_release() {
         row[nc::EXPIRY_TICK] = 30.;
         row[nc::POSITION] = 5.;
         row[nc::END] = end;
-        row[nc::QUATERNION + 3] = 1.;
+        // The hull turns half round between the two samples.
+        row[nc::QUATERNION + 1 + 2 * (1 - i)] = 1.;
         row[nc::VELOCITY] = 6.;
     }
     ord.net_flush(2);
@@ -1599,6 +1599,10 @@ fn grenade_mesh_trail_and_light_ride_the_drawn_hull_until_release() {
         });
         assert_eq!(ord.header[hd::CALLS], 3.);
         let (rows, _) = ord.calls().as_chunks::<{ cl::STRIDE }>();
+        // A third of the way to the next sample, a third of its turn.
+        if tick == 11. {
+            assert!((rows[0][cl::D + 1] - 0.5).abs() < 1e-12);
+        }
         for (row, kind) in rows.iter().zip([ck::NET_MESH, ck::NET_TRAIL, ck::LIGHT]) {
             assert_eq!(row[cl::KIND], kind as f64);
             assert_eq!(&row[cl::A..cl::A + 3], &point);
