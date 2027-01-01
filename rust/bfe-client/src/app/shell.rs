@@ -3890,6 +3890,12 @@ impl ShellHost {
         }
         self.core.state.reset();
     }
+    /// Put our own faces behind a game's HUD fonts that this host draws.
+    pub fn complete_fonts(&self, fonts: &mut [Font]) {
+        for font in fonts {
+            font.complete(glyph_page::SHELL, HUD_WEIGHT, f64::from(self.size[1]) / 768.);
+        }
+    }
     pub fn upload_and_draw_batch(&mut self) {
         if let (Some(graphics), Some(images)) = (&self.native_menu, &mut self.native_images) {
             images.update_glyphs();

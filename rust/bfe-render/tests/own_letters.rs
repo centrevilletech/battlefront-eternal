@@ -54,9 +54,9 @@ fn a_word_keeps_to_one_face_in_a_language_the_font_cannot_write() {
         font.layout([0.; 2], &units(text), 0, 1., 1., 1., |g, _| out.push(g.page));
         out
     };
-    assert_eq!(pages("Łan 5"), [9, 4, 4, 4]);
+    assert_eq!(pages("Łan ma 5"), [9, 9, 9, 4, 4, 4]);
     bfe_text::set_language("pl");
-    assert_eq!(pages("Łan 5"), [9, 9, 9, 4]);
+    assert_eq!(pages("Łan ma 5"), [9, 9, 9, 9, 9, 4]);
     bfe_text::set_language("en");
 }
 

@@ -204,7 +204,6 @@ across the shipped native targets (`x86_64-unknown-linux-gnu`,
 | `foldhash` | `0.2.0` | Zlib | Orson Peters &lt;orsonpeters@gmail.com&gt; | <https://github.com/orlp/foldhash> |
 | `font-types` | `0.12.7` | MIT OR Apache-2.0 | The crate authors | <https://github.com/googlefonts/fontations> |
 | `fontdb` | `0.24.0` | MIT | Yevhenii Reizner &lt;razrfalcon@gmail.com&gt; | <https://github.com/RazrFalcon/fontdb> |
-| `fontdue` | `0.9.5` | MIT OR Apache-2.0 OR Zlib | Joe Cumbo &lt;mooman219@gmail.com&gt; | <https://github.com/mooman219/fontdue> |
 | `fontique` | `0.11.1` | Apache-2.0 OR MIT | The crate authors | <https://github.com/linebender/parley> |
 | `foreign-types` | `0.5.0` | MIT/Apache-2.0 | Steven Fackler &lt;sfackler@gmail.com&gt; | <https://github.com/sfackler/foreign-types> |
 | `foreign-types-macros` | `0.2.4` | MIT/Apache-2.0 | Steven Fackler &lt;sfackler@gmail.com&gt; | <https://github.com/sfackler/foreign-types> |

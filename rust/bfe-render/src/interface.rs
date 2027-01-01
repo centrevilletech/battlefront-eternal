@@ -363,6 +363,10 @@ impl Default for Font {
         Self { height: 18., glyphs: HashMap::new(), own: None }
     }
 }
+/// A letter of an alphabet, which joins its neighbours into a word; not Thai, Han or kana.
+fn letter(code: u16) -> bool {
+    matches!(code, 0x41..=0x5a | 0x61..=0x7a | 0xc0..=0xd6 | 0xd8..=0xf6 | 0xf8..=0x24f | 0x370..=0x52f | 0x1e00..=0x1fff)
+}
 impl Font {
     /// Add our face, as large as this font's capitals and on its baseline.
     pub fn complete(&mut self, page: u32, weight: u16, unit: f64) {
@@ -382,17 +386,23 @@ impl Font {
         self.own = Some(Own { page, weight, unit, em, baseline: bottom, narrow, tall });
     }
     /// The units our face draws together from `i`, when the letter there is not this font's:
-    /// it lacks the letter or the marks on it, or the letters of the display language. A
-    /// word never mixes the two faces.
+    /// it lacks the letter or the marks on it, another letter of the same word, or the letters
+    /// of the display language. A word never mixes the two faces.
     fn own(&self, text: &[u16], i: usize) -> Option<(Own, usize)> {
         let own = self.own?;
         let code = text[i];
         let count = bfe_text::cluster(text, i);
         let needed = bfe_text::needed_letter();
         let theirs = count == 1 && self.glyphs.contains_key(&code)
-            && (needed == 0 || self.glyphs.contains_key(&needed)
-                || !char::from_u32(u32::from(code)).is_some_and(char::is_alphabetic));
+            && (!letter(code) || (needed == 0 || self.glyphs.contains_key(&needed)) && self.spells(text, i));
         (!theirs).then_some((own, count))
+    }
+    /// Whether this font has every letter of the word around `i`. Its first 256 characters are
+    /// taken as read: only a letter beyond them is looked up.
+    fn spells(&self, text: &[u16], i: usize) -> bool {
+        let held = |&c: &u16| c < 0x100 || self.glyphs.contains_key(&c);
+        text[i..].iter().take_while(|&&c| letter(c)).all(held)
+            && text[..i].iter().rev().take_while(|&&c| letter(c)).all(held)
     }
     /// Whether the text's letter at `i` can be drawn, or belongs to the one before it.
     pub fn writes(&self, text: &[u16], i: usize) -> bool {

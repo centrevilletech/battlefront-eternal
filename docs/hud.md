@@ -12,9 +12,9 @@ The games' bitmap fonts hold ASCII and the Western European letters.
 `interface::Font::complete` puts our own typefaces behind one: Saira for the
 other Latin letters, Exo 2 for Cyrillic, Chakra Petch for Thai and Noto Sans CJK
 for Han, kana and Hangul. They take the height of the game's capitals, its
-baseline and, for Latin and Cyrillic, its width. A letter the game has keeps the
-game's picture, except in a language the font cannot write (Polish, Turkish):
-there whole words use one typeface. Names and chat may hold any of these scripts
+baseline and, for Latin and Cyrillic, its width. A word never mixes the two: one
+the game's font can spell keeps the game's pictures, except in a language that
+font cannot write (Polish, Turkish), where every word is in ours. Names and chat may hold any of these scripts
 in every language.
 
 `bfe-text` draws a glyph when a text first needs it, at the size it is shown,
