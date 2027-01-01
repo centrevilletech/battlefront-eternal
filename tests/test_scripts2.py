@@ -500,7 +500,9 @@ class ScriptChainTests(unittest.TestCase):
                              lambda stage, sublevel, session: (extract("enhance_audio.py", sublevel), None)),
                   mock.patch("zero_mission2.write_interface", side_effect=interface_files), mock.patch("prepare.maintain_sound"),
                   mock.patch("prepare.emit"), mock.patch("prepare.has_modules", return_value=True),
-                  mock.patch("prepare.ffmpeg_ok", return_value=True)):
+                  mock.patch("prepare.ffmpeg_ok", return_value=True),
+                  # The computer's own KTX2 encoder would add the textures step (tests/test_textures2.py).
+                  mock.patch.dict(os.environ, KTX2_ENCODER="off")):
                 recorder.return_value["calls"].append({"name": "ReadDataFile", "args": ["sound/loom.lvl;fabric"]})
 
                 def run(expect=0, **options):
@@ -925,6 +927,73 @@ class StopAndResumeTests(TwoMapPreparation):
         def before(root, receipt):
             (root / "audio/loomcw/sound.json").write_bytes(b'{"streams": [], "samples": {}}')
         self.assertEqual(self.resumed(("extract", "spool"), before=before), ["loom", "spool", "common"])
+
+
+class RecordingTests(TwoMapPreparation):
+    """The missions are recorded several at once; nothing but the time may show it."""
+
+    def test_recordings_keep_the_lists_order_and_its_first_failure(self):
+        import threading
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp)
+            put_file(game, "mission.lvl", ucfb(script("loomc_spin", body("loom")),
+                                                script("spoolc_spin", body("loom")), archive()))
+            jobs, later, fail = [1], threading.Event(), []
+
+            def manifest(map_id, script=None):
+                if map_id == "spool":
+                    later.set()
+                elif jobs[0] > 1:
+                    self.assertTrue(later.wait(10), "the second recording starts beside the first")
+                if fail:
+                    raise ValueError(f"{map_id} cannot be recorded")
+                return TwoMapPreparation.manifest(self, map_id, script)
+            namespace = SimpleNamespace
+            with (mock.patch.object(self, "manifest", side_effect=manifest),
+                  mock.patch(f"{__name__}.SimpleNamespace", lambda **args: namespace(**{**args, "jobs": jobs[0]}))):
+                self.prepare(game, game / "one")
+                jobs[0] = 2
+                later.clear()
+                self.prepare(game, game / "several")
+                receipts = [json.loads((game / name / ".prepare-swbf2.json").read_bytes()) for name in ("one", "several")]
+                self.assertEqual(list(receipts[0]["missionInputs"].items()), list(receipts[1]["missionInputs"].items()))
+                self.assertEqual(receipts[0]["outputs"], receipts[1]["outputs"])
+                fail.append(True)
+                later.clear()
+                self.prepare(game, game / "several", expect=1)
+            receipt = json.loads((game / "several/.prepare-swbf2.json").read_bytes())
+            self.assertEqual(receipt["failed"], ["map:loom"])
+            self.assertIn("loom cannot be recorded", receipt["failures"][0]["error"])
+
+
+    def test_a_recording_that_cannot_start_ends_those_that_did(self):
+        import zero_mission2
+        pools = []
+
+        class Pool(zero_mission2.ThreadPoolExecutor):
+            def __init__(self, *args):
+                super().__init__(*args)
+                self.started, self.ended = 0, None
+                pools.append(self)
+
+            def submit(self, *args, **options):
+                self.started += 1
+                if self.started == 2:
+                    raise RuntimeError("can't start new thread")
+                return super().submit(*args, **options)
+
+            def shutdown(self, *args, **options):
+                self.ended = options
+                super().shutdown(*args, **options)
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp)
+            put_file(game, "mission.lvl", ucfb(script("loomc_spin", body("loom")),
+                                                script("spoolc_spin", body("loom")), archive()))
+            with mock.patch.object(zero_mission2, "ThreadPoolExecutor", Pool):
+                self.prepare(game, game / "content", expect=1)
+            receipt = json.loads((game / "content/.prepare-swbf2.json").read_bytes())
+        self.assertEqual(pools[0].ended, {"cancel_futures": True})
+        self.assertEqual(receipt["failed"], ["map:spool"])
 
 
 class MapWriterOrderTests(TwoMapPreparation):

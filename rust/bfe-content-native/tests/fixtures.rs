@@ -191,21 +191,45 @@ fn texture_library_decodes_png_and_reuses_the_owned_source() {
     assert!(library.read("https://example.invalid/image.png").is_err());
 }
 #[test]
-fn declared_ktx_failure_is_not_retried_as_png() {
+fn an_unusable_ktx_or_list_leaves_the_texture_to_its_png() {
+    use bfe_render::texture_format::Format;
     let dir = Directory::new();
-    std::fs::write(
-        dir.0.join("images/ktx2.json"),
-        r#"{"files":{"pixel.png":{"ktx2":"missing.ktx2"}}}"#,
-    )
-    .unwrap();
-    let mut library = Library::new(&dir.0, true, 4096, 0).unwrap();
-    let error = library.load("images/pixel.png").unwrap_err();
-    assert!(error.contains("missing.ktx2"));
-    std::fs::write(dir.0.join("images/ktx2.json"), r#"{"files":[]}"#).unwrap();
-    assert!(Library::new(&dir.0, true, 4096, 0)
-        .unwrap()
-        .load("images/pixel.png")
-        .is_err());
+    let put = |name: &str, bytes: &[u8]| std::fs::write(dir.0.join("images").join(name), bytes).unwrap();
+    let whole = include_bytes!("../../../tests/fixtures/renderer-textures/opaque.ktx2");
+    let load = || {
+        let mut library = Library::new(&dir.0, true, 4096, 2).unwrap();
+        library.load("images/opaque.png").map(|id| (library.images[id].path.clone(), library.images[id].format))
+    };
+    let cut = &whole[..whole.len() - 40];
+    put("opaque.ktx2", cut);
+    put("other.ktx2", whole);
+    put("pixel.png", include_bytes!("../../../tests/fixtures/renderer-textures/alpha.png"));
+    std::fs::write(dir.0.join("opaque.ktx2"), whole).unwrap();
+    // Without a PNG there is nothing else to draw: the error names both files.
+    put("ktx2.json", br#"{"files":{"opaque.png":{"ktx2":"opaque.ktx2"}}}"#);
+    let error = load().unwrap_err();
+    assert!(error.contains("images/opaque.ktx2") && error.contains("images/opaque.png"), "{error}");
+    put("opaque.png", include_bytes!("../../../tests/fixtures/renderer-textures/opaque.png"));
+    let png = Ok(("images/opaque.png".to_string(), Format::Rgba));
+    for copy in [cut, b"x", b"\xabKTX 20\xbb\r\n\x1a\n!"] {
+        put("opaque.ktx2", copy);
+        assert_eq!(load(), png, "{} bytes", copy.len());
+    }
+    std::fs::remove_file(dir.0.join("images/opaque.ktx2")).unwrap();
+    assert_eq!(load(), png, "no copy");
+    put("opaque.ktx2", whole);
+    // Only the file of the PNG's own name is its copy, whatever else is there.
+    for twin in ["other.ktx2", "pixel.png", "opaque.png", "../opaque.ktx2", "..\\\\opaque.ktx2", ""] {
+        put("ktx2.json", format!(r#"{{"files":{{"opaque.png":{{"ktx2":"{twin}"}}}}}}"#).as_bytes());
+        assert_eq!(load(), png, "{twin}");
+    }
+    for list in ["", "[", "{}", "[]", r#"{"files":[]}"#, r#"{"files":{"opaque.png":7}}"#] {
+        put("ktx2.json", list.as_bytes());
+        assert_eq!(load(), png, "{list}");
+    }
+    // One bad entry costs only its own texture.
+    put("ktx2.json", br#"{"files":{"other.png":null,"opaque.png":{"ktx2":"opaque.ktx2"}}}"#);
+    assert_eq!(load(), Ok(("images/opaque.ktx2".to_string(), Format::Bc7)));
 }
 
 #[test]

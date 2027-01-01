@@ -56,6 +56,8 @@ from pathlib import Path
 from ucfb import chunks, cstr_at, iter_archives
 from zero_addon import data_file, is_sound_request, normalize_addon_path, readable_archive
 from zero_hash import fnv1a
+import zero_stream_cache as stream_cache
+from zero_retry import unlink
 from zero_lua import data_path
 
 try:
@@ -699,9 +701,9 @@ def map_sound_world(map_data, known, materials=None, spans=None):
     return out
 
 
-# The streams this run wrote: (folder, name) -> (the sound file they came from, their segment count).
+# The streams this run wrote: (folder, name) -> (the sound file they came from as it was, their segment count).
 WRITTEN_STREAMS = {}
-# The sound files streams were read from this run, with what each holds.
+# The sound files streams were read from this run, each as it was (zero_stream_cache.identity), with what it holds.
 STREAM_FILES = {}
 
 
@@ -772,8 +774,9 @@ def write_streams(stream_calls, out_dir, root=None):
         path = sound_file(file, root)
         if name in written or not readable_archive(path):
             continue
+        archive = stream_cache.identity(path)
         done = WRITTEN_STREAMS.get((Path(out_dir), name))
-        if done and done[0] == Path(path) and (out_dir / f"{name}.json").is_file() and (out_dir / f"{name}.bin").is_file():
+        if done and done[0] == archive and (out_dir / f"{name}.json").is_file() and (out_dir / f"{name}.bin").is_file():
             written[name] = done[1]
             continue
         # Written by another map's extraction already (the era's voice-over
@@ -787,18 +790,51 @@ def write_streams(stream_calls, out_dir, root=None):
                 continue
             except (OSError, ValueError, KeyError):
                 pass
-        if path not in STREAM_FILES:
-            data = read_archive(path)
-            STREAM_FILES[path] = (data, archive_contents(data))
-        data, contents = STREAM_FILES[path]
-        want = fnv1a(name)
-        for stream in contents["streams"]:
-            head = stream["head"]
-            if head.get("Name") != want or not stream["data"]:
-                continue
-            written[name] = write_stream(data, stream, out_dir, name)
-            WRITTEN_STREAMS[(Path(out_dir), name)] = (Path(path), written[name])
+        # The archive the bytes are of, which can be a newer one than was there above.
+        count, archive = _place_stream(path, name, out_dir)
+        if count is not None:
+            written[name] = count
+            WRITTEN_STREAMS[(Path(out_dir), name)] = (archive, count)
     return written
+
+
+def _place_stream(path, name, out_dir):
+    """Write the stream `name` of the archive at path into out_dir: its segment count, None when the archive has
+    none, and the archive it is of (zero_stream_cache.identity). A preparation that keeps its maps' streams (tools/zero_stream_cache.py) reads each once."""
+    from zero_outputs2 import component
+    try:
+        # A mission script names the stream, an add-on's too: never a path out of the folder.
+        component(name)
+    except ValueError as error:
+        print(f"  audio stream left out: {error}", flush=True)
+        return None, None
+
+    def write(folder):
+        archive = stream_cache.identity(path)
+        held = STREAM_FILES.get(path)
+        if held is None or held[0] != archive:
+            data = read_archive(path)
+            held = STREAM_FILES[path] = (archive, data, archive_contents(data))
+        _, data, contents = held
+        count = None
+        for stream in contents["streams"]:
+            if stream["head"].get("Name") == fnv1a(name) and stream["data"]:
+                count = write_stream(data, stream, folder, name)
+        if stream_cache.identity(path) != archive:
+            # Bytes of two archives: nothing may take them for a stream.
+            del STREAM_FILES[path]
+            for suffix in ("bin", "json"):
+                unlink(folder / f"{name}.{suffix}", missing_ok=True)
+            raise stream_cache.ArchiveReplaced(path)
+        return count, archive
+
+    cache = stream_cache.folder()
+    if cache is not None:
+        try:
+            return stream_cache.place(cache, path, name, out_dir, write)
+        except OSError as error:
+            print(f"  audio {name}: not shared with the other maps ({error})", flush=True)
+    return write(out_dir)
 
 
 def _companion_tat_music_fix(config_reader):

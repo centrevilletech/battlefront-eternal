@@ -202,11 +202,32 @@ impl<'a> Ops<'a> {
         }
     }
 
+    /// The first bytes of a file, at most `limit`.
+    fn head(&self, path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+        self.check(Op::Read, path)?;
+        let mut head = vec![0; limit];
+        let mut file = File::open(path)?;
+        let mut filled = 0;
+        while filled < limit {
+            match file.read(&mut head[filled..])? {
+                0 => break,
+                n => filled += n,
+            }
+        }
+        head.truncate(filled);
+        Ok(head)
+    }
+
     /// The SHA-256 of a file, as lowercase hex.
     fn sha256(&self, path: &Path) -> io::Result<String> {
+        self.hash::<Sha256>(path)
+    }
+
+    /// The digest of a file, as lowercase hex.
+    fn hash<D: Digest>(&self, path: &Path) -> io::Result<String> {
         self.check(Op::Read, path)?;
         let mut file = File::open(path)?;
-        let mut hasher = Sha256::new();
+        let mut hasher = D::new();
         let mut buf = [0u8; 65536];
         loop {
             let n = file.read(&mut buf)?;
@@ -1413,7 +1434,9 @@ fn all_products_listed(ops: &Ops, root: &Path, relative: &str, expected: &BTreeS
         }
         let listed = match kind {
             // A leftover still needs a preparation pass. It is never an expected product.
-            Kind::File => !publication_file(&path) && expected.contains(path.as_str()),
+            Kind::File => {
+                !publication_file(&path) && (expected.contains(path.as_str()) || texture_copies::texture_copy(ops, root, &path, expected)?)
+            }
             Kind::Dir => all_products_listed(ops, root, &path, expected)?,
             _ => false,
         };
@@ -2223,4 +2246,5 @@ pub fn replace_record(session: &Swbf2Session, bytes: &[u8]) -> Result<(), String
 }
 
 mod restore;
+mod texture_copies;
 pub use restore::restore_shared_step;

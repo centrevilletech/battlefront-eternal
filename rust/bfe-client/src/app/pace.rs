@@ -203,7 +203,8 @@ pub fn save_book(user_data: &Path, book: &PaceBook) {
 /// seconds above times what its steps took with those tools against the ones before, both run side by side
 /// at the same moment on 4 and 8 cores of a loaded build box. The 2004 textures step now encodes every pack
 /// after the core, an encoder per core (193 s on 4 cores, 52 s on 8: about 12 s on 50 threads, `thread_power` 1). The 2005
-/// core steps start armies, maps, the shared step, then the effect packs.
+/// core steps start armies, maps, the shared step, then the effect packs. Their times were measured while
+/// they still encoded their own textures: the 2005 textures step has no row, or a plan would count that twice.
 const REFERENCE: &[(&str, f64, f64, f64)] = &[
     ("swbf1:catalog", 15.3 * 0.36, 1.0, 0.),
     ("swbf1:side", 4.6 * 0.26, 6.0, 0.),
@@ -373,7 +374,7 @@ fn waits_for(kind: &str) -> &'static [&'static str] {
         "swbf1:hud" => &["swbf1:shell"],
         "swbf1:audio" => &["swbf1:catalog-update"],
         "swbf1:textures" | "swbf1:sound" | "swbf2:sound" => &["*"],
-        "swbf2:audio" => &["swbf2:map", "swbf2:effects", "swbf2:side", "swbf2:common"],
+        "swbf2:audio" | "swbf2:textures" => &["swbf2:map", "swbf2:effects", "swbf2:side", "swbf2:common"],
         _ => &[],
     }
 }
