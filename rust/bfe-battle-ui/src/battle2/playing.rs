@@ -1790,7 +1790,10 @@ fn tactical_map(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32) {
     let step = p.line_height(setting.font);
     let mut count = 12;
     for objective in v.objectives.iter().filter(|o| !o.complete && o.audience.includes(v.player, v.team)).take(12) {
-        let text = objective.text.resolve(catalog).trim();
+        let text = match objective.text {
+            Caption::Key(key) => catalog.objective(key),
+            Caption::Literal(text) => text,
+        }.trim();
         if text.is_empty() { continue; }
         let rows = Rows { at: [right - width, top], width, step, count };
         let used = p.set_wrapped(setting, rows, [1., 0.9, 0., 1.], format_args!("{text}"));

@@ -5,7 +5,7 @@ pub fn caption(english: &str) -> &str { caption_in(active(), english) }
 
 pub(super) fn caption_in(lang: Language, english: &str) -> &str {
     let text = english.trim();
-    lang.lookup(text).or_else(|| objective(lang, text)).unwrap_or(english)
+    lang.lookup(text).unwrap_or(english)
 }
 
 /// The 2005 game's objectives of a mode, map by map, and our own line of the same meaning. They
@@ -37,7 +37,7 @@ const OBJECTIVES: [(&str, &str); 22] = [
 const CRITICAL: &str = "Destroy the enemy's critical systems";
 const FRIGATES: &str = "Destroy the enemy frigates";
 
-fn objective(lang: Language, text: &str) -> Option<&'static str> {
+pub(super) fn objective(lang: Language, text: &str) -> Option<&'static str> {
     let (_, ours) = OBJECTIVES.iter().find(|(said, _)| said.eq_ignore_ascii_case(text))?;
     lang.lookup(ours)
 }
