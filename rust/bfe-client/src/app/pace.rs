@@ -720,6 +720,15 @@ pub fn estimate(
 /// The seconds a whole preparation of `family` takes on this computer, from its check's counts
 /// (maps, armies, battle sound banks): the first screen's "takes about".
 pub fn plan(family: GameFamily, counts: &Value, enhanced_sound: bool, book: &PaceBook, computer: Computer, workers: f64) -> f64 {
+    plan_steps(family, counts, enhanced_sound, false, book, computer, workers)
+}
+
+/// Time until the menu opens. The 2004 game still updates its original sound manifests.
+pub fn core_plan(family: GameFamily, counts: &Value, book: &PaceBook, computer: Computer, workers: f64) -> f64 {
+    plan_steps(family, counts, false, true, book, computer, workers)
+}
+
+fn plan_steps(family: GameFamily, counts: &Value, enhanced_sound: bool, core_first: bool, book: &PaceBook, computer: Computer, workers: f64) -> f64 {
     let count = |key: &str| counts[key].as_f64().unwrap_or(0.);
     let mut jobs = Vec::new();
     let mut limit = BTreeMap::new();
@@ -729,6 +738,8 @@ pub fn plan(family: GameFamily, counts: &Value, enhanced_sound: bool, book: &Pac
             "map" | "effects" => count("maps"),
             "audio" if enhanced_sound => count("sublevels"),
             "audio" => 0.,
+            "textures" if core_first => 0.,
+            "sound" if core_first && family == GameFamily::Swbf1 => 1.,
             // The tools' sound steps (the manifests and the Enhanced sound's check) run with it: two
             // in the 2004 game, one in the 2005 game.
             "sound" if !enhanced_sound => 0.,

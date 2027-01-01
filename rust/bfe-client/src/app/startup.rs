@@ -100,6 +100,18 @@ fn recorded_enhanced_sound(root: &Path, family: bfe_family::GameFamily) -> Optio
     record["extras"]["enhancedSound"].as_bool()
 }
 
+/// Keep explicit maintenance and updates of completed libraries on their full plans.
+/// A stopped first preparation can still take the same short path on resume.
+fn core_first(queue: &super::first_run::PrepQueue, target: &Path) -> bool {
+    !queue.from_manage && !queue.rebuild_beside && !queue.deferring
+        && !super::first_run::recorded_complete(target, queue.running)
+}
+
+fn queue_for_menu(store: &mut AppSettingsStore, target: &Path, family: bfe_family::GameFamily, game: &Path) {
+    super::optional_later::queue_game(&store.paths.user_data, target, family, game);
+    store.desktop.set_game_dir_for(family, Some(game.to_string_lossy().into_owned()));
+}
+
 fn has_prepared_sound(dir: &Path, swbf2: bool, enhanced: bool) -> bool {
     enhanced && dir.join("audio/enhanced").is_dir()
         || !swbf2 && (dir.join("audio/index.json").is_file()
@@ -687,20 +699,19 @@ impl StartupContentState {
             let stage = bfe_desktop::reprepare::create_staging_dir(target_dir, family)?;
             queue.staging = Some(stage);
         }
-        // A preparation that starts by itself on content whose optional work PLAY NOW left for
-        // later (the app closed while the menu finished it) records the core again and opens the
-        // game; the menu carries on with the rest. One the player asks for runs in full.
+        // A completed core whose optional work was interrupted needs only a short finishing run.
         if !queue.deferring && !queue.from_manage
             && super::optional_later::pending_for(&store.paths.user_data, target_dir, family)
         {
             eprintln!("preparation: {} has optional work left for later; recording the core and opening the game", family.as_str());
             queue.deferring = true;
         }
+        queue.core_first = core_first(&queue, target_dir);
         // A whole library of earlier tools that a start prepares again by itself: this version
         // changed what is prepared, and the screen says it is updating (what the player starts
         // from YOUR GAME CONTENT, a rebuild beside the library and PLAY NOW's short run are
         // something else, and so is a library of these tools that has lost files).
-        queue.updating = !queue.deferring
+        queue.updating = !queue.deferring && !queue.core_first
             && !queue.from_manage
             && !queue.rebuild_beside
             && super::first_run::whole_from_earlier_tools(target_dir, family, super::games::tools_dir(store).as_deref());
@@ -710,9 +721,8 @@ impl StartupContentState {
         // After a sound stage the system ended, the stage runs narrower; at the floor the
         // Enhanced sound is left out for now and the game plays the Classic sound.
         let mut width = 1.;
-        // A run that only records the finished core (PLAY NOW) has no sound stage: the record a
-        // slow stage left is kept for the runs that do.
-        if store.desktop.enhanced_sound != Some(false) && !queue.deferring {
+        // A core run has no sound stage. Leave any backoff record for the menu.
+        if store.desktop.enhanced_sound != Some(false) && !queue.deferring && !queue.core_first {
             match sound_stage::next(&store.paths.user_data) {
                 Next::Width(w) => width = w,
                 Next::LeaveOut => {
@@ -737,7 +747,7 @@ impl StartupContentState {
             eprintln!("preparation: {} was prepared without the Enhanced sound; it stays so", family.as_str());
             options.enhanced_sound = false;
         }
-        if queue.deferring {
+        if queue.deferring || queue.core_first {
             options.env.insert("BFE_DEFER_EXTRAS".into(), "1".into());
         }
         if queue.from_manage && queue.resumed {
@@ -917,8 +927,7 @@ impl StartupContentState {
                 }
                 if queue.staging.is_none() {
                     for (family, copy) in &later {
-                        super::optional_later::queue_game(&store.paths.user_data, &target, *family, copy);
-                        store.desktop.set_game_dir_for(*family, Some(copy.to_string_lossy().into_owned()));
+                        queue_for_menu(store, &target, *family, copy);
                     }
                 } else if !later.is_empty() {
                     eprintln!("preparation: PLAY NOW leaves {} for YOUR GAME CONTENT",
@@ -1006,7 +1015,7 @@ impl StartupContentState {
         // staging folder says so in itself (no cleanup removes it, the next start finishes it); a
         // preparation in place leaves the optional work for later, so the next start records the
         // core and opens the menu as PLAY NOW does.
-        if !queue.core_marked && !queue.deferring && super::first_run::core_ready(latest) {
+        if !queue.core_marked && !queue.deferring && (queue.starting(latest) || super::first_run::core_ready(latest)) {
             queue.core_marked = true;
             match (&queue.staging, latest.game.as_deref()) {
                 (Some(stage), Some(game)) => {
@@ -1034,6 +1043,11 @@ impl StartupContentState {
         }
         // The finished preparation is judged once, when its last report arrives.
         if !changed || !(latest.complete || latest.status == "failed" || latest.status == "cancelled") {
+            return None;
+        }
+        // The finished event precedes cache cleanup and lock release. Wait for the final
+        // snapshot after exit so dropping this session cannot kill cleanup or race the menu.
+        if queue.core_first && latest.complete && !session.exited() {
             return None;
         }
         // Ended with this client watching: the sound stage's record goes.
@@ -1090,13 +1104,20 @@ impl StartupContentState {
             queue.done.push(family);
             super::optional_later::unqueue(&store.paths.user_data, &ready, family);
             // What is left for later: the menu finishes it ([`super::optional_later`]).
-            if queue.deferring {
+            if queue.deferring || queue.core_first {
                 super::optional_later::remember(&store.paths.user_data, &ready, family);
             } else {
                 super::optional_later::forget(&store.paths.user_data, &ready, family);
             }
             if family == bfe_family::GameFamily::Swbf1 {
                 store.desktop.chosen_content_dir = Some(ready.to_string_lossy().into_owned());
+            }
+            // Open the first playable game immediately. As with PLAY NOW the menu prepares
+            // the other game's core before it starts either game's optional work.
+            if queue.core_first || queue.deferring {
+                for (next, game, _) in queue.next.drain(..) {
+                    queue_for_menu(store, &ready, next, &game);
+                }
             }
             if !queue.next.is_empty() {
                 let (next, game, seconds) = queue.next.remove(0);
@@ -1209,7 +1230,7 @@ impl StartupContentState {
             return false;
         };
         // Already on the way into the game: nothing more to do, and nothing to cancel either.
-        if queue.play_now || queue.deferring {
+        if queue.starting(latest) {
             return true;
         }
         // The core of this game is done, or an earlier game of the queue is ready (a first run:
@@ -1480,6 +1501,108 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polling_a_finished_core_opens_it_and_queues_the_second_game() {
+        use super::super::{first_run::PrepQueue, optional_later};
+        use bfe_desktop::paths::{resolve_desktop_paths, DesktopPathsOptions};
+        use bfe_family::GameFamily::{Swbf1, Swbf2};
+        use std::fs;
+        let root = env::temp_dir().join(format!("bfe-poll-core-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let paths = resolve_desktop_paths(&DesktopPathsOptions {
+            home: Some(root.clone()), project_root: root.clone(), ..Default::default()
+        });
+        let mut store = AppSettingsStore::load(paths);
+        let game = root.join("game");
+        let lvl = game.join("GameData/Data/_LVL_PC");
+        fs::create_dir_all(lvl.join("SIDE")).unwrap();
+        fs::create_dir_all(lvl.join("Common/ENG")).unwrap();
+        fs::write(lvl.join("Common/ENG/common.lvl"), b"fixture").unwrap();
+        let tools = root.join("tools");
+        fs::create_dir_all(&tools).unwrap();
+        fs::write(tools.join("content-version.json"), include_str!("../../../../tools/content-version.json")).unwrap();
+        fs::write(tools.join("prepare.py"), r#"import json, os, pathlib
+assert os.environ["BFE_DEFER_EXTRAS"] == "1"
+v = json.loads(pathlib.Path(__file__).with_name("content-version.json").read_text())
+root = pathlib.Path(os.environ["BFE_CONTENT_DIR"])
+(root / "common").mkdir(parents=True, exist_ok=True)
+(root / "common/common.json").write_text("{}")
+(root / ".prepare.json").write_text(json.dumps(dict(version=v["state"], mapImportVersion=v["maps"],
+    muzzleVersion=v["sides"], commonVersion=v["common"], complete=True, failed=[], skipped=[])))
+print('@@{"event":"finished","complete":true,"playable":true}', flush=True)
+"#).unwrap();
+        let library = root.join("library");
+        let second = root.join("game2");
+        let queue = PrepQueue { running: Swbf1, next: vec![(Swbf2, second.clone(), 20.)], ..Default::default() };
+        let mut state = StartupContentState::start_games(queue, &game, &library, &mut store).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while state.poll(&mut store).is_none() {
+            assert!(matches!(state, StartupContentState::Preparing { .. }) && Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(matches!(state, StartupContentState::Ready(dir) if dir == library));
+        let data = &store.paths.user_data;
+        assert_eq!(optional_later::pending(data, &library), vec![Swbf1]);
+        assert_eq!(optional_later::queued(data, &library), vec![(Swbf2, second)]);
+        assert!(store.desktop.preparing_content_dir.is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn fresh_games_open_after_the_core_and_leave_sound_to_the_menu_at_the_selected_width() {
+        use super::super::{first_run, optional_later, sound_stage};
+        use bfe_desktop::paths::{resolve_desktop_paths, DesktopPathsOptions};
+        let root = env::temp_dir().join(format!("bfe-core-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = resolve_desktop_paths(&DesktopPathsOptions { home: Some(root.clone()), ..Default::default() });
+        let mut store = AppSettingsStore::load(paths);
+        let data = store.paths.user_data.clone();
+        std::fs::create_dir_all(&data).unwrap();
+        let library = root.join("library");
+        let game = root.join("game");
+        for running in BOTH_GAMES {
+            let mut queue = first_run::PrepQueue { running, ..Default::default() };
+            assert!(core_first(&queue, &library));
+            queue.resumed = true;
+            assert!(core_first(&queue, &library));
+            queue.from_manage = true;
+            assert!(!core_first(&queue, &library));
+            queue.from_manage = false;
+            let tree = bfe_content::layout::family_dir(&library, running);
+            std::fs::create_dir_all(&tree).unwrap();
+            std::fs::write(tree.join(bfe_content::layout::prepare_state_file(running)), br#"{"complete":true}"#).unwrap();
+            assert!(!core_first(&queue, &library));
+
+            queue_for_menu(&mut store, &library, running, &game);
+            assert!(optional_later::queued_for(&data, &library, running));
+            assert_eq!(store.desktop.game_dir_for(running).map(Path::new), Some(game.as_path()));
+            std::fs::write(data.join(sound_stage::FILE), br#"{"width":1.0}"#).unwrap();
+            for preference in [None, Some(false), Some(true)] {
+                store.desktop.enhanced_sound = preference;
+                let mut options = first_run::options_for(running, &game, &library, &store, false);
+                let (_, reason) = optional_later::configure(&mut options, &data, false);
+                assert_eq!(reason, None);
+                assert_eq!(options.env["BFE_KEEP_COMPLETE"], "1");
+                assert_eq!(options.enhanced_sound, preference != Some(false));
+                if options.enhanced_sound {
+                    assert_eq!(options.env[sound_stage::WIDTH_ENV], "0.5");
+                }
+            }
+            assert!(data.join(sound_stage::FILE).exists(), "a pause before sound keeps the record");
+            for (record, message) in [
+                (br#"{"width":0.25}"#.as_slice(), sound_stage::LEFT_OUT),
+                (br#"{"width":1,"slow":true}"#.as_slice(), sound_stage::LEFT_OUT_SLOW),
+            ] {
+                std::fs::write(data.join(sound_stage::FILE), record).unwrap();
+                let mut options = first_run::options_for(running, &game, &library, &store, false);
+                let (_, reason) = optional_later::configure(&mut options, &data, false);
+                assert!(!options.enhanced_sound);
+                assert_eq!(reason, Some(message));
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn original_sound_maintenance_can_restore_a_missing_battle_index() {

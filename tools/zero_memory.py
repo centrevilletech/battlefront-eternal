@@ -104,7 +104,8 @@ def _windows():
     status.dwLength = ctypes.sizeof(Status)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
         return None, None
-    return int(status.ullTotalPhys), int(status.ullAvailPhys)
+    # A small or disabled pagefile can leave less commit headroom than free RAM.
+    return int(status.ullTotalPhys), min(int(status.ullAvailPhys), int(status.ullAvailPageFile))
 
 
 def _macos():

@@ -1,7 +1,7 @@
-//! The work a PLAY NOW left for later: the optional steps (the Enhanced sound, the 2004 textures)
+//! Work left after a fresh preparation or PLAY NOW: optional sound, scenery and textures
 //! and, when the player chose both games, the second game's whole preparation.
 //!
-//! PLAY NOW records the finished core as complete and leaves the optional steps out; the record
+//! The foreground records the finished core as complete and leaves the optional steps out. The record
 //! here ([`FILE`] in the user data folder) says which games of which content folder still have
 //! them to do, and which games were queued after the one running ([`queue_game`]). While the
 //! player is in the menus, the menu runs those preparations in the background at a low priority
@@ -13,7 +13,7 @@
 //! closed mid-way) only records the core again ([`pending_for`], `PrepQueue::deferring`), and a
 //! queued game is not started in the foreground by itself ([`queued_for`]): the game opens in
 //! seconds and the menu carries on. A stage that was far too slow on this computer
-//! (`sound_stage::was_slow`) is not started by itself again; YOUR GAME CONTENT still adds it.
+//! (`sound_stage::peek`) is not started by itself again. YOUR GAME CONTENT still adds it.
 
 use bfe_desktop::prepare::{PrepareSession, PrepareSnapshot};
 use bfe_family::GameFamily;
@@ -138,7 +138,7 @@ pub fn anything_left(user_data: &Path, content: &Path) -> bool {
     !pending(user_data, content).is_empty() || !queued(user_data, content).is_empty()
 }
 
-/// PLAY NOW left the optional work of `family` in `content` for later.
+/// Leave the optional work of `family` in `content` for later.
 pub fn remember(user_data: &Path, content: &Path, family: GameFamily) {
     let mut record = record_for(user_data, content);
     if !record.families.iter().any(|f| f == family.as_str()) {
@@ -147,7 +147,7 @@ pub fn remember(user_data: &Path, content: &Path, family: GameFamily) {
     write(user_data, &record);
 }
 
-/// PLAY NOW left `family` (from the copy at `game`) to be prepared whole in the background.
+/// Leave `family` (from the copy at `game`) to be prepared in the background.
 pub fn queue_game(user_data: &Path, content: &Path, family: GameFamily, game: &Path) {
     let mut record = record_for(user_data, content);
     record.games.retain(|q| q.family != family.as_str());
@@ -535,10 +535,118 @@ pub fn attached_tried(user_data: &Path, content: &Path, generation: Option<u32>)
     write(user_data, &record);
 }
 
+/// A failed preparation waits until the next launch without holding up another game.
+#[derive(Default)]
+pub struct Session {
+    failed: Vec<(PathBuf, GameFamily)>,
+    pub notices: std::collections::VecDeque<String>,
+}
+
+impl Session {
+    pub fn can_run(&self, content: &Path, family: GameFamily) -> bool {
+        !self.failed.iter().any(|(root, f)| root == content && *f == family)
+    }
+
+    /// A successful manual preparation makes this game's extras eligible again.
+    pub fn prepared(&mut self, content: &Path, family: GameFamily) {
+        self.failed.retain(|(root, f)| root != content || *f != family);
+    }
+
+    /// KEEP_COMPLETE can finish successfully even when individual sound banks failed.
+    /// Leave retries to YOUR GAME CONTENT so a bad bank cannot loop at every launch.
+    pub fn finish_extras(&mut self, user_data: &Path, content: &Path, family: GameFamily, snapshot: &PrepareSnapshot) {
+        forget(user_data, content, family);
+        if snapshot.steps.iter().any(|step| step.id.starts_with("audio:") && step.status == "failed") {
+            let name = super::games::game_name(family);
+            self.notices.push_back(format!(
+                "Some {name} battles use Classic sound because Enhanced Sound could not be prepared. Choose ADD ENHANCED SOUND in YOUR GAME CONTENT to try again."
+            ));
+        }
+    }
+
+    pub fn fail(&mut self, content: &Path, family: GameFamily, whole: bool) {
+        self.failed.push((content.to_path_buf(), family));
+        let name = super::games::game_name(family);
+        let work = if whole { "setup" } else { "optional content" };
+        self.notices.push_back(format!(
+            "{name} {work} could not finish. Check your game copy and free disk space, then restart Battlefront Eternal to retry."
+        ));
+    }
+
+    /// A queued copy takes priority over optional work for an already playable game.
+    pub fn next(&self, user_data: &Path, content: &Path) -> Option<(GameFamily, Option<PathBuf>)> {
+        queued(user_data, content).into_iter()
+            .find(|(family, _)| self.can_run(content, *family))
+            .map(|(family, game)| (family, Some(game)))
+            .or_else(|| pending(user_data, content).into_iter()
+                .find(|family| self.can_run(content, *family)).map(|family| (family, None)))
+    }
+}
+
+/// A queued game needs its core first. Optional runs keep the core playable and respect
+/// both the current sound preference and any interrupted sound stage's backoff.
+pub fn configure(
+    options: &mut bfe_desktop::prepare::PrepareSpawnOptions,
+    user_data: &Path,
+    whole: bool,
+) -> (super::sound_stage::Mark, Option<&'static str>) {
+    use super::sound_stage::{self, Next};
+    options.env.insert("BFE_LOW_PRIORITY".into(), "1".into());
+    if whole {
+        options.env.insert("BFE_DEFER_EXTRAS".into(), "1".into());
+        return Default::default();
+    }
+    options.env.insert("BFE_KEEP_COMPLETE".into(), "1".into());
+    if options.enhanced_sound {
+        match sound_stage::peek(user_data) {
+            Next::Width(width) => {
+                if width < 1. {
+                    options.env.insert(sound_stage::WIDTH_ENV.into(), width.to_string());
+                }
+                return (sound_stage::Mark::new(user_data, width), None);
+            }
+            reason => {
+                options.enhanced_sound = false;
+                let message = if reason == Next::TooSlow { sound_stage::LEFT_OUT_SLOW } else { sound_stage::LEFT_OUT };
+                return (sound_stage::Mark::default(), Some(message));
+            }
+        }
+    }
+    Default::default()
+}
+
+/// The tools install each pack before reporting it done. Pick it up once, even if
+/// the Enhanced Sound steps will run for several more minutes.
+#[derive(Default)]
+pub struct MenuMedia {
+    pub movies: bool,
+    pub music: bool,
+}
+
+impl MenuMedia {
+    fn observe(&mut self, previous: &PrepareSnapshot, current: &PrepareSnapshot) {
+        let arrived = |id: &str| {
+            let done = |s: &PrepareSnapshot| s.steps.iter().any(|step| step.id == id && step.status == "done");
+            done(current) && !done(previous)
+        };
+        self.movies |= arrived("movies:shell");
+        self.music |= arrived("music:shell");
+    }
+}
+
+fn optional_note(snapshot: &PrepareSnapshot) -> String {
+    let sound = snapshot.steps.iter().any(|s| s.status == "running" && (s.id.starts_with("audio:") || s.id == "sound:enhanced"));
+    let what = if sound { "ENHANCED SOUND" } else { "FINISHING UP" };
+    // Final checks and receipt writing can outlast the last reported step.
+    let share = optional_share(snapshot).min(0.99);
+    if share > 0. { format!("{what}: {}%", (share * 100.).floor() as u32) } else { what.to_string() }
+}
+
 /// A background run owned by the menu: the optional work of a game, or a queued game's whole
 /// preparation (`whole`). Dropping it stops the tools.
 pub struct Later {
     pub session: PrepareSession,
+    pub sound: super::sound_stage::Mark,
     pub latest: PrepareSnapshot,
     pub family: GameFamily,
     pub content: PathBuf,
@@ -556,31 +664,93 @@ impl Later {
             let share = self.latest.percent.clamp(0., 0.99);
             return if share > 0. { format!("PREPARING {name}: {}%", (share * 100.).floor() as u32) } else { format!("PREPARING {name}") };
         }
-        // The Enhanced sound, the 2004 textures or both: one plain word for whichever is left.
-        let what = "FINISHING UP";
-        let share = optional_share(&self.latest);
-        if share > 0. {
-            format!("{what}: {}%", (share * 100.).floor() as u32)
-        } else {
-            what.to_string()
-        }
+        optional_note(&self.latest)
     }
 
     /// Takes the session's news; `Some(true)` once it finished complete, `Some(false)` once it
     /// ended otherwise (its tools have exited either way).
-    pub fn poll(&mut self) -> Option<bool> {
+    pub fn poll(&mut self, media: &mut MenuMedia) -> Option<bool> {
         while let Ok(snapshot) = self.session.events.try_recv() {
+            if !self.whole && self.family == GameFamily::Swbf2 {
+                media.observe(&self.latest, &snapshot);
+            }
+            self.sound.started(&snapshot.steps);
             self.latest = snapshot;
             self.heard = std::time::Instant::now();
         }
         let ended = matches!(self.latest.status.as_str(), "done" | "failed" | "cancelled");
-        (ended && self.session.exited()).then(|| self.latest.status == "done" && self.latest.complete)
+        if !ended || !self.session.exited() {
+            return None;
+        }
+        if self.latest.status != "cancelled" {
+            self.sound.finish();
+        }
+        Some(self.latest.status == "done" && self.latest.complete)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completed_extras_report_failed_sound_once_and_leave_retries_to_the_player() {
+        use bfe_desktop::prepare::{apply_event, create_snapshot};
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(format!("bfe-optional-sound-failure-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let content = dir.join("game-data");
+        let mut session = Session::default();
+        for (family, sound) in [(GameFamily::Swbf1, "failed"), (GameFamily::Swbf2, "done")] {
+            remember(&dir, &content, family);
+            let mut snapshot = create_snapshot();
+            for (key, status) in [("textures", "failed"), ("audio:geo1cw", sound), ("audio:tat1", sound)] {
+                apply_event(&mut snapshot, &json!({"event":"step", "key":key, "status":status}), 1);
+            }
+            apply_event(&mut snapshot, &json!({"event":"finished", "complete":true, "failed":[]}), 2);
+            assert!(snapshot.complete && snapshot.status == "done");
+            session.finish_extras(&dir, &content, family, &snapshot);
+            assert!(!pending_for(&dir, &content, family));
+        }
+        assert_eq!(session.notices.len(), 1);
+        let message = &session.notices[0];
+        assert!(message.contains("2004") && message.contains("Classic sound"));
+        assert!(message.contains("ADD ENHANCED SOUND") && message.contains("YOUR GAME CONTENT"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn menu_media_arrives_once_while_sound_is_still_running() {
+        let mut snap = bfe_desktop::prepare::create_snapshot();
+        let step = |key, status| serde_json::from_value(serde_json::json!({"key": key, "status": status})).unwrap();
+        snap.steps = vec![step("movies:shell", "running"), step("music:shell", "running"), step("audio:tat", "running")];
+        let mut movies = snap.clone();
+        movies.steps[0].status = "done".into();
+        let mut news = MenuMedia::default();
+        news.observe(&snap, &movies);
+        assert!(news.movies && !news.music);
+        let mut music = movies.clone();
+        music.steps[1].status = "done".into();
+        news = MenuMedia::default();
+        news.observe(&movies, &music);
+        assert!(!news.movies && news.music);
+        news = MenuMedia::default();
+        news.observe(&music, &music);
+        assert!(!news.movies && !news.music);
+    }
+
+    #[test]
+    fn the_banner_waits_for_sound_verification_and_the_final_receipt() {
+        let mut snap = bfe_desktop::prepare::create_snapshot();
+        let step = |key, status| serde_json::from_value(serde_json::json!({
+            "key": key, "phase": "extra", "status": status, "label": key
+        })).unwrap();
+        snap.steps = vec![step("textures", "off"), step("audio:tat1", "done"), step("sound:enhanced", "running")];
+        assert_eq!(optional_note(&snap), "ENHANCED SOUND: 50%");
+        snap.steps[2].status = "done".into();
+        assert_eq!(optional_note(&snap), "FINISHING UP: 99%");
+    }
 
     #[test]
     fn a_record_is_about_its_folder_however_the_system_spells_it() {
@@ -626,12 +796,22 @@ mod tests {
         assert_eq!(queued(&dir, &content), vec![(GameFamily::Swbf2, copy.clone())]);
         assert!(queued_for(&dir, &content, GameFamily::Swbf2) && !queued_for(&dir, &content, GameFamily::Swbf1));
         assert!(!queued_for(&dir, &dir.join("elsewhere"), GameFamily::Swbf2));
+        let mut session = Session::default();
+        assert_eq!(session.next(&dir, &content), Some((GameFamily::Swbf2, Some(copy.clone()))));
+        session.fail(&content, GameFamily::Swbf2, true);
+        let notice = session.notices.pop_front().unwrap();
+        assert!(notice.contains("2005") && notice.contains("restart"));
+        assert_eq!(session.next(&dir, &content), Some((GameFamily::Swbf1, None)));
         // The 2004 optional work ends first; the record stays for the queued game.
         forget(&dir, &content, GameFamily::Swbf1);
+        assert_eq!(session.next(&dir, &content), None);
+        assert_eq!(Session::default().next(&dir, &content), Some((GameFamily::Swbf2, Some(copy))));
         assert!(anything_left(&dir, &content) && dir.join(FILE).exists());
         // Its core is in: off the queue, its own optional work next.
         unqueue(&dir, &content, GameFamily::Swbf2);
         remember(&dir, &content, GameFamily::Swbf2);
+        session.prepared(&content, GameFamily::Swbf2);
+        assert_eq!(session.next(&dir, &content), Some((GameFamily::Swbf2, None)));
         assert!(queued(&dir, &content).is_empty() && pending_for(&dir, &content, GameFamily::Swbf2));
         forget(&dir, &content, GameFamily::Swbf2);
         assert!(!anything_left(&dir, &content) && !dir.join(FILE).exists());

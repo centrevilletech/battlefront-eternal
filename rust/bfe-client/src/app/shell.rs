@@ -2155,7 +2155,7 @@ impl ShellHost {
     /// Resolves the localized planet title (`planet_name`) and loading prompt string
     /// (`data.load.text`), resets `self.loading_time = 0.0`, and schedules the loading
     /// screen sound effects (`loading_timeline.sounds()`) on `ShellAudioMixer`.
-    /// The 2005 game's list of menu movies may have come in (the menu's background run finished):
+    /// The 2005 game's list of menu movies may have come in during the background run:
     /// opens it again and moves the backdrop's sides to what is prepared now, without a restart.
     pub(super) fn refresh_backdrop(&mut self, settings: &AppSettingsStore) {
         let Some(content_dir) = self.content_dir.clone() else {
@@ -2165,6 +2165,25 @@ impl ShellHost {
         let libraries = [&self.movie_library, &self.movie_library_2005];
         if self.backdrop.follow(libraries, &mut self.movies, &mut self.right_movies) {
             eprintln!("Movies: the menu's sides follow the games prepared now");
+        }
+    }
+
+    /// The 2005-only menu's mixer already reads from this game's core audio folder.
+    /// Give it the new playlist without closing the menu or stopping preparation.
+    pub(super) fn refresh_menu_music(&mut self) {
+        let data = &mut self.app.data;
+        if !data.missing || !data.music.is_empty() {
+            return;
+        }
+        let Some(dir) = &data.sound_dir else { return };
+        let Ok(bytes) = std::fs::read(dir.join("music/music.json")) else { return };
+        let Ok(record) = serde_json::from_slice(&bytes) else { return };
+        let found = bfe_shell::data::read_shell_data(Some(&record), None, None);
+        if !found.music.is_empty() {
+            data.music = found.music;
+            data.whooshes = found.whooshes;
+            self.app.media.music = bfe_shell::music::ShellMusic::new(data.music.clone(), bfe_shell::music::INTERVAL);
+            self.app.restart_menu_music();
         }
     }
 
