@@ -3700,7 +3700,7 @@
   "FIDELITYFX SUPER RESOLUTION. USE 100% RENDER SCALE FOR NATIVE AA": "FidelityFX 超分辨率。要使用原生分辨率抗锯齿，请将“渲染比例”设为100%",
   "INTEL XESS SUPER RESOLUTION. USE 100% RENDER SCALE FOR NATIVE AA": "Intel XeSS 超分辨率。要使用原生分辨率抗锯齿，请将“渲染比例”设为100%",
   "GCW": "内战",
-  "CW": "克隆战争",
+  "CW": "克隆",
   "Choose CHOOSE GAME FOLDER and pick the game's folder (holding GameData, or a mounted disc with Data/_LVL_PC).": "请使用“选择游戏文件夹”，然后选中包含 GameData 的游戏文件夹，或包含 Data/_LVL_PC 的已挂载光盘。",
   "You can use your computer meanwhile. If you close this window, the work done so far is kept and preparation continues where it stopped the next time you start Battlefront Eternal.": "准备期间可以照常使用电脑。关闭此窗口会保留当前进度，下次启动 Battlefront Eternal 时会从中断处继续准备。",
   "2004 COPY": "2004年版游戏文件夹",

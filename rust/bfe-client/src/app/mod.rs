@@ -2070,12 +2070,13 @@ impl StandaloneWindowApp {
         let graphics = format!("{}; {gpu_driver}", shell.map_or("", |shell| shell.gpu_renderer()));
         let look = settings.player.shell.menu_theme.as_str();
         let display = format!(
-            "{window_line}, menu look {}",
+            "{window_line}, menu look {}, text language {}",
             match look {
                 "bf1" => "Battlefront (2004)",
                 "bf2" => "Battlefront II (2005)",
                 _ => "Eternal",
             },
+            text_language::code(),
         );
         // Every setting with a short value (graphics, sound, play); key bindings are lists
         // and stay out, and so does anything that names the player.
