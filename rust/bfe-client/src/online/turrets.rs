@@ -1541,6 +1541,39 @@ mod gunner_tests {
         assert!((heading - 2.5).abs() < 1e-12, "{heading}");
     }
 
+    #[test]
+    fn a_fine_mouse_move_uses_the_final_turn_speed_on_both_axes() {
+        use crate::generated_input::{ClientCommand, ClientFlightCommand, ClientLook};
+        use crate::input::TurnAssist;
+        use bfe_sim::seats::turrets::{Slew, TurretDesc, TurretSide};
+
+        let class = bfe_content::json::parse(r#"{"MaxTurnSpeed":3.8,"TurnRate":1.5,"PitchRate":1.0}"#).unwrap();
+        let mut view = View::new(&bfe_pose::rig::construction::turret_view(Some(&class)));
+        view.slew = Some(bfe_content::odf::swbf2_turret_turn(Some(&class)));
+        let command = ClientCommand { mouse_scale: 1., has_mouse_scale: true, invert: Some(false), ..Default::default() };
+        for assist in [false, true] {
+            for factor in [1., 8.] {
+                let mut look = ClientLook { x: -1., y: 1. };
+                TurnAssist::default().step(&mut look, 1., view.mouse_speed_share().map(|share| (assist, share)));
+                super::Zoom { min: 2., max: 8., rate: 1., factor }.look(&mut look);
+                let mut world = TurretSide { alive: true, desc: TurretDesc {
+                    turn_rate: 3.8, pitch_limits: [-0.35, 0.52],
+                    slew: Some(Slew { yaw_speed: 1.5, pitch_speed: 1., yaw_ramp: 10., pitch_ramp: 10. }), ..Default::default()
+                }, ..Default::default() };
+                world.ask_by([-look.x * 60. / 2048., -look.y * 60. / 2048.], 1., 1. / 60.);
+                world.steer(1. / 60., 0., 0., 1.);
+                let mut history = History::default();
+                history.push(&command, &look, &ClientFlightCommand::default(), 1., 1., 1.);
+                history.loose.alpha = 1.;
+                let (shown, _) = gunner_shown(&mut Phase::new(), &view, 0., (4., 1.), &[0.; 6], Some([0.; 2]), 1., &history);
+                let expected = 1.5 / (2048. * factor);
+                for [yaw, pitch] in [shown, [world.yaw, world.pitch]] {
+                    assert!((yaw - expected).abs() < 1e-12 && (pitch + expected).abs() < 1e-12, "{yaw} {pitch} vs ±{expected}");
+                }
+            }
+        }
+    }
+
     // A 2005 turret's gunner: the preview replays his pending mouse commands by the world's own
     // rule (the mouse asks for an angle, the turret turns to it at its class speeds), so the
     // preview ends where the world's turret will be, and the aim still asked travels with it.

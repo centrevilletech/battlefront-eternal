@@ -1033,11 +1033,9 @@ impl Input {
     }
 }
 
-/// The 2005 turret's Mouse Turn Assist (`turretTurnAssist`), as the stock game's turret behaves
-/// with it (filmed: Mygeeto's particle cannon, both settings). A battle that turns 2005 turrets by
-/// their class speeds asks a tick's mouse counts x scale / 2048 x the turret's mouse gain of turn
-/// (`bfe_pose::slew::ask`): with `share` its top speed over that gain, counts x scale x 60 / 2048 /
-/// share ticks of its top speed. This shapes the counts the gunner sends.
+/// The 2005 turret's Mouse Turn Assist (`turretTurnAssist`). A mouse count on either axis asks
+/// for the class's final turn speed times sensitivity / 2048 radians. The battle applies its
+/// mouse gain to the counts sent, so the gunner scales them by turn speed over gain (`share`).
 ///
 /// - On (the game's default): a sweep of 14 counts a tick or faster (at the default mouse scale)
 ///   turns the turret at its top speed and keeps it turning that way after the hand stops, for six
@@ -1047,7 +1045,7 @@ impl Input {
 /// - Off: the turret follows the mouse up to its top speed and nothing beyond it is kept, so it
 ///   stops within a few frames of the hand.
 ///
-/// Slower mouse movement is sent as it is either way.
+/// Both settings use the same scale for fine aim.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TurnAssist {
     /// The way a sweep left the turret turning (+1 or -1) and the ticks it turns on.
@@ -1088,13 +1086,18 @@ impl TurnAssist {
             *self = Self::default();
             return;
         };
+        // Judge a sweep by the hand's motion. A later TurnRate can override MaxTurnSpeed,
+        // so even a single count needs the same conversion as the assisted turn.
+        let x = if look.x.is_finite() { look.x } else { 0. };
+        let share = if share.is_finite() && share > 0. { share } else { 1. };
+        look.x = x * share;
+        look.y *= share;
         if !assist {
             *self = Self::default();
             Self::hold_to_speed(look, mouse_scale, share);
             return;
         }
         let top = Self::top(mouse_scale, share);
-        let x = if look.x.is_finite() { look.x } else { 0. };
         let scale = if mouse_scale.is_finite() && mouse_scale > 0. { mouse_scale.min(2.) } else { 1. };
         // A single frame can carry a whole flick. Count at most half
         // a sweep per tick toward starting the assist, without reducing
@@ -1106,13 +1109,13 @@ impl TurnAssist {
         if sweep.abs() >= Self::RUN_ON_COUNTS && x * sweep > 0. {
             // The sweep turns the turret at its top speed from here: what is beyond it is the run-on's,
             // never kept on top of it.
-            look.x = x.clamp(-top, top);
+            look.x = look.x.clamp(-top, top);
             self.run = Some((x.signum(), Self::RUN_ON_TICKS));
         } else if let Some((way, left)) = self.run {
             if x * way < 0. || left == 0 {
                 self.run = None;
             } else {
-                look.x = way * x.abs().max(top);
+                look.x = way * look.x.abs().max(top);
                 self.run = Some((way, left - 1));
             }
         }
