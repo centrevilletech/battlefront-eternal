@@ -915,6 +915,9 @@ fn hint_break(chars: &[u16], font: &bfe_render::interface::Font, scale: f64, spa
     }
 }
 
+/// The hint box fades out at both ends. A translated hint keeps to this middle share of its width.
+pub(super) const HINT_DARK: f64 = 0.9;
+
 /// Space between the letters of a hint, in its bitmap pixels.
 const HINT_SPACING: f64 = 1.65;
 
@@ -964,9 +967,10 @@ fn control_hints_wrap_outside_bindings_or_fall_back() {
 /// Only a hint has a wrapping width. Never split a bracketed key name.
 /// Use the larger cut of the original game font for complete words instead of
 /// stretching four-pixel lowercase letters. Keep the authored layout as fallback.
-/// Without a colour it only tells whether the text fits.
+/// Without a colour it only tells whether the text fits, and keeps its break and scale in `fit`
+/// for the call that draws the same text.
 pub(super) fn native_caption(
-    p: &mut Painter<'_>, w: &Widget, color: Option<Color>, text: Arguments<'_>, wrap: Option<f64>,
+    p: &mut Painter<'_>, w: &Widget, color: Option<Color>, text: Arguments<'_>, wrap: Option<f64>, fit: &mut Option<(usize, f64)>,
 ) -> bool {
     if w.align != 2 || !w.shadow || font_role(&w.font) != crate::surface::FONT_TINY {
         return false;
@@ -995,9 +999,11 @@ pub(super) fn native_caption(
     if chars.len() > p.glyph_limit || (0..chars.len()).any(|i| !font.writes(chars, i)) || batch.count + chars.len() * 2 > p.limit {
         return false;
     }
-    let width = wrap.unwrap_or(f64::INFINITY) * p.unit;
-    let sizes = if bfe_render::hud_model2::language::active().code() == "en" { &HINT_SIZES[..1] } else { &HINT_SIZES[..] };
-    let Some((split, scale)) = hint_size(chars, font, p.unit * CAPTION_SCALE, width, sizes) else { return false };
+    if fit.is_none() {
+        let (sizes, share) = if bfe_render::hud_model2::language::active().code() == "en" { (&HINT_SIZES[..1], 1.) } else { (&HINT_SIZES[..], HINT_DARK) };
+        *fit = hint_size(chars, font, p.unit * CAPTION_SCALE, wrap.unwrap_or(f64::INFINITY) * p.unit * share, sizes);
+    }
+    let Some((split, scale)) = *fit else { return false };
     let Some(color) = color else { return true };
     let spacing = scale * HINT_SPACING;
     let step = (p.unit * 15.5).round();

@@ -157,6 +157,8 @@ impl Stage {
         theme.set_viewport_height(h as f32);
         theme.set_scale_factor(1.0);
         theme.set_text_language(["en", "de", "fr"][lang as usize].into());
+        // A replaced English word needs another code (see refresh_localized), not its layout.
+        theme.set_fit_text(lang != 0);
         let idx = match look {
             "bf1" => 0,
             "bf2" => 1,

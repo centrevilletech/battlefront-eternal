@@ -137,6 +137,7 @@ component OptionsHubBody inherits Rectangle {
     property <length> top-y: max(7 * Theme.vh, (7 * Theme.vh + root.foot-limit - root.stack-height) / 2);
 
     title-el := PageTitle {
+        fit-width: root.width - 2 * (Theme.bfe-edge + (Theme.bf2 ? 214px : 200px));
         x: (root.width - self.width) / 2;
         y: root.top-y;
         title: root.leaving ? root.kept-title : OptionsModel.title;
@@ -229,6 +230,7 @@ component OptionsRowsPanel inherits Rectangle {
                 height: root.rows-height;
                 spacing: 0px;
                 for item[index] in OptionsModel.option-rows: OptionRow {
+                    in-view: scroll.in-view(index * Theme.option-height, Theme.option-height);
                     width: scroll.width;
                     label: item.label;
                     value-text: item.value-text;
@@ -372,6 +374,7 @@ component ControlsOptionsPanel inherits Rectangle {
                 height: root.rows-height;
                 spacing: 0px;
                 for item[index] in OptionsModel.option-rows: OptionRow {
+                    in-view: scroll.in-view(index * Theme.option-height, Theme.option-height);
                     width: scroll.width;
                     label: item.label;
                     value-text: item.value-text;

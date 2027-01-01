@@ -44,6 +44,16 @@ export component BrowserColHeader inherits Interaction {
 
     property <color> text-ink: Theme.browser-head-ink;
 
+    // Outside the layout below: a hidden child there would still take a place.
+    head-ruler := Text {
+        visible: false;
+        text: Theme.fit-text ? Theme.upper(root.label) : "";
+        font-family: Theme.font-family;
+        font-size: min(16px, max(12px, 1.55 * Theme.vh));
+        font-weight: 400;
+        letter-spacing: 0.14 * self.font-size;
+    }
+
     HorizontalLayout {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         spacing: 5px;
@@ -55,7 +65,11 @@ export component BrowserColHeader inherits Interaction {
             font-family: Theme.font-family;
             // Scales from 16px at 1080p down to 12px on compact viewports so narrow column
             // headers (PLAYERS, PING, LOCATION) stay whole alongside their sort arrow.
-            font-size: min(16px, max(12px, 1.55 * Theme.vh));
+            // A longer heading steps down further to keep a gap before the
+            // next column; English keeps its size.
+            font-size: !Theme.fit-text ? min(16px, max(12px, 1.55 * Theme.vh))
+                : max(8px, min(head-ruler.font-size,
+                    head-ruler.font-size * max(0px, root.width - (root.sorted ? 13px : 0px) - 6px) / max(1px, head-ruler.preferred-width)));
             font-weight: 400;
             letter-spacing: 0.14 * self.font-size;
             color: root.text-ink;

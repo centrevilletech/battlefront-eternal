@@ -1533,7 +1533,18 @@ export component DirectConnectModal inherits Rectangle {
     }
 
     property <length> card-w: min(688px, root.width * 0.92);
-    property <length> card-h: 257px;
+    // A translated status takes as many lines as it needs and the card grows by them.
+    property <length> status-extra: max(0px, status-ruler.preferred-height - 20px);
+    status-ruler := Text {
+        visible: false;
+        width: root.card-w - 64px * root.sx;
+        text: Theme.fit-text ? MpModel.direct-status-text : "";
+        font-family: Theme.font-family;
+        font-size: 14px;
+        font-weight: 400;
+        wrap: word-wrap;
+    }
+    property <length> card-h: 257px + (Theme.fit-text ? root.status-extra : 0px);
     property <float> sx: (root.card-w / 1px) / 688.0;
 
     Surface {
@@ -1606,19 +1617,20 @@ export component DirectConnectModal inherits Rectangle {
             x: 32px * root.sx;
             y: 162px;
             width: root.card-w - 64px * root.sx;
-            height: 20px;
+            height: Theme.fit-text ? 20px + root.status-extra : 20px;
             text: MpModel.direct-status-text;
             font-family: Theme.font-family;
             font-size: 14px;
             font-weight: 400;
             color: MpModel.direct-status-error ? Theme.bfe-note : Theme.bfe-text-dim;
             vertical-alignment: center;
+            wrap: Theme.fit-text ? word-wrap : no-wrap;
             overflow: elide;
         }
 
         HorizontalLayout {
             x: 33px * root.sx;
-            y: 185px;
+            y: 185px + (Theme.fit-text ? root.status-extra : 0px);
             height: 43px;
             spacing: 9px * root.sx;
             alignment: start;
@@ -1686,7 +1698,16 @@ export component PasswordModal inherits Rectangle {
     }
 
     property <length> card-w: min(688px, root.width * 0.92);
-    property <length> card-h: 296px;
+    property <length> note-extra: max(0px, note-ruler.preferred-height - 22px);
+    note-ruler := Text {
+        visible: false;
+        width: root.card-w - 64px * root.sx;
+        text: Theme.fit-text ? MpModel.password-note : "";
+        font-family: Theme.font-family;
+        font-size: 15px;
+        wrap: word-wrap;
+    }
+    property <length> card-h: 296px + (Theme.fit-text ? root.note-extra : 0px);
     property <float> sx: (root.card-w / 1px) / 688.0;
 
     Surface {
@@ -1748,18 +1769,19 @@ export component PasswordModal inherits Rectangle {
             x: 32px * root.sx;
             y: 178px;
             width: root.card-w - 64px * root.sx;
-            height: 22px;
+            height: Theme.fit-text ? 22px + root.note-extra : 22px;
             text: MpModel.password-note;
             font-family: Theme.font-family;
             font-size: 15px;
             color: Theme.bfe-note;
             vertical-alignment: center;
+            wrap: Theme.fit-text ? word-wrap : no-wrap;
             overflow: elide;
         }
 
         HorizontalLayout {
             x: 33px * root.sx;
-            y: 220px;
+            y: 220px + (Theme.fit-text ? root.note-extra : 0px);
             height: 43px;
             spacing: 9px * root.sx;
             alignment: start;

@@ -1,6 +1,7 @@
 import { Theme, ControlState, MenuSound } from "../theme.slint";
 import { Interaction } from "interaction.slint";
 import { PageListRow, PageScroll } from "list.slint";
+import { FitText } from "typography.slint";
 
 // TextInput owns OS text composition, clipboard, selection and caret movement.
 // SelectField keeps the page look's closed value box and row-list popup.
@@ -28,8 +29,8 @@ export component InputField inherits Rectangle {
     }
     preferred-height: Theme.field-height;
     height: self.preferred-height;
+    // Every caller sets a width, or in a layout the widths it may have.
     preferred-width: 260px;
-    width: self.preferred-width;
     background: Theme.dialog-input-bg;
     border-width: root.visual-state == ControlState.focused ? 2px : 1px;
     border-color: root.visual-state == ControlState.focused ? Theme.dialog-input-focus-border : Theme.bfe-dialog-button-border;
@@ -37,7 +38,18 @@ export component InputField inherits Rectangle {
     opacity: root.disabled ? 0.4 : 1;
     forward-focus: input;
     hit := TouchArea { mouse-cursor: root.disabled ? MouseCursor.default : MouseCursor.text; clicked => { if (!root.disabled) { input.focus(); } } }
-    if root.text == "": Text {
+    if root.text == "" && Theme.fit-text: FitText {
+        x: Theme.dialog-input-pad-x;
+        y: 1px;
+        height: parent.height - 2px;
+        width: parent.width - 2 * self.x;
+        text: root.placeholder;
+        size: root.font-size;
+        weight: 600;
+        two-lines: true;
+        ink: Theme.bfe-text-faint;
+    }
+    if root.text == "" && !Theme.fit-text: Text {
         x: Theme.dialog-input-pad-x;
         y: 0px;
         height: parent.height;
@@ -209,7 +221,7 @@ export component SelectField inherits Interaction {
     // Never drawn: a layout's preferred width is its widest child, which is the widest option text.
     widest := VerticalLayout {
         x: 0px; y: 0px; width: 0px; height: 0px;
-        for choice in root.choices: Text {
+        for choice in root.fit-widest || !Theme.fit-text ? root.choices : []: Text {
             opacity: 0;
             text: root.uppercase ? Theme.upper(choice) : choice;
             font-family: Theme.font-family;
@@ -218,7 +230,20 @@ export component SelectField inherits Interaction {
             letter-spacing: 0.1 * self.font-size;
         }
     }
+    if Theme.fit-text: FitText {
+        x: label-text.x;
+        y: 1px;
+        width: label-text.width;
+        height: parent.height - 2px;
+        text: label-text.text;
+        size: root.font-size;
+        weight: label-text.font-weight;
+        tracking: root.compact ? 0.01 : root.accent-style ? 0.16 : root.uppercase ? 0.1 : 0.04;
+        two-lines: true;
+        ink: root.accent-style ? Theme.bfe-accent-ink : root.uppercase ? Theme.bfe-text : Theme.page-theme-select-ink;
+    }
     label-text := Text {
+        visible: !Theme.fit-text;
         x: root.inset;
         y: 0px;
         width: parent.width - root.inset - root.arrow-room;
@@ -263,6 +288,7 @@ export component SelectField inherits Interaction {
                 x: 0px; y: 0px; width: choices-scroll.row-width;
                 spacing: 0px;
                 for choice[index] in root.choices: PageListRow {
+                    in-view: choices-scroll.in-view(index * Theme.list-row-height, Theme.list-row-height);
                     cells: [choice];
                     uppercase: root.uppercase;
                     disabled: index < root.disabled-choices.length ? root.disabled-choices[index] : false;

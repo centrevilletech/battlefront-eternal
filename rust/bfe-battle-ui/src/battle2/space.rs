@@ -149,7 +149,8 @@ fn strip(p: &mut Painter<'_>, opacity: f32, text: std::fmt::Arguments<'_>) {
         }
         // A translation too long even so gets a taller box, upwards, with its lines centred in it.
         let english = bfe_render::hud_model2::language::active().code() == "en";
-        if !english && w.word_break && w.text_box[0] > 0. && !super::paint::native_caption(p, w, None, text, Some(w.text_box[0])) {
+        let mut fit = None;
+        if !english && w.word_break && w.text_box[0] > 0. && !super::paint::native_caption(p, w, None, text, Some(w.text_box[0]), &mut fit) {
             let (setting, rows, rect) = grown(p, w, strip.rect, text);
             p.bordered_at(strip, rect, background);
             p.set_wrapped(setting, rows, color, text);
@@ -159,7 +160,7 @@ fn strip(p: &mut Painter<'_>, opacity: f32, text: std::fmt::Arguments<'_>) {
         p.bordered(strip, background);
         // Only the standard bordered strip reserves this much vertical space.
         // Standalone or custom text widgets keep their authored font and layout.
-        if super::paint::native_caption(p, w, Some(color), text, Some(w.text_box[0])) {
+        if super::paint::native_caption(p, w, Some(color), text, Some(w.text_box[0]), &mut fit) {
             p.glyph_limit = labels;
             return;
         }
@@ -175,7 +176,8 @@ fn grown<'a>(
     use super::paint::{Rows, Setting, TEXT_SPACING};
     let setting = Setting { font: &w.font, align: w.align, valign: 0, shadow: w.shadow, scale: 1., spacing: TEXT_SPACING };
     let step = p.line_height(&w.font);
-    let mut rows = Rows { at: w.at, width: w.text_box[0], step, count: 8 };
+    let width = w.text_box[0] * super::paint::HINT_DARK;
+    let mut rows = Rows { at: [w.at[0] + (w.text_box[0] - width) * 0.5, w.at[1]], width, step, count: 8 };
     rows.count = p.wrapped_rows(setting, rows, text).max(1);
     let [x, y, width, height] = rect;
     let tall = height.max(rows.count as f64 * step);

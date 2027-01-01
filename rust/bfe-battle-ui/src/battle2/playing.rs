@@ -2109,7 +2109,7 @@ fn target_info(p: &mut Painter<'_>, t: &Target<'_>, team: u8, f: f32, opacity: f
         p.place(w.pin);
         let color = faded(w.color, opacity);
         let name = t.name.resolve(p.catalog);
-        if !super::paint::native_caption(p, w, Some(color), format_args!("{name}"), None) {
+        if !super::paint::native_caption(p, w, Some(color), format_args!("{name}"), None, &mut None) {
             p.game_label(w, w.at, color, t.name);
         }
     }

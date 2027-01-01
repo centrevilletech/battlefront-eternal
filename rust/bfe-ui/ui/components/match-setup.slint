@@ -6,7 +6,7 @@
 // owns every value; this component only shows them and reports what was used.
 import { Theme, ControlState, MenuSound } from "../theme.slint";
 import { Interaction } from "interaction.slint";
-import { PageText, TextRole } from "typography.slint";
+import { PageText, TextRole, FitText } from "typography.slint";
 import { PageButton, ButtonVariant } from "button.slint";
 import { SelectField } from "field.slint";
 import { PageList, ListEntry, PageScroll } from "list.slint";
@@ -106,7 +106,31 @@ export component PanelHead inherits Rectangle {
         fill: Theme.bfe-panel-bg;
         bottom-cut: false;
     }
+    // A translated heading and its note share the strip by their lengths.
+    if Theme.fit-text: Rectangle {
+        x: root.inset; y: 0px; width: parent.width - 2 * self.x; height: parent.height;
+        property <length> room: max(0px, self.width - (root.note != "" ? 8px : 0px));
+        property <float> share: min(1, self.room / max(1px, fit-label.natural + fit-note.natural));
+        fit-label := FitText {
+            x: 0px; y: 0px; height: parent.height;
+            width: root.note == "" ? parent.width : self.natural * parent.share;
+            text: root.label;
+            size: Theme.label-font-size;
+            tracking: 0.2;
+            ink: Theme.bfe-text-dim;
+        }
+        fit-note := FitText {
+            x: parent.width - self.width; y: 0px; height: parent.height;
+            width: self.natural * parent.share;
+            text: root.note;
+            size: Theme.note-font-size;
+            tracking: 0.12;
+            ink: Theme.bfe-text;
+            align: TextHorizontalAlignment.right;
+        }
+    }
     head-label := PageText {
+        visible: !Theme.fit-text;
         x: root.inset;
         width: root.note == "" ? parent.width - 2 * root.inset
             : min(self.preferred-width, max(0px, parent.width * 0.45 - root.inset));
@@ -117,7 +141,7 @@ export component PanelHead inherits Rectangle {
         horizontal-alignment: left;
         text: root.label;
     }
-    if root.note != "": PageText {
+    if root.note != "" && !Theme.fit-text: PageText {
         x: max(parent.width * 0.35, root.inset + head-label.width + 8px);
         y: 0px;
         width: max(0px, parent.width - self.x - root.inset);
@@ -160,6 +184,7 @@ component ArrowButton inherits Interaction {
 // One settings control: a slider or a choice; greyed with "NOT YET" when this build does not honour it.
 component SettingLine inherits Rectangle {
     in property <SettingRow> item;
+    in property <bool> in-view;
     callback stepped(int);
     callback moved(float);
     callback hovered();
@@ -168,6 +193,7 @@ component SettingLine inherits Rectangle {
     // position back whenever the row's value changes (another page's control, or the stepped value).
     changed item => { line.fraction = root.item.fraction; }
     line := OptionRow {
+        in-view: root.in-view;
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         label: root.item.label;
         value-text: root.item.value;
@@ -508,20 +534,38 @@ export component MatchSetup inherits Rectangle {
         property <length> arrow-w: root.width < 900px ? max(20px, 0.6 * root.btn-h) : root.btn-h;
         property <length> b-w: max(0px, (self.width - 2 * self.arrow-w - 3 * self.b-gap) / 2);
         property <length> b-unit: root.show-shuffle ? max(0px, 2 * self.b-w - self.b-gap) / 2.92 : self.b-w;
-        PageButton {
-            x: 0px; y: root.panels-h + root.v-gap; width: parent.b-unit * 0.82;
+        // Translated, each button's share of the same row follows its own word's length, beside
+        // the 4px a button keeps at both ends of its label.
+        property <length> remove-word: remove-button.preferred-width - 2 * Theme.label-inset;
+        property <length> all-word: all-button.preferred-width - 2 * Theme.label-inset;
+        shuffle-ruler := Text {
+            visible: false;
+            text: Theme.fit-text && root.show-shuffle ? Theme.format-label(Theme.localized("SHUFFLE"), !Theme.bf2) : "";
+            font-family: Theme.font-family;
+            font-size: Theme.button-small-font-size;
+            font-weight: Theme.button-weight;
+            letter-spacing: Theme.button-small-font-size * Theme.button-small-tracking;
+        }
+        property <length> words-room: root.show-shuffle ? max(0px, 2 * self.b-w - self.b-gap) : 2 * self.b-w;
+        property <float> word-share: max(0px, self.words-room - (root.show-shuffle ? 24px : 16px)) / max(1px, self.remove-word + self.all-word + shuffle-ruler.preferred-width);
+        property <length> remove-w: Theme.fit-text ? self.remove-word * self.word-share + 8px : self.b-unit * 0.82;
+        property <length> all-w: Theme.fit-text ? self.all-word * self.word-share + 8px : self.b-unit * 1.18;
+        remove-button := PageButton {
+            x: 0px; y: root.panels-h + root.v-gap; width: parent.remove-w;
             min-btn-width: 0px;
             variant: ButtonVariant.small; label: "REMOVE"; focus-on-hover: false; disabled: root.disabled || picker-box.leaving;
             activated => { root.remove(); }
         }
-        PageButton {
-            x: parent.b-unit * 0.82 + parent.b-gap; y: root.panels-h + root.v-gap; width: parent.b-unit * 1.18;
+        all-button := PageButton {
+            x: parent.remove-w + parent.b-gap; y: root.panels-h + root.v-gap; width: parent.all-w;
             min-btn-width: 0px;
             variant: ButtonVariant.small; label: "REMOVE ALL"; focus-on-hover: false; disabled: root.disabled || picker-box.leaving;
             activated => { root.remove-all(); }
         }
         if root.show-shuffle: PageButton {
-            x: parent.b-unit * 2.0 + 2 * parent.b-gap; y: root.panels-h + root.v-gap; width: parent.b-unit * 0.92;
+            x: Theme.fit-text ? parent.remove-w + parent.all-w + 2 * parent.b-gap : parent.b-unit * 2.0 + 2 * parent.b-gap;
+            y: root.panels-h + root.v-gap;
+            width: Theme.fit-text ? shuffle-ruler.preferred-width * parent.word-share + 8px : parent.b-unit * 0.92;
             min-btn-width: 0px;
             variant: ButtonVariant.small; label: "SHUFFLE"; focus-on-hover: false;
             disabled: root.disabled || picker-box.leaving || root.playlist.length < 2;
@@ -597,6 +641,7 @@ export component MatchSetup inherits Rectangle {
                 height: settings-page.list-h;
                 content-height: root.settings.length * settings-page.stride;
                 for row[i] in root.settings: SettingLine {
+                    in-view: settings-scroll.in-view(i * settings-page.stride, settings-page.row-h);
                     x: 0px;
                     y: i * settings-page.stride;
                     width: settings-scroll.row-width;
