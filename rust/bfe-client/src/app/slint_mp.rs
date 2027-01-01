@@ -911,7 +911,7 @@ impl SlintHost {
                 let paras: Vec<SharedString> = message
                     .split("\n\n")
                     .skip(1)
-                    .map(|paragraph| shown(paragraph))
+                    .map(shown)
                     .collect();
                 (true, if *selected_accept { 1 } else { 0 }, Some(paras))
             }
