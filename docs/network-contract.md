@@ -222,6 +222,13 @@ if the craft crosses the edge that tick. Under or beside the hangar the pilot
 stays aboard. Host and prediction check the same fixed surfaces. Landed exits
 and the wire layout are unchanged.
 
+**Disguise kits after Preview 508.** From `bfe-sim-71`, bit `0x10` in the
+unit flags (schema 6, byte offset 4) means a living Battlefront II soldier
+wears the other team's first uniform. The bit changes immediately on use
+or removal. It is clear on dead units, droidekas and all Battlefront (2004)
+units. Earlier snapshots have it clear. The field size, class, team and
+weapon ids stay the same. Clients use the mission roster for the look.
+
 **Crowded battles after Preview 508.** The size check that lowers a crowded
 Battlefront II mission's armies no longer counts a soldier's award weapons
 beside the weapons they replace. In a battle on the player's own machine it also

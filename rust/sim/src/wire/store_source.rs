@@ -708,7 +708,8 @@ impl Source {
             let links = NativeLinks { battle:w.battle,store, peers: &source.peers, words };
             source.summaries.take(tick, epoch, store, strings, &source.capture, &links, &mut source.stage)?;
             let defs = crate::combat::module::defs_ref(&w.combat);
-            source.world.take(tick, store, strings, &defs.weapons, &source.capture, &mut source.stage, |r,u|crate::units::f3::wire_visible_in(w.units,w.fleet,store,r,u))?;
+            source.world.take(tick, store, strings, &defs.weapons, &source.capture, &mut source.stage, |_, _| false,
+                |r,u|crate::units::f3::wire_visible_in(w.units,w.fleet,store,r,u))?;
             source.fields.take(tick, epoch, store, strings, &NativeProps {w}, source.names, &mut source.stage)?;
             source.stage.finish(&[7., 8., 9., 10.]); std::mem::swap(stagger, &mut source.stage); Ok(())
         })();
@@ -726,7 +727,9 @@ impl Source {
             let links = NativeLinks { battle:w.battle,store, peers: &source.peers, words };
             source.summaries.take(tick, epoch, store, strings, &source.capture, &links, &mut source.stage)?;
             let defs = crate::combat::module::defs_ref(&w.combat);
-            source.world.take(tick, store, strings, &defs.weapons, &source.capture, &mut source.stage, |r,u|crate::units::f3::wire_visible_in(w.units,w.fleet,store,r,u))?;
+            source.world.take(tick, store, strings, &defs.weapons, &source.capture, &mut source.stage,
+                |r, u| crate::units::infantry::disguise::active(w.units, r, u).is_some(),
+                |r,u|crate::units::f3::wire_visible_in(w.units,w.fleet,store,r,u))?;
             super::store_world::take_swbf2(tick, store, w.units, &w.movement.swbf2, &mut source.stage)?;
             source.fields.take(tick, epoch, store, strings, &NativeProps {w}, source.names, &mut source.stage)?;
             source.melee.take(tick, w.units, store, w.combat.powers.as_deref(), &w.combat.power_effects, &mut source.stage)?;

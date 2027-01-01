@@ -1880,7 +1880,7 @@ impl Hud {
             if units == hud_model::MAX_UNITS {
                 break;
             }
-            let class = row[r::CLASS_ID] as usize;
+            let (team, class) = receiver.apparent(row);
             let Some(def) = self.unit_defs.get(class) else { continue };
             let kind = row[r::KIND] as u32;
             if !matches!(kind, k::SOLDIER | k::DROIDEKA | k::VEHICLE) {
@@ -1895,7 +1895,7 @@ impl Hud {
             input[U::VISUAL_X] = row[r::POSITION];
             input[U::VISUAL_Z] = row[r::POSITION + 2];
             input[U::YAW] = row[r::YAW];
-            input[U::TEAM] = row[r::TEAM];
+            input[U::TEAM] = f64::from(team);
             input[U::ALIVE] = (row[r::DEAD] == 0. && row[r::HEALTH] > 0.) as u8 as f64;
             input[U::DEAD] = row[r::DEAD];
             input[U::HAS_POSITION] = 1.;

@@ -52,6 +52,9 @@ fn text(strings: &Strings, id: f64) -> Result<&[u16]> {
         .ok_or(Error::Shape)
 }
 
+/// Schema 6, byte four. A living soldier has taken the other army's uniform.
+pub const UNIT_DISGUISED: u8 = 0x10;
+
 /// The fixed unit header is id, flags, dead/state times, roster slot,
 /// selected primary/secondary ids, repair-string id, weapon count. Each
 /// weapon is id, level, flags, seven nullable-defaulted numbers, target and

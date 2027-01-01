@@ -139,6 +139,7 @@ mod tests {
             payload: vec![0; 21],
         };
         field.payload[0] = 3;
+        field.payload[4] = crate::wire::presentation::UNIT_DISGUISED;
         field.payload[19] = 1;
         field.payload[20] = 3;
         field.payload.extend_from_slice(b"key");
@@ -158,10 +159,12 @@ mod tests {
         let mut owner = other;
         owner.repair = Some(3);
         let public = other.project(&field, &mut scratch).unwrap().payload.clone();
+        assert_eq!(public[4], crate::wire::presentation::UNIT_DISGUISED);
         assert_eq!(public[20], 0);
         assert_eq!(&public[21..26], &[8, 0, 1, 15, 14]);
         assert_eq!(public.len(), 26 + 12);
         let own = owner.project(&field, &mut scratch).unwrap();
+        assert_eq!(own.payload[4], crate::wire::presentation::UNIT_DISGUISED);
         assert_eq!(&own.payload[21..24], b"key");
         assert_eq!(&own.payload[24..], &public[21..]);
         field.payload[21..24].copy_from_slice(b"new");

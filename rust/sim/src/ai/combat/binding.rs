@@ -15,7 +15,7 @@ use super::agent::{can_engage, Reservations};
 use super::aim::{aim_point_for, lead_point, resolve, skill_curves};
 use super::enhanced::EnhancedCombat;
 use super::perception::{
-    acoustic_response, alert_response, broadcast_acoustic, clear_candidate, hazard_response, notify_damage, notify_danger_with, notify_targeted_shot,
+    acoustic_response, alert_response, broadcast_acoustic, candidate_of, clear_candidate, hazard_response, notify_damage, notify_danger_with, notify_targeted_shot,
     scan, sight_range, thin, tracker_update, Attacker, DangerState, DeferredLos, Packet, Response, TargetTracker,
 };
 use super::weapons_ai::{consume_fire, def_at, rebuild_protected_humans, selected_weapon, sensor_range, Shared};
@@ -190,8 +190,7 @@ impl CombatAi {
     /// `acquiredTarget(agent)`.
     pub fn acquired_target<W: World + ?Sized>(&mut self, w: &mut W, agent: Obj) -> Option<Obj> {
         let controller = w.agent_controller(agent);
-        let c = w.ctl(controller).perception.as_ref().and_then(|p| p.candidate);
-        resolve(w, c)
+        candidate_of(w, controller)
     }
 
     /// `canEngage(controller, target)`.
