@@ -4661,14 +4661,16 @@ impl StandaloneWindowApp {
                             if self.window_mode.fullscreen { "full screen" } else { "windowed" },
                             display_server_name(self.window.as_deref()),
                         );
-                        battle.bug.send(Self::bug_env(
+                        let mut env = Self::bug_env(
                             &self.settings,
                             self.shell.as_deref(),
                             &self.gpu_driver,
                             &window_line,
                             hosting_log,
                             battle.pause_menu.bug_credit(),
-                        ));
+                        );
+                        env.facts.push(("controller".into(), self.pad.report_device()));
+                        battle.bug.send(env);
                     }
                     battle.step_bug_report();
                     if let Some(ui) = &mut self.slint_ui {
