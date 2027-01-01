@@ -107,6 +107,10 @@
     "unsafe": 0,
     "wide": 0
   },
+  "bfe-ui-test-support": {
+    "unsafe": 0,
+    "wide": 0
+  },
   "bfe-upscale": {
     "unsafe": 0,
     "wide": 0

@@ -119,18 +119,12 @@ impl Stage {
     fn still(&self) -> Vec<Rgb8Pixel> {
         platform::update_timers_and_animations();
         let (w, h, _) = self.size.get();
-        let mut pixels = vec![Rgb8Pixel::default(); (w * h) as usize];
-        self.window.request_redraw();
-        assert!(self.window.draw_if_needed(|r| { r.render(&mut pixels, w as usize); }));
-        pixels
+        bfe_ui_test_support::render(&self.window, w, h)
     }
 
     fn difference(&self, a: &[Rgb8Pixel], b: &[Rgb8Pixel]) -> Option<Bounds> {
-        let w = self.size.get().0 as usize;
-        a.iter().zip(b).enumerate().filter(|(_, (a, b))| a != b).fold(None, |found: Option<Bounds>, (i, _)| {
-            let (x, y) = (i % w, i / w);
-            let (l, t, r, b) = found.unwrap_or((x, y, x, y));
-            Some((l.min(x), t.min(y), r.max(x), b.max(y)))
+        bfe_ui_test_support::diff_bounds(a, b, self.size.get().0).map(|rect| {
+            (rect.min_x as usize, rect.min_y as usize, rect.max_x as usize, rect.max_y as usize)
         })
     }
 

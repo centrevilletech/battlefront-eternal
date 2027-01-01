@@ -808,10 +808,19 @@ version = "0.1.0"
 dependencies = [
  "bfe-family",
  "bfe-text",
+ "bfe-ui-test-support",
  "i-slint-renderer-software",
  "serde_json",
  "slint",
  "slint-build",
+]
+
+[[package]]
+name = "bfe-ui-test-support"
+version = "0.1.0"
+dependencies = [
+ "i-slint-renderer-software",
+ "slint",
 ]
 
 [[package]]

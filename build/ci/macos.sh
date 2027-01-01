@@ -34,6 +34,7 @@ strict_clippy_crates=(
   bfe-script
   bfe-text
   bfe-ui
+  bfe-ui-test-support
   bfe-interface
   bfe-shell
   bfe-video
@@ -72,6 +73,7 @@ test_crates=(
   bfe-script
   bfe-text
   bfe-ui
+  bfe-ui-test-support
   bfe-interface
   bfe-shell
   bfe-video
