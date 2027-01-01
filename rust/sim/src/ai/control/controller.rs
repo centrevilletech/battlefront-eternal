@@ -404,6 +404,8 @@ pub struct Controller {
     pub unit: Option<UKey>,
     pub generation: f64,
     pub agent: Option<super::agents::Agent>,
+    /// What a player's follower remembers of the way while something else has come up.
+    pub trail: Option<(EntRef, Box<super::escort::Escort>)>,
     pub commands: CommandQueue,
     /// An eligible Space pilot keeps the next scan time across agent changes.
     pub station_scan: Option<f64>,
@@ -469,6 +471,7 @@ impl Controller {
             agent: None,
             commands: CommandQueue::new(),
             station_scan: None,
+            trail: None,
             phase: 0.0,
             published: false,
             request: MoveRequest::default(),

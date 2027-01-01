@@ -302,6 +302,9 @@ impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> AiWorld for World<'_,'_,C,M,S> 
     fn unit_sphere_radius(&mut self,key:UKey)->Option<f64> { Some(self.combat(|f,_|CombatWorld::sphere(f,key).radius)) }
     fn unit_forward(&mut self,key:UKey)->Option<Vec3> { Some(point(self.combat(|f,_|CombatWorld::forward(f,key)))) }
     fn unit_origin(&mut self,key:UKey)->Option<Vec3> { Some(point(self.combat(|f,_|CombatWorld::origin(f,key)))) }
+    fn unit_run(&mut self, key: UKey, on: bool) {
+        if let Some(super::entities::Entity::Unit(unit)) = self.rows.state.entities.get(key) { crate::units::infantry::bot_input::run(self.rows.w, unit, on); }
+    }
     fn squad_limit(&self) -> usize {
         use crate::battle::rules::awards::MedalCareer;
         let career = self.rows.w.event_rules().map(|rules| rules.medal_career());
@@ -713,6 +716,7 @@ impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> AiWorld for World<'_,'_,C,M,S> 
     fn nav_rally(&self, from: Vec3, back: f64) -> Option<Vec3> { self.rows.state.navigation.nav.rally(from, back) }
     fn nav_floor(&self, point: Vec3) -> f64 { self.rows.state.navigation.nav.floor(point) }
     fn nav_clip_segment(&mut self, from: Vec3, to: Vec3, radius: f64, mask: f64) -> (bool, Vec3) { let mut end=to;let hit=self.rows.state.navigation.nav.barriers.obstruct(from,&mut end,radius,v8math::to_uint32(mask),None,None);(hit,end) }
+    fn nav_steps_clear(&mut self, from: Vec3, to: Vec3) -> bool { super::live::direct_walk_clear(self.rows.w, from, to) }
     fn nav_in_danger_region(&mut self, point: Vec3, pad: f64) -> bool { let _=(point,pad);false }
     fn nav_query_hints(&mut self, mask: f64, center: Vec3, half_extent: f64, cap: f64, requester: Option<UKey>) -> List<usize> { self.rows.state.hints.as_ref().expect("prepared native hints").query(&self.rows.state.navigation.nav,v8math::to_uint32(mask),center,half_extent,cap,requester,self.facts.time) }
     fn nav_hints_len(&self) -> usize { self.rows.state.navigation.nav.hints.list.len() }

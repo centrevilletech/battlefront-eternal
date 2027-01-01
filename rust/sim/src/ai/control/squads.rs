@@ -130,7 +130,7 @@ fn sight(aim: Vec3, to: Vec3) -> Option<f64> {
 
 /// A follower may have stopped to fight. His saved order still occupies a
 /// squad place and only the same leader, in the same life, can dismiss him.
-fn following(orders: &CommandQueue) -> Option<EntRef> {
+pub(super) fn following(orders: &CommandQueue) -> Option<EntRef> {
     std::iter::once(&orders.current).filter(|_| !orders.current_done)
         .chain(orders.queue.iter()).find(|order| order.kind == goal::FOLLOW)?.ref_a
 }

@@ -551,6 +551,54 @@ fn swbf2_squad_command_calls_one_defender_then_releases_him() {
     }
 }
 
+/// The player walks `route` at `speed` metres a second and then stands for three seconds. How far his follower (body 1)
+/// ever was from him, how far he is in the end, and the furthest he moved in one tick.
+fn lead(arena: &mut Arena, route: &[[f64; 2]], speed: f64) -> (f64, f64, f64) {
+    let ([mut x, _, mut z], mut old) = (arena.unit_pos(0), arena.unit_pos(1));
+    let (mut most, mut step) = (0f64, 0f64);
+    let mut tick = |arena: &mut Arena, at: [f64; 2]| {
+        put(arena, 0, at);
+        arena.run(1);
+        let now = arena.unit_pos(1);
+        (most, step) = (v8math::max(most, arena.distance(0, 1)), v8math::max(step, v8math::hypot(now[0] - old[0], now[2] - old[2])));
+        old = now;
+    };
+    for &[to_x, to_z] in route {
+        let (dx, dz) = (to_x - x, to_z - z);
+        let steps = v8math::ceil(v8math::hypot(dx, dz) / speed * 60.) as usize;
+        for i in 1..=steps {
+            let part = i as f64 / steps as f64;
+            tick(arena, [x + dx * part, z + dz * part]);
+        }
+        (x, z) = (to_x, to_z);
+    }
+    for _ in 0..180 { tick(arena, [x, z]); }
+    (most, arena.distance(0, 1), step)
+}
+
+#[test]
+fn a_2005_follower_stays_by_the_player_in_the_open_and_round_a_wall() {
+    for enhanced in [false, true] {
+        for wall in [false, true] {
+            // A long wall across the way back, which the player goes round.
+            if wall { Arena::next_walls(&[[-30., 14., 12., 15.]]); }
+            Arena::next_sequel_plan(&[[0., 0., 0.], [18., 0., 0.], [18., 0., 30.], [0., 0., 30.]], &[(0, 1), (1, 2), (2, 3)], 6.);
+            let mut arena = battle(true, enhanced, &[player(1., 0., 0.), soldier(1., 0., 5.)]);
+            add_post(&mut arena, 1., -60., 0., 10.);
+            arena.activate();
+            arena.run(12);
+            assert_eq!(squad_press(&mut arena, 0, 1), Some(2));
+            arena.run(30);
+            let (most, end, step) = lead(&mut arena, &[[18., 0.], [18., 30.], [0., 30.]], 5.);
+            println!("Enhanced {enhanced}, wall {wall}: at most {most:.1} m behind, {end:.1} m in the end, {step:.2} m in a tick");
+            assert!(arena.controller(1).commands.under_order());
+            assert!(most < 10., "he falls {most:.1} m behind");
+            assert!(end < 4., "he stops {end:.1} m off");
+            assert!(step < 0.5, "he moved {step:.2} m in one tick");
+        }
+    }
+}
+
 #[test]
 fn swbf2_squad_command_replaces_the_followers_of_a_full_squad_one_at_a_time() {
     use crate::battle::rules::awards::{MedalCareer, MEDALS};
