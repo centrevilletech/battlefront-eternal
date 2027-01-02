@@ -260,7 +260,7 @@ Runtime conventions currently implemented:
 The ignored `swbf2_combos_real` test requires two paths. Set
 `BFE_SWBF2_CONTENT_DIR` to the prepared package root containing `sides/` and
 `BFE_SWBF2_COMBO_ORACLE` to a separately held JSON file of expectations.
-Run `cargo test -p sim --test swbf2_combos_real -- --ignored --nocapture` from
+Run `cargo test -p sim --test sim_suite -- swbf2_combos_real:: --ignored --nocapture` from
 the Rust workspace.
 
 To produce an oracle, use an unmodified copy of the package. For each unit and

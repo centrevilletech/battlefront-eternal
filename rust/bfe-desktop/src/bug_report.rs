@@ -1265,7 +1265,7 @@ mod tests {
         let silent = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://127.0.0.1:{}/f/x", silent.local_addr().unwrap().port());
         let began = std::time::Instant::now();
-        let Outcome::Failed { reason, .. } = deliver(&Report { screenshot_png: None, ..Report::default() }, &endpoint, Duration::from_secs(1)) else { panic!() };
+        let Outcome::Failed { reason, .. } = deliver(&Report { screenshot_png: None, save_dir: dir.join("logs"), ..Report::default() }, &endpoint, Duration::from_secs(1)) else { panic!() };
         assert_eq!(reason, "the report service did not answer in time. Check the internet connection.");
         assert!(began.elapsed() < Duration::from_secs(8), "{:?}", began.elapsed());
         drop(silent);

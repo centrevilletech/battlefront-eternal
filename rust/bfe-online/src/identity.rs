@@ -4,7 +4,7 @@
 // Ports `loadIdentity`, `getIdentity`, `signedHeaders`, `readOnlineConsent`,
 // and `writeOnlineConsent` from the desktop host, plus `verifySignature`
 // and `requireNotice` from `battlefront-eternal-master/src/auth.js` and
-// `identity` / `default_identity` from `rust/bfe-client/src/online/info.rs`.
+// `identity` / `default_identity` from `rust/bfe-client-core/src/online/info.rs`.
 
 use std::env;
 use std::fs::{self, OpenOptions};
@@ -39,7 +39,7 @@ const ED25519_PKCS8_PREFIX: [u8; 16] = [
 ];
 
 // Resolves the default native identity key path, matching
-// `rust/bfe-client/src/online/info.rs::default_identity`.
+// `rust/bfe-client-core/src/online/info.rs::default_identity`.
 pub fn default_identity_path() -> Option<PathBuf> {
     default_data_dir().map(|dir| dir.join("identity.key"))
 }
@@ -174,7 +174,7 @@ impl PlayerIdentity {
 
     // Loads an existing identity from `path` or creates a new 32-byte seed file
     // when the file does not exist. Supports both the native 32-byte raw seed
-    // format (`rust/bfe-client/src/online/info.rs::identity`) and
+    // format (`rust/bfe-client-core/src/online/info.rs::identity`) and
     // the desktop host's JSON PKCS#8 format (the desktop host).
     pub fn load_or_create(path: &Path) -> Result<Self, String> {
         match bfe_content::files::read_file(path, 8192) {

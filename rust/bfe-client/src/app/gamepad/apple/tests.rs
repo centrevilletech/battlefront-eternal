@@ -1,4 +1,5 @@
 use super::*;
+use super::super::PadKeys;
 use super::super::direction;
 use Input::{Attached, Button, Detached, Stick};
 

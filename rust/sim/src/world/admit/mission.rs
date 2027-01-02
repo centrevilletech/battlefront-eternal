@@ -1528,7 +1528,7 @@ mod tests {
         })).unwrap());
         let map_path = "maps/bay1/map.json";
         let mut map: Value = serde_json::from_slice(&files.read(map_path).unwrap()).unwrap();
-        map["name"] = json!("bay1");
+        map["name"] = crate::test_json(r#""bay1""#);
         map["missions"][entry] = json!({"layers":[], "scripts":rows,"scriptManifest":path,
             "sides":{"rep":["bay_demo"],"gold":["bay_demo"]},
             "sideReads":[{"recorded":"rep","paths":{"dc:sides/guard/blue.lvl":"rep","dc:sides/guard/gold.lvl":"gold"}}]});
@@ -1537,8 +1537,8 @@ mod tests {
             if let Some(rel) = path.strip_prefix("sides/rep/") {
                 let bytes = if rel == "units.json" {
                     let mut side: Value = serde_json::from_slice(&data).unwrap();
-                    side["units"]["bay_demo"]["model"] = json!("gold_rig");
-                    side["units"]["bay_demo"]["actor"] = json!("actors/gold_rig.json");
+                    side["units"]["bay_demo"]["model"] = crate::test_json(r#""gold_rig""#);
+                    side["units"]["bay_demo"]["actor"] = crate::test_json(r#""actors/gold_rig.json""#);
                     serde_json::to_vec(&side).unwrap()
                 } else { data.to_vec() };
                 files.insert(&format!("sides/gold/{}", rel.replace("demo_rig", "gold_rig")), bytes);
@@ -1582,15 +1582,15 @@ mod tests {
         let path = "sides/rep/units.json";
         let mut side: Value = serde_json::from_slice(&files.read(path).unwrap()).unwrap();
         let mut other = side["units"]["bay_demo"].clone();
-        other["class"] = json!("opponent");
+        other["class"] = crate::test_json(r#""opponent""#);
         side["units"]["opponent"] = other;
-        side["units"]["guard"] = json!({"class":"guard","base":"soldier","actor":null});
-        side["units"]["roller"] = json!({"class":"roller","base":"walkerdroid",
-            "model":"demo_rig","actor":"actors/demo_rig.json"});
+        side["units"]["guard"] = crate::test_json(r#"{"class":"guard","base":"soldier","actor":null}"#);
+        side["units"]["roller"] = crate::test_json(r#"{"class":"roller","base":"walkerdroid",
+            "model":"demo_rig","actor":"actors/demo_rig.json"}"#);
         files.insert(path, serde_json::to_vec(&side).unwrap());
         let path = "maps/bay1/map.json";
         let mut map: Value = serde_json::from_slice(&files.read(path).unwrap()).unwrap();
-        map["missions"]["bay1c_ass"]["sides"]["rep"] = json!(["opponent","guard","roller","bay_demo"]);
+        map["missions"]["bay1c_ass"]["sides"]["rep"] = crate::test_json(r#"["opponent","guard","roller","bay_demo"]"#);
         files.insert(path, serde_json::to_vec(&map).unwrap());
         let classes = ["missing", "guard", "roller", "bay_demo"].map(|name| UnitClassSetup {
             class_name: name.into(), min_units: 0, max_units: None, points_to_unlock: 0,
@@ -2000,8 +2000,8 @@ mod tests {
             seed: 3,
         };
         let row = |id: &str| json!({"name":id,"id":id,"archive":"trials.lvl","file":body_path,"length":bytes.len(),"sha256":hash});
-        let absent = json!({"name":"Spool","id":"spool","archive":"trials.lvl","error":"absent",
-            "file":null,"length":null,"sha256":null});
+        let absent = crate::test_json(r#"{"name":"Spool","id":"spool","archive":"trials.lvl","error":"absent",
+            "file":null,"length":null,"sha256":null}"#);
         let rows = json!([row("bell"), absent, row("spare"), row("bell")]);
         let manifest = json!({"version":1,"family":"swbf2","map":"valley","mode":"eli","era":"cw","entry":"bell",
             "scripts":rows,"chunks":["bell","spare","bell"],"presentFiles":["side/cw.lvl","common.lvl","side/cw.lvl"]});
@@ -2014,7 +2014,7 @@ mod tests {
         assert_eq!(chain.present_files.as_ref(), ["common.lvl", "side/cw.lvl"]);
         assert_eq!(chain.chunks.len(), 2);
         assert!(Rc::ptr_eq(&chain.chunks[0].bytes, &chain.chunks[1].bytes));
-        for (index, key, bad) in [(0, "archive", Value::Null), (1, "length", json!(0)), (1, "name", json!("Ribbon"))] {
+        for (index, key, bad) in [(0, "archive", Value::Null), (1, "length", json!(0)), (1, "name", crate::test_json(r#""Ribbon""#))] {
             let mut changed = manifest.clone();
             changed["scripts"][index][key] = bad;
             let mut changed_map = map.clone();
@@ -2023,11 +2023,11 @@ mod tests {
             assert!(selection.read_chain(&files, &changed_map).is_err());
         }
         for (key, value) in [
-            ("family", json!("swbf1")),
-            ("era", json!("gcw")),
-            ("map", json!("other")),
-            ("mode", json!("ass")),
-            ("chunks", json!(["bell", "bell", "spare"])),
+            ("family", crate::test_json(r#""swbf1""#)),
+            ("era", crate::test_json(r#""gcw""#)),
+            ("map", crate::test_json(r#""other""#)),
+            ("mode", crate::test_json(r#""ass""#)),
+            ("chunks", crate::test_json(r#"["bell", "bell", "spare"]"#)),
         ] {
             let mut changed = manifest.clone();
             changed[key] = value;

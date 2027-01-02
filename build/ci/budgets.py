@@ -5,6 +5,14 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
 
+# Packages split out of another one. In the change that adds such a package, its
+# counts are added to the package it came from before comparing with the base, so
+# moving code keeps the same total allowance and no more.
+SPLITS = {
+    "bfe-client-core": "bfe-client",
+    "bfe-content-admission": "bfe-content-native",
+}
+
 
 def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT)
@@ -25,8 +33,25 @@ def increases(old, new):
                 yield f"{owner}: {rule} {before} -> {count}"
 
 
-def check(path, actual, base, *, initial=None):
+def joined(current, before):
+    """The current counts, with each package split out since the base added to its origin."""
+    result = {owner: dict(rules) for owner, rules in current.items()}
+    for part, origin in SPLITS.items():
+        if part in result and part not in before and origin in before:
+            moved = result.pop(part)
+            into = result.setdefault(origin, {})
+            for rule, count in moved.items():
+                into[rule] = into.get(rule, 0) + count
+    return result
+
+
+def check(path, actual, base, *, initial=None, owners=None):
+    """The budget must equal the measured counts: all of them, or with owners (the packages a
+    change can affect, as build/ci/quick.sh measures) the budget's entries for those alone."""
     current = json.loads((ROOT / path).read_bytes())
+    if owners is not None:
+        current = {owner: rules for owner, rules in current.items() if owner in owners}
+        actual = {owner: rules for owner, rules in actual.items() if owner in owners}
     if current != actual:
         for label, left, right in (("over budget", current, actual), ("retire allowance", actual, current)):
             for change in increases(left, right):
@@ -34,10 +59,11 @@ def check(path, actual, base, *, initial=None):
         raise ValueError(f"{path} must match the current counts (including workspace members)")
     prior = previous(path, base)
     if prior is not None:
+        current = json.loads((ROOT / path).read_bytes())
         before = json.loads(prior)
         for owner, counts in (initial or {}).items():
             before.setdefault(owner, counts)
-        raised = list(increases(before, current))
+        raised = list(increases(before, joined(current, before)))
         if raised:
             raise ValueError(f"{path} grew since {base}:\n" + "\n".join(raised))
 

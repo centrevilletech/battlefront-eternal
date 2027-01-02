@@ -1222,7 +1222,13 @@ fn a_battle_change_keeps_the_game_port_open() {
     let first = LocalDedicatedServer::start(&cfg, &srv_id, |_peer| false, |_m, _id, _n, _k, _d, _p| {})
         .expect("start the first battle");
     let port = first.port;
-    let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+    // Windows can give another test's server this port on 127.0.0.1 alone, and it would answer
+    // in our place. Ask over IPv6 where the machine has it.
+    let v6 = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port));
+    let address = match TcpStream::connect_timeout(&v6, Duration::from_secs(1)) {
+        Ok(_) => v6,
+        Err(_) => SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+    };
     let info = |pieces: &[&str]| -> Result<String, String> {
         let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).map_err(|e| e.to_string())?;
         stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -1240,7 +1246,7 @@ fn a_battle_change_keeps_the_game_port_open() {
 
     let handed = first.hand_over();
     // Between the battles: the TCP listener still accepts, and UDP sees no closed port.
-    let probe = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let probe = std::net::UdpSocket::bind((address.ip(), 0)).unwrap();
     probe.connect(address).unwrap();
     probe.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
     probe.send(b"not a handshake").unwrap();
@@ -3523,8 +3529,9 @@ fn ten_minute_eight_bot_battle_with_four_native_clients_joining_leaving_and_rejo
 
 // MultiplayerWorld.addPlayer must never borrow the dormant local player's body.
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn native_network_players_have_distinct_named_bodies() {
-    let Ok(content) = std::env::var("BFE_CONTENT_DIR") else { return };
+    let content = std::env::var("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let mut host = NativeWorldHost::load_from_content(Path::new(&content), "?map=nab2&side=rep&ai=classic&seed=1", 1).unwrap();
     assert!(host.world_admitted);
     let first = host.add_player("first", "First", false, true, false).unwrap();
@@ -3550,10 +3557,9 @@ fn native_network_players_have_distinct_named_bodies() {
 // EntityEdges.advance must deliver spawn and suicide through the native
 // connection lane, rather than merely acknowledging their transport receipt.
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn native_reliable_edges_spawn_suicide_and_respawn_on_the_assigned_team() {
-    let Ok(content) = std::env::var("BFE_CONTENT_DIR") else {
-        return;
-    };
+    let content = std::env::var("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let mut host = NativeWorldHost::load_from_content(
         Path::new(&content),
         "?map=nab2&side=rep&ai=off&seed=1",
@@ -3645,10 +3651,9 @@ fn native_reliable_edges_spawn_suicide_and_respawn_on_the_assigned_team() {
 /// 100 ms and whole snapshots every second (far units update less often, nothing freezes), and
 /// spawns within a second. The server used to offer such a client ten times its budget.
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn budget_limited_client_spawns_and_keeps_getting_whole_snapshots() {
-    let Ok(content) = std::env::var("BFE_CONTENT_DIR") else {
-        return;
-    };
+    let content = std::env::var("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let mut host = NativeWorldHost::load_from_content(
         Path::new(&content),
         "?map=kas2&side=imp&ai=enhanced&seed=1",
@@ -3765,10 +3770,9 @@ fn budget_limited_client_spawns_and_keeps_getting_whole_snapshots() {
 }
 
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn native_reliable_team_switch_publishes_and_spawns_the_other_side() {
-    let Ok(content) = std::env::var("BFE_CONTENT_DIR") else {
-        return;
-    };
+    let content = std::env::var("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let mut host = NativeWorldHost::load_from_content(
         Path::new(&content),
         "?map=nab2&side=rep&ai=off&seed=1",
@@ -4491,10 +4495,9 @@ fn operator_can_recover_from_a_nonregular_map_file() {
 
 
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn native_finished_empty_battle_restarts_before_next_join() {
-    let Some(content) = std::env::var_os("BFE_CONTENT_DIR") else {
-        return;
-    };
+    let content = std::env::var_os("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let mut host = NativeWorldHost::load_from_content(
         Path::new(&content),
         "?map=nab2&side=rep&ai=classic&seed=1",
@@ -4524,10 +4527,9 @@ fn native_finished_empty_battle_restarts_before_next_join() {
 
 
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn native_empty_server_ticks_before_first_player_joins() {
-    let Some(content) = std::env::var_os("BFE_CONTENT_DIR") else {
-        return;
-    };
+    let content = std::env::var_os("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let mut host = NativeWorldHost::load_from_content(
         Path::new(&content),
         "?map=nab2&side=rep&ai=classic&seed=1",
@@ -4813,11 +4815,12 @@ fn relay_join_and_handover(policy: &str) {
 /// the client's selection, and the released join authenticates, starts and
 /// receives state.
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn five_stale_listings_play_the_2004_battle_the_server_names() {
     use bfe_family::GameFamily;
     use bfe_online::browser::{compatible, ServerContract, ServerEntry};
     use bfe_online::declared::Statements;
-    let Ok(content) = std::env::var("BFE_CONTENT_DIR") else { return };
+    let content = std::env::var("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let dir = temp_dir("stale-listings");
     let cfg = ServerConfig { data: content.clone(), rotation: vec!["swbf1/tat2:all:conquest".to_string()], game_port: Some(0),
         discovery: false, ..Default::default() };
@@ -4838,7 +4841,7 @@ fn five_stale_listings_play_the_2004_battle_the_server_names() {
         let info: Value = serde_json::from_slice(body).unwrap();
         let query = info["query"].as_str().unwrap();
         assert_eq!(Statements::read(body).game(query, None).unwrap().0, GameFamily::Swbf1, "{slug}");
-        let fingerprint = bfe_content_native::fingerprint::hash(&bfe_content::files::DirFiles::new(&content, bfe_family::GameFamily::Swbf1), query).unwrap();
+        let fingerprint = bfe_content_admission::fingerprint::hash(&bfe_content::files::DirFiles::new(&content, bfe_family::GameFamily::Swbf1), query).unwrap();
         let hello = serde_json::to_vec(&json!({"name": "Tester", "protocol": layout_contract::PROTOCOL, "profile": layout_contract::PROFILE,
             "simulation": layout_contract::SIMULATION, "content": fingerprint})).unwrap();
         let mut client = Endpoint::connect(&address.to_string(), Identity::generate().unwrap(), srv_id.inner.id, &hello).unwrap();

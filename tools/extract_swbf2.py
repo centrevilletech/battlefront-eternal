@@ -2725,7 +2725,9 @@ def extract_side_swbf2(side, units, shared, manifest=None, *, whole=False):
                 if parsed_cb and parsed_cb.get("nameHash"):
                     combos.setdefault(parsed_cb["nameHash"], parsed_cb)
 
-    locl = zero_addon.localization(GAME, first=True)
+    side_strings = {}
+    locl = zero_addon.localization(GAME, first=True, side_strings=side_strings)
+    vehicle_names = {**locl, **side_strings} if side_strings else locl
     folded_models = {k.lower(): v for k, v in models.items()}
     folded_skeletons = {k.lower(): v for k, v in skeletons.items()}
     folded_bounds = {k.lower(): v for k, v in MODEL_BOUNDS.items()}
@@ -2823,11 +2825,13 @@ def extract_side_swbf2(side, units, shared, manifest=None, *, whole=False):
         combo_ref = next((binding["combo"] for weapon in weapons for binding in weapon.get("comboBindings", [])
                           if binding["combo"] in combos), None)
 
+        sections = vehicle_sections(cls, all_classes)
+        owned_vehicle = sections is not None and held is not None and cname in held
         unit_def = {
             "class": cname,
             "base": base,
             "parents": cls.get("parents") or [],
-            "displayName": unit_name(locl, cname),
+            "displayName": unit_name(vehicle_names if owned_vehicle else locl, cname),
             "model": model_name or None,
             "actor": f"actors/{model_name}.json" if actor else None,
             "weapons": weapons,
@@ -2836,7 +2840,6 @@ def extract_side_swbf2(side, units, shared, manifest=None, *, whole=False):
         if cname in via_package:
             # The package a mission loads to bring this class (a name of its own).
             unit_def["package"] = via_package[cname]
-        sections = vehicle_sections(cls, all_classes)
         if sections is not None:
             unit_def["vehicleSections"] = sections
         model_bounds = folded_bounds.get(model_name, {})

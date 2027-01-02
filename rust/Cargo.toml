@@ -1,13 +1,17 @@
 [workspace]
 resolver = "2"
-members = ["bfe-upscale", "bfe-fsr", "bfe-metalfx", "bfe-xess", "bfe-family", "bfe-test-alloc", "bfe-wide", "bfe-script", "bfe-storage", "bfe-ui", "bfe-text", "bfe-video", "bfe-transport", "bfe-online", "bfe-shell", "bfe-render", "bfe-presentation", "bfe-pose", "bfe-client", "bfe-content-native", "bfe-battle-ui", "sim", "sim-gen", "content", "v8math", "jsrt", "three", "audio", "audio-decode", "basis-transcode", "bfe-environment", "audio-control", "bfe-desktop", "xtask", "bfe-interface", "bfe-server", "bfe-test-gate", "bfe-parity", "bfe-vectorize"]
+members = ["bfe-upscale", "bfe-fsr", "bfe-metalfx", "bfe-xess", "bfe-family", "bfe-test-alloc", "bfe-wide", "bfe-script", "bfe-storage", "bfe-ui", "bfe-ui-test-support", "bfe-text", "bfe-video", "bfe-transport", "bfe-online", "bfe-shell", "bfe-render", "bfe-presentation", "bfe-pose", "bfe-client", "bfe-client-core", "bfe-content-admission", "bfe-content-native", "bfe-battle-ui", "sim", "sim-gen", "content", "v8math", "jsrt", "three", "audio", "audio-decode", "basis-transcode", "bfe-environment", "audio-control", "bfe-desktop", "xtask", "bfe-interface", "bfe-server", "bfe-test-gate", "bfe-parity", "bfe-vectorize"]
 
 [workspace.dependencies]
 # Slint is used under its GPL-3.0-only option. Keep compiler and runtime in
 # lockstep; only the Winit/FemtoVG desktop backend is admitted here.
 slint = { version = "=1.18.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-femtovg", "unstable-fontique-011"] }
-slint-build = "=1.18.1"
+# Do not enable slint-build's default renderer-software feature: bfe-ui embeds
+# raw files rather than pre-rasterized bitmaps.
+slint-build = { version = "=1.18.1", default-features = false, features = ["compat-1-18"] }
 i-slint-core = { version = "=1.18.1", default-features = false }
+# The software renderer is only for the layout tests.
+i-slint-renderer-software = "=1.18.1"
 
 [patch.crates-io]
 # gilrs finds controllers through /dev/input on Linux; no libudev is linked (see the crate).
@@ -23,9 +27,86 @@ naga = { path = "wgpu-spirv" }
 # Keep a single set of naga types across the pinned wgpu source and crates.io.
 naga-types = { version = "=30.0.1" }
 
+# A plain cargo build or cargo test keeps file and line numbers for backtraces
+# and leaves out the rest of the debug information, which more than doubles the
+# link time of the test programs. For a debugger: CARGO_PROFILE_DEV_DEBUG=2.
+[profile.dev]
+debug = "line-tables-only"
+
 # Layout tests redraw entire pages in software for each language and theme.
 # Optimize the renderer while keeping the generated UI on the test defaults.
 [profile.test.package.i-slint-renderer-software]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+# Keep the layout tests' pixel loops out of the generated library.
+[profile.test.package.bfe-ui-test-support]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+# The crates below do the heavy arithmetic of the tests. They are set for the dev profile, which
+# the tests inherit, so that cargo build and cargo test go on sharing every compiled crate.
+# Slint's software renderer rasterizes menu SVGs through resvg and tiny-skia.
+[profile.dev.package."tiny-skia:0.12.0"]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev.package.resvg]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+# Small deterministic math and JS-runtime leaf crates called inside hot simulation loops.
+[profile.dev.package.v8math]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev.package.bfe-wide]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev.package.three]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev.package.jsrt]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+# External compression, checksum, JSON and crypto crates exercised by archive and wire tests.
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev.package.flate2]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev.package.crc32fast]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev.package.sha2]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev.package.serde_json]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev.package.curve25519-dalek]
 opt-level = 2
 debug-assertions = true
 overflow-checks = true

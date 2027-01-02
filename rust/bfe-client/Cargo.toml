@@ -15,9 +15,11 @@ host-stills = []
 # (bfe-desktop's `update-test-key`). Never part of a release.
 update-test-key = ["bfe-desktop/update-test-key"]
 # Optional NVIDIA SDK integration. The ordinary client has no NGX build dependency.
-dlss = ["dep:dlss_wgpu"]
+dlss = ["dep:dlss_wgpu", "bfe-client-core/dlss"]
 
 [dependencies]
+# Everything but the menus, built beside the generated interface.
+bfe-client-core = { path = "../bfe-client-core" }
 bfe-text = { path = "../bfe-text" }
 arrayvec = "0.7"
 gilrs = "0.11"
@@ -84,12 +86,16 @@ bfe-script = { path = "../bfe-script" }
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 
 [dev-dependencies]
+# The test hooks of the battle's code (the held pacing clock, the log's test lock).
+bfe-client-core = { path = "../bfe-client-core", features = ["test-support"] }
 bfe-test-alloc = { path = "../bfe-test-alloc" }
 # The rotation tests run a server, which hosts 2005 battles under the test-only open gate.
 bfe-server = { path = "../bfe-server" }
 # The stand-in directory a join through a closed port is asked through.
 tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }
 bfe-test-gate = { path = "../bfe-test-gate" }
+# A fast search of the client's own executable for text (loading_isolation).
+memchr = "2"
 # The simulation's test-only readers, for the headless probes (characters::heronet::jedi).
 sim = { path = "../sim", features = ["test-support"] }
 

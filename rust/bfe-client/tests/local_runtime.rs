@@ -1222,6 +1222,7 @@ fn threaded_world_steps_at_60hz_without_blocking_or_allocating_on_render_thread(
 }
 
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 /// End-to-end integration test for cold admission (`Prepared::new`) and `Runtime::new`
 /// across `nab2`, `tat1`, and `hot1`:
 /// - Verifies `Admitted.publication` is non-empty and `Publication::from_welcome`
@@ -1229,9 +1230,9 @@ fn threaded_world_steps_at_60hz_without_blocking_or_allocating_on_render_thread(
 /// - Steps 120 ticks via `Context::world_tick` without poisoning `Context` and confirms
 ///   `world_host_journal` records are emitted (`counters.journal_seq > 0`).
 fn cold_admission_delivers_welcome_publication_and_steps_three_maps() {
-    let Some(root) = std::env::var_os("BFE_CONTENT_DIR").map(std::path::PathBuf::from) else {
-        return;
-    };
+    let root = std::env::var_os("BFE_CONTENT_DIR")
+        .map(std::path::PathBuf::from)
+        .expect("set BFE_CONTENT_DIR to run this test");
     for (map, side) in [("nab2", "rep"), ("tat1", "imp"), ("hot1", "all")] {
         let opts = options::Options {
             root: root.clone(),
@@ -1298,8 +1299,9 @@ fn cold_admission_delivers_welcome_publication_and_steps_three_maps() {
 }
 
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn menu_admission_waits_for_the_players_class_and_post_before_spawning() {
-    let Some(root) = std::env::var_os("BFE_CONTENT_DIR") else { return };
+    let root = std::env::var_os("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let options = options::Options {
         root: root.into(),
         battle: vec!["--map".into(), "nab2".into(), "--side".into(), "rep".into()],
@@ -1323,8 +1325,9 @@ fn menu_admission_waits_for_the_players_class_and_post_before_spawning() {
 }
 
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn the_players_own_record_tallies_while_he_lives() {
-    let Some(root) = std::env::var_os("BFE_CONTENT_DIR") else { return };
+    let root = std::env::var_os("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let options = options::Options {
         root: root.into(),
         battle: vec!["--map".into(), "nab2".into(), "--side".into(), "rep".into()],
@@ -1351,8 +1354,9 @@ fn the_players_own_record_tallies_while_he_lives() {
 }
 
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn native_local_controls_move_authority_and_keep_the_applied_heading() {
-    let Some(root) = std::env::var_os("BFE_CONTENT_DIR").map(std::path::PathBuf::from) else { return; };
+    let root = std::env::var_os("BFE_CONTENT_DIR").map(std::path::PathBuf::from).expect("set BFE_CONTENT_DIR to run this test");
     std::thread::Builder::new().stack_size(8 << 20).spawn(move || {
         let options = options::Options { root, battle: vec!["--map".into(), "nab2".into(), "--side".into(), "rep".into(), "--seed".into(), "1".into()], audio: false, duration: None, name: None, bots: Default::default() };
         let prepared = local::launch::Prepared::new(&options).unwrap();
@@ -1381,8 +1385,9 @@ fn native_local_controls_move_authority_and_keep_the_applied_heading() {
 }
 
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn native_local_battle_reserves_the_player_under_the_profile_name() {
-    let Some(root) = std::env::var_os("BFE_CONTENT_DIR").map(std::path::PathBuf::from) else { return; };
+    let root = std::env::var_os("BFE_CONTENT_DIR").map(std::path::PathBuf::from).expect("set BFE_CONTENT_DIR to run this test");
     std::thread::Builder::new().stack_size(8 << 20).spawn(move || {
         // The client's session strips control characters and outer spaces.
         let options = options::Options { root, battle: vec!["--map".into(), "nab2".into(), "--side".into(), "rep".into(), "--seed".into(), "1".into()], audio: false, duration: None, name: Some(" Scout\u{7} One ".into()), bots: Default::default() };
@@ -1402,10 +1407,9 @@ fn native_local_battle_reserves_the_player_under_the_profile_name() {
 }
 
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn native_menu_team_switch_keeps_publication_and_spawns_the_other_roster() {
-    let Some(root) = std::env::var_os("BFE_CONTENT_DIR") else {
-        return;
-    };
+    let root = std::env::var_os("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     std::thread::Builder::new()
         .stack_size(8 << 20)
         .spawn(move || {
@@ -1462,8 +1466,9 @@ fn native_menu_team_switch_keeps_publication_and_spawns_the_other_roster() {
 /// The 2004 addition of the 2005 change of unit: standing in his own post's capture region and facing the post, the
 /// Instant Action player picks another class and his soldier is replaced where he stands, with no death.
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn a_2004_soldier_changes_unit_at_his_post() {
-    let Some(root) = std::env::var_os("BFE_CONTENT_DIR").map(std::path::PathBuf::from) else { return; };
+    let root = std::env::var_os("BFE_CONTENT_DIR").map(std::path::PathBuf::from).expect("set BFE_CONTENT_DIR to run this test");
     std::thread::Builder::new().stack_size(8 << 20).spawn(move || {
         let options = options::Options { root, battle: vec!["--map".into(), "nab2".into(), "--side".into(), "rep".into()], audio: false, duration: None, name: None, bots: Default::default() };
         let prepared = local::launch::Prepared::with_spawn_screen(&options, true).unwrap();

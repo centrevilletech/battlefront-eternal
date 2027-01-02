@@ -2510,7 +2510,8 @@ mod tests {
             let commit = || commit_staged_with_record(&stage, &live, family, None, Some(&records));
             if family == GameFamily::Swbf1 && enhanced {
                 let _held = sound_health::lock(&records).unwrap();
-                assert!(commit().unwrap_err().contains("Could not lock"));
+                let err = sound_health::with_lock_wait(std::time::Duration::from_millis(120), commit).unwrap_err();
+                assert!(err.contains("Could not lock"));
                 assert_eq!((whose(&live), whose(&stage)), ("old".into(), "new".into()));
             }
             let error = commit().unwrap_err();

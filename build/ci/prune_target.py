@@ -7,7 +7,13 @@ What a later run can use is the compiled registry and git dependencies. The work
 crates are built again anyway (a fresh checkout is newer than anything cached), as are the final
 programs and incremental state, so they are removed here.
 
-    python3 build/ci/prune_target.py [TARGET]
+    python3 build/ci/prune_target.py [--patched] [TARGET]
+
+The crates rust/Cargo.toml patches in from this checkout (its [patch] sections) are path packages
+too, and everything built on them is compiled again with them: wgpu, and through it the Slint
+crates the user interface library waits for. With --patched their outputs are kept as well: only
+for a cache whose key carries build/ci/cache_key.py's digest, which gave their files a fixed old
+time and covers their contents. Exactly the packages of the folders it checked are kept.
 """
 import json
 import os
@@ -16,6 +22,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import cache_key
+
 ROOT = Path(__file__).resolve().parents[2]
 # The folders of a build folder (one per profile and target) that hold dependencies.
 KEPT = ("deps", ".fingerprint", "build")
@@ -23,13 +31,17 @@ KEPT = ("deps", ".fingerprint", "build")
 LIBRARIES = ("rlib", "rmeta", "so", "dylib", "a")
 
 
-def dependency_names(metadata):
-    """The package and crate names of everything that is not built from this checkout."""
+def dependency_names(metadata, patched=()):
+    """The package and crate names of everything that is not built from this checkout, and of the
+    path packages whose folders are in patched (the ones cache_key.py settled)."""
+    members = set(metadata["workspace_members"])
+    patched = {os.path.normcase(os.path.normpath(folder)) for folder in patched}
     names = set()
     for package in metadata["packages"]:
         # A path package (the workspace's own and the patched-in ones) has no source: its files
-        # are as new as the checkout, so cargo builds it again.
-        if package["source"] is None:
+        # are as new as the checkout, so cargo builds it again, unless cache_key.py settled them.
+        folder = os.path.normcase(os.path.normpath(Path(package["manifest_path"]).parent))
+        if package["source"] is None and (package["id"] in members or folder not in patched):
             continue
         names.add(package["name"])
         names.update(target["name"].replace("-", "_") for target in package["targets"])
@@ -79,6 +91,8 @@ def size(path):
 
 
 def main(arguments):
+    patched = cache_key.patched_folders(ROOT) if "--patched" in arguments else ()
+    arguments = [argument for argument in arguments if argument != "--patched"]
     target = Path(arguments[0]) if arguments else ROOT / "rust" / "target"
     if not target.is_dir():
         print(f"{target}: no build folder")
@@ -86,7 +100,7 @@ def main(arguments):
     metadata = json.loads(subprocess.run(["cargo", "metadata", "--format-version=1", "--locked"], cwd=ROOT / "rust",
                                          check=True, stdout=subprocess.PIPE).stdout)
     before = size(target)
-    prune(target, dependency_names(metadata))
+    prune(target, dependency_names(metadata, patched))
     print(f"{target}: {before >> 20} MB built, {size(target) >> 20} MB of dependencies kept")
     return 0
 

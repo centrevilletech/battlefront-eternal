@@ -1,23 +1,40 @@
 name: Restore compiled dependencies
-description: Cargo's downloads and the compiled dependencies that a run on main saved (save-cargo-deps).
+description: >-
+  Cargo's downloads and the compiled dependencies that a run on main saved (save-cargo-deps), with
+  the crates rust/Cargo.toml patches in. Run it before anything builds: it also pins the job's
+  toolchain and gives the patched crates' files their fixed time (build/ci/cache_key.py).
 
 inputs:
   name:
     description: The cache of one job, such as linux-x64
     required: true
+  fallback:
+    description: >-
+      The cache of another job whose dependencies include this one's, to start from while this job
+      has none of its own (a new job, until a run on main saves it)
+    required: false
+    default: ""
 
 outputs:
   key:
-    description: The key to save under
+    description: The key to save under, empty when there is no compatibility digest
     value: ${{ steps.restore.outputs.cache-primary-key }}
   hit:
-    description: "'true' when the cache of exactly this toolchain and Cargo.lock was there"
+    description: "'true' when the cache of exactly these build inputs and Cargo.lock was there"
     value: ${{ steps.restore.outputs.cache-hit }}
 
 runs:
   using: composite
   steps:
+    # Fails, and so restores and saves nothing, when the digest cannot vouch for the build inputs.
+    - id: compat
+      name: The compatibility digest of compiled dependencies
+      continue-on-error: true
+      shell: bash
+      run: bash build/ci/cache-digest.sh
+
     - id: restore
+      if: steps.compat.outcome == 'success'
       uses: actions/cache/restore@v6
       with:
         # The same list as save-cargo-deps: a cache is found only under the paths it was saved with.
@@ -26,8 +43,19 @@ runs:
           ~/.cargo/registry/cache/
           ~/.cargo/git/db/
           rust/target/
-        # The toolchain is a part of its own, so that after a change of Cargo.lock the dependencies
-        # that did not change are still found.
-        key: deps-${{ inputs.name }}-${{ hashFiles('rust/rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock') }}
+        # Every key, the shorter ones and the fallback job's too, carries the compatibility digest
+        # (toolchain, runner, flags, wrappers, the patched crates' files): no cache built otherwise
+        # is ever restored. After a change of Cargo.lock alone the dependencies that did not
+        # change are still found under the shorter key.
+        key: deps-v2-${{ inputs.name }}-${{ steps.compat.outputs.digest }}-${{ hashFiles('rust/Cargo.lock') }}
         restore-keys: |
-          deps-${{ inputs.name }}-${{ hashFiles('rust/rust-toolchain.toml') }}-
+          deps-v2-${{ inputs.name }}-${{ steps.compat.outputs.digest }}-
+          ${{ inputs.fallback != '' && format('deps-v2-{0}-{1}-', inputs.fallback, steps.compat.outputs.digest) || '' }}
+
+    - name: Which compiled dependencies were restored
+      if: steps.compat.outcome == 'success'
+      shell: bash
+      env:
+        WANTED: ${{ steps.restore.outputs.cache-primary-key }}
+        FOUND: ${{ steps.restore.outputs.cache-matched-key }}
+      run: echo "wanted ${WANTED}, restored ${FOUND:-nothing}"

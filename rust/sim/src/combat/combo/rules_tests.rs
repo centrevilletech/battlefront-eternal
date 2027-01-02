@@ -18,7 +18,7 @@ fn edge(target: &str, conditions: Vec<Value>) -> Value {
 }
 
 fn wait(name: &str) -> Value {
-    state(name, vec![attr("Duration", json!([0]))])
+    state(name, vec![attr("Duration", crate::test_json(r#"[0]"#))])
 }
 
 fn load(states: Vec<Value>) -> Result<ComboMachine, ComboLoadError> {
@@ -44,7 +44,7 @@ fn tick(m: &ComboMachine, s: &mut ComboState, i: ComboInput) -> StepOutput {
 #[test]
 fn animated_move_reads_horizontal_velocity_and_skips_unhandled_fields() {
     let movement = |other: &str, z| load(vec![state("IDLE", vec![
-        attr("Duration", json!([0])),
+        attr("Duration", crate::test_json(r#"[0]"#)),
         json!({"key":"AnimatedMove","children":[
             {"key":"VelocityY","values":[12]},
             {"key":"VelocityX","values":[-2]},
@@ -55,16 +55,16 @@ fn animated_move_reads_horizontal_velocity_and_skips_unhandled_fields() {
     let m = movement("Other", json!(5)).unwrap();
     let am = m.states[0].animated_move.as_ref().unwrap();
     assert_eq!((am.velocity_x, am.velocity_z), (-2., 5.));
-    assert!(movement("Other", json!("broken")).is_err());
+    assert!(movement("Other", crate::test_json(r#""broken""#)).is_err());
     assert!(movement("Or", json!(5)).is_err());
 }
 
 #[test]
 fn finite_clips_return_to_the_named_neutral_state() {
     let m = load(vec![
-        state("CATCH_SABRE", vec![attr("Animation", json!(["fold"]))]),
+        state("CATCH_SABRE", vec![attr("Animation", crate::test_json(r#"["fold"]"#))]),
         wait("IDLE"),
-        state("coil", vec![attr("Animation", json!(["unspool"]))]),
+        state("coil", vec![attr("Animation", crate::test_json(r#"["unspool"]"#))]),
     ])
     .unwrap();
     let caught = m.state(m.catch_state.unwrap());
@@ -101,8 +101,8 @@ fn seconds_are_encoded_in_single_precision_and_names_are_unambiguous() {
 
 #[test]
 fn eligible_transitions_compare_their_times_in_authored_order() {
-    let early = edge("chalk", vec![attr("TimeStart", json!([0.002]))]);
-    let late = edge("ink", vec![attr("TimeStart", json!([0.013]))]);
+    let early = edge("chalk", vec![attr("TimeStart", crate::test_json(r#"[0.002]"#))]);
+    let late = edge("ink", vec![attr("TimeStart", crate::test_json(r#"[0.013]"#))]);
     for order in [[late.clone(), early.clone()], [early, late]] {
         let mut start = wait("IDLE");
         start["children"].as_array_mut().unwrap().extend(order);
@@ -115,9 +115,9 @@ fn eligible_transitions_compare_their_times_in_authored_order() {
         state(
             "IDLE",
             vec![
-                attr("Duration", json!([0.07])),
+                attr("Duration", crate::test_json(r#"[0.07]"#)),
                 edge("dusk", vec![]),
-                edge("dawn", vec![attr("TimeStart", json!([0.07]))]),
+                edge("dawn", vec![attr("TimeStart", crate::test_json(r#"[0.07]"#))]),
             ],
         ),
         wait("dusk"),
@@ -137,21 +137,21 @@ fn an_entry_lock_and_a_delayed_button_take_effect_on_their_own_ticks() {
         state(
             "IDLE",
             vec![
-                attr("Duration", json!([0])),
-                edge("wick", vec![attr("Button", json!(["Reload", "Press"]))]),
+                attr("Duration", crate::test_json(r#"[0]"#)),
+                edge("wick", vec![attr("Button", crate::test_json(r#"["Reload", "Press"]"#))]),
             ],
         ),
         state("wick", vec![edge("shuttle", vec![])]),
         state(
             "shuttle",
             vec![
-                attr("Duration", json!([0])),
-                attr("InputLock", json!(["Thrust", "Jump"])),
+                attr("Duration", crate::test_json(r#"[0]"#)),
+                attr("InputLock", crate::test_json(r#"["Thrust", "Jump"]"#)),
                 edge(
                     "spindle",
                     vec![
-                        attr("Break", json!([0.37])),
-                        attr("Button", json!(["Crouch", "Press"])),
+                        attr("Break", crate::test_json(r#"[0.37]"#)),
+                        attr("Button", crate::test_json(r#"["Crouch", "Press"]"#)),
                     ],
                 ),
             ],
@@ -189,12 +189,12 @@ fn sync_if_over_time_keeps_the_original_deadline_after_fallthrough() {
             state(
                 "IDLE",
                 vec![
-                    attr("Duration", json!([1, "Frames"])),
+                    attr("Duration", crate::test_json(r#"[1, "Frames"]"#)),
                     edge(
                         "land",
                         vec![
                             attr(key, json!([37, "Frames", modifier])),
-                            attr("Button", json!(["Fire", "Press"])),
+                            attr("Button", crate::test_json(r#"["Fire", "Press"]"#)),
                         ],
                     ),
                     edge("fall", vec![]),
@@ -226,13 +226,13 @@ fn a_closed_window_cannot_supply_input_when_a_break_opens() {
         state(
             "IDLE",
             vec![
-                attr("Duration", json!([0])),
+                attr("Duration", crate::test_json(r#"[0]"#)),
                 edge(
                     "reed",
                     vec![
-                        attr("Break", json!([0.31])),
-                        attr("TimeEnd", json!([0.12])),
-                        attr("Button", json!(["Fire", "Press"])),
+                        attr("Break", crate::test_json(r#"[0.31]"#)),
+                        attr("TimeEnd", crate::test_json(r#"[0.12]"#)),
+                        attr("Button", crate::test_json(r#"["Fire", "Press"]"#)),
                     ],
                 ),
             ],
@@ -286,21 +286,21 @@ fn a_hold_and_its_release_leave_the_original_press_in_history() {
 
 #[test]
 fn dedicated_block_keeps_short_stock_taps_and_a_released_guard_lasts_the_stock_minimum() {
-    let button = attr("Button", json!(["FireSecondary", "Press"]));
+    let button = attr("Button", crate::test_json(r#"["FireSecondary", "Press"]"#));
     let m = load(vec![
         state(
             "IDLE",
             vec![
-                attr("Duration", json!([0])),
+                attr("Duration", crate::test_json(r#"[0]"#)),
                 edge("shutter", vec![button.clone()]),
             ],
         ),
         state(
             "shutter",
             vec![
-                attr("Duration", json!([0])),
-                json!({"key":"Deflect","children":[{"key":"DeflectAngle","values":[-61,48]}]}),
-                edge("IDLE", vec![attr("Break", json!([0.28])), button]),
+                attr("Duration", crate::test_json(r#"[0]"#)),
+                crate::test_json(r#"{"key":"Deflect","children":[{"key":"DeflectAngle","values":[-61,48]}]}"#),
+                edge("IDLE", vec![attr("Break", crate::test_json(r#"[0.28]"#)), button]),
             ],
         ),
     ])
@@ -366,25 +366,25 @@ fn dedicated_block_keeps_short_stock_taps_and_a_released_guard_lasts_the_stock_m
 /// The 2005 saber heroes' own guard: IDLE enters DEFLECT on a block press with 2.5 energy; DEFLECT loops its block
 /// clip, drains energy, and leaves at empty energy or on a second press from 20 combo frames on.
 fn stock_guard() -> ComboMachine {
-    let press = attr("Button", json!(["FireSecondary", "Press"]));
+    let press = attr("Button", crate::test_json(r#"["FireSecondary", "Press"]"#));
     load(vec![
         state(
             "IDLE",
             vec![
-                attr("Duration", json!([0])),
+                attr("Duration", crate::test_json(r#"[0]"#)),
                 edge(
                     "DEFLECT",
-                    vec![json!({"key": "Break"}), attr("Posture", json!(["Stand", "Crouch"])), attr("Energy", json!([">=", 2.5])), press.clone()],
+                    vec![crate::test_json(r#"{"key": "Break"}"#), attr("Posture", crate::test_json(r#"["Stand", "Crouch"]"#)), attr("Energy", crate::test_json(r#"[">=", 2.5]"#)), press.clone()],
                 ),
             ],
         ),
         state(
             "DEFLECT",
             vec![
-                json!({"key": "Animation", "values": ["stand_block_idle"], "children": [{"key": "Loop"}]}),
-                attr("Duration", json!([0])),
-                attr("EnergyRestoreRate", json!([-10.0])),
-                json!({"key": "Deflect", "children": [{"key": "DeflectAngle", "values": [-110, 110]}]}),
+                crate::test_json(r#"{"key": "Animation", "values": ["stand_block_idle"], "children": [{"key": "Loop"}]}"#),
+                attr("Duration", crate::test_json(r#"[0]"#)),
+                attr("EnergyRestoreRate", crate::test_json(r#"[-10.0]"#)),
+                crate::test_json(r#"{"key": "Deflect", "children": [{"key": "DeflectAngle", "values": [-110, 110]}]}"#),
                 json!({"key": "Transition", "values": ["IDLE"], "children": [
                     {"key": "If", "children": [{"key": "Break"}, {"key": "Energy", "values": ["<=", 0.0]}]},
                     {"key": "Or", "children": [{"key": "Break"}, {"key": "Posture", "values": ["Sprint"]}]},
@@ -517,36 +517,36 @@ fn life_tick(
 #[test]
 fn attack_cost_defaults_to_the_target_and_an_explicit_edge_overrides_it() {
     for (cost, expected) in [(None, 15.0), (Some(0.0), 0.0), (Some(8.0), 8.0)] {
-        let mut attack = edge("strike", vec![attr("Button", json!(["Reload", "Press"]))]);
+        let mut attack = edge("strike", vec![attr("Button", crate::test_json(r#"["Reload", "Press"]"#))]);
         if let Some(cost) = cost {
             attack["children"].as_array_mut().unwrap().push(attr("EnergyCost", json!([cost])));
         }
         let machine = load(vec![
-            state("IDLE", vec![attr("Duration", json!([0])), attack]),
-            state("strike", vec![attr("Duration", json!([0])), attr("EnergyCost", json!([15]))]),
+            state("IDLE", vec![attr("Duration", crate::test_json(r#"[0]"#)), attack]),
+            state("strike", vec![attr("Duration", crate::test_json(r#"[0]"#)), attr("EnergyCost", crate::test_json(r#"[15]"#))]),
         ]).unwrap();
         let mut combo = ComboState::new(&machine);
         let step = tick(&machine, &mut combo, ComboInput::default().press(ComboButton::Reload));
         assert_eq!(step.entered_state, Some(StateId(1)));
         assert_eq!(step.transition_energy_spent, expected);
     }
-    for values in [json!([]), json!([-3]), json!([1, 2]), json!(["bad"])] {
+    for values in [crate::test_json(r#"[]"#), crate::test_json(r#"[-3]"#), crate::test_json(r#"[1, 2]"#), crate::test_json(r#"["bad"]"#)] {
         assert!(load(vec![state("IDLE", vec![attr("EnergyCost", values)])]).is_err());
     }
 }
 
 #[test]
 fn matched_cost_uses_the_same_overdraw_and_rearm_as_locomotion() {
-    let mut cut = edge("notch", vec![attr("Button", json!(["Reload", "Press"]))]);
+    let mut cut = edge("notch", vec![attr("Button", crate::test_json(r#"["Reload", "Press"]"#))]);
     cut["children"]
         .as_array_mut()
         .unwrap()
-        .push(attr("EnergyCost", json!([6.75])));
+        .push(attr("EnergyCost", crate::test_json(r#"[6.75]"#)));
     let mut repeat = cut.clone();
-    repeat["values"] = json!(["IDLE"]);
+    repeat["values"] = crate::test_json(r#"["IDLE"]"#);
     let m = load(vec![
-        state("IDLE", vec![attr("Duration", json!([0])), cut]),
-        state("notch", vec![attr("Duration", json!([0])), repeat]),
+        state("IDLE", vec![attr("Duration", crate::test_json(r#"[0]"#)), cut]),
+        state("notch", vec![attr("Duration", crate::test_json(r#"[0]"#)), repeat]),
     ])
     .unwrap();
     let mut tuning = super::tests::test_move_tuning();
@@ -590,14 +590,14 @@ fn matched_cost_uses_the_same_overdraw_and_rearm_as_locomotion() {
 
 #[test]
 fn expiry_uses_the_last_destination_without_buying_an_unmatched_action() {
-    let mut last = edge("selvedge", vec![attr("Button", json!(["Crouch", "Press"]))]);
+    let mut last = edge("selvedge", vec![attr("Button", crate::test_json(r#"["Crouch", "Press"]"#))]);
     last["children"]
         .as_array_mut()
         .unwrap()
-        .push(attr("EnergyCost", json!([18.5])));
+        .push(attr("EnergyCost", crate::test_json(r#"[18.5]"#)));
     let m = load(vec![
         wait("selvedge"),
-        state("IDLE", vec![attr("Duration", json!([0.04])), last]),
+        state("IDLE", vec![attr("Duration", crate::test_json(r#"[0.04]"#)), last]),
     ])
     .unwrap();
     let tuning = super::tests::test_move_tuning();
@@ -617,25 +617,25 @@ fn expiry_uses_the_last_destination_without_buying_an_unmatched_action() {
 
 #[test]
 fn finite_interception_finishes_with_hold_controls_and_with_exhausted_stamina() {
-    let deflect = json!({"key":"Deflect","children":[{"key":"DeflectAngle","values":[-44,37]}]});
+    let deflect = crate::test_json(r#"{"key":"Deflect","children":[{"key":"DeflectAngle","values":[-44,37]}]}"#);
     let tuning = super::tests::test_move_tuning();
     for (rate, hold_option) in [(0.0, true), (-28.5, false), (-28.5, true)] {
         let m = load(vec![
             state(
                 "hem",
                 vec![
-                    attr("Duration", json!([0.43])),
+                    attr("Duration", crate::test_json(r#"[0.43]"#)),
                     attr("EnergyRestoreRate", json!([rate])),
                     deflect.clone(),
-                    contact(json!([0.38, 0.40]), "sel"),
+                    contact(crate::test_json(r#"[0.38, 0.40]"#), "sel"),
                     edge("IDLE", vec![]),
                 ],
             ),
             state(
                 "IDLE",
                 vec![
-                    attr("Duration", json!([0])),
-                    edge("hem", vec![attr("Button", json!(["Fire", "Press"]))]),
+                    attr("Duration", crate::test_json(r#"[0]"#)),
+                    edge("hem", vec![attr("Button", crate::test_json(r#"["Fire", "Press"]"#))]),
                 ],
             ),
         ])
@@ -668,21 +668,21 @@ fn finite_interception_finishes_with_hold_controls_and_with_exhausted_stamina() 
 
 #[test]
 fn latched_stamina_controls_guard_through_its_authored_energy_predicates() {
-    let button = attr("Button", json!(["FireSecondary", "Press"]));
+    let button = attr("Button", crate::test_json(r#"["FireSecondary", "Press"]"#));
     let m = load(vec![
         state(
             "IDLE",
             vec![
-                attr("Duration", json!([0])),
-                edge("porch", vec![button, attr("Energy", json!([">", 1.25]))]),
+                attr("Duration", crate::test_json(r#"[0]"#)),
+                edge("porch", vec![button, attr("Energy", crate::test_json(r#"[">", 1.25]"#))]),
             ],
         ),
         state(
             "porch",
             vec![
-                attr("Duration", json!([0])),
-                json!({"key":"Deflect","children":[{"key":"DeflectAngle","values":[-38,67]}]}),
-                edge("IDLE", vec![attr("Energy", json!(["<=", 0]))]),
+                attr("Duration", crate::test_json(r#"[0]"#)),
+                crate::test_json(r#"{"key":"Deflect","children":[{"key":"DeflectAngle","values":[-38,67]}]}"#),
+                edge("IDLE", vec![attr("Energy", crate::test_json(r#"["<=", 0]"#))]),
             ],
         ),
     ])
@@ -712,30 +712,30 @@ fn paid_entries_use_the_movers_latch_and_retry_atomically() {
     use crate::collision::spheres::{GatherCache, Gathered};
     use crate::movement::scene::GroundCache;
     use crate::movement::soldier::{Posture, PART_CACHES};
-    let mut select = edge("tilt", vec![attr("Button", json!(["Sprint", "Press"]))]);
+    let mut select = edge("tilt", vec![attr("Button", crate::test_json(r#"["Sprint", "Press"]"#))]);
     select["children"]
         .as_array_mut()
         .unwrap()
-        .push(attr("EnergyCost", json!([3.75])));
+        .push(attr("EnergyCost", crate::test_json(r#"[3.75]"#)));
     let m = load(vec![
-        state("IDLE", vec![attr("Duration", json!([0])), select]),
+        state("IDLE", vec![attr("Duration", crate::test_json(r#"[0]"#)), select]),
         state(
             "tilt",
             vec![
-                attr("Duration", json!([0.08])),
-                attr("Posture", json!(["Stand"])),
-                attr("InputLock", json!(["All"])),
-                attr("AlignedToThrust", json!(["Initial"])),
-                json!({"key":"AnimatedMove","children":[{"key":"VelocityZ","values":[8.25]}]}),
+                attr("Duration", crate::test_json(r#"[0.08]"#)),
+                attr("Posture", crate::test_json(r#"["Stand"]"#)),
+                attr("InputLock", crate::test_json(r#"["All"]"#)),
+                attr("AlignedToThrust", crate::test_json(r#"["Initial"]"#)),
+                crate::test_json(r#"{"key":"AnimatedMove","children":[{"key":"VelocityZ","values":[8.25]}]}"#),
                 edge("nest", vec![]),
             ],
         ),
         state(
             "nest",
             vec![
-                attr("Duration", json!([0])),
-                attr("Posture", json!(["Crouch"])),
-                attr("InputLock", json!(["All"])),
+                attr("Duration", crate::test_json(r#"[0]"#)),
+                attr("Posture", crate::test_json(r#"["Crouch"]"#)),
+                attr("InputLock", crate::test_json(r#"["All"]"#)),
             ],
         ),
     ])
@@ -837,12 +837,12 @@ fn contact(window: Value, group: &str) -> Value {
 #[test]
 fn a_ground_only_guard_keeps_its_strike_without_a_falling_attack() {
     let strike = |target, postures| edge(target, vec![
-        attr("Break", json!([])),
+        attr("Break", crate::test_json(r#"[]"#)),
         attr("Posture", postures),
-        attr("Button", json!(["Fire", "Press"])),
+        attr("Button", crate::test_json(r#"["Fire", "Press"]"#)),
     ]);
-    let ground = strike("slash", json!(["Stand", "Crouch"]));
-    let air = strike("JUMPATTACK_FALL", json!(["Jump", "Jet"]));
+    let ground = strike("slash", crate::test_json(r#"["Stand", "Crouch"]"#));
+    let air = strike("JUMPATTACK_FALL", crate::test_json(r#"["Jump", "Jet"]"#));
     let machine = |edges: Vec<Value>| {
         let mut idle = wait("IDLE");
         idle["children"].as_array_mut().unwrap().extend(edges);
@@ -854,29 +854,29 @@ fn a_ground_only_guard_keeps_its_strike_without_a_falling_attack() {
     tick(&m, &mut s, ComboInput::default().press(ComboButton::Fire));
     assert_eq!(m.state_name(s.state), "slash");
     assert!(machine(vec![air]).is_err());
-    assert!(machine(vec![ground.clone(), strike("missing", json!(["Jump", "Jet"]))]).is_err());
-    assert!(machine(vec![ground, strike("JUMPATTACK_FALL", json!(["Stand"]))]).is_err());
+    assert!(machine(vec![ground.clone(), strike("missing", crate::test_json(r#"["Jump", "Jet"]"#))]).is_err());
+    assert!(machine(vec![ground, strike("JUMPATTACK_FALL", crate::test_json(r#"["Stand"]"#))]).is_err());
 }
 
 #[test]
 fn an_attack_only_weapon_keeps_its_strike_without_a_guard() {
     let guard_if = || vec![
-        attr("Break", json!([])),
-        attr("Posture", json!(["Stand", "Crouch"])),
-        attr("Energy", json!([">=", 2.5])),
-        attr("Button", json!(["FireSecondary", "Press"])),
+        attr("Break", crate::test_json(r#"[]"#)),
+        attr("Posture", crate::test_json(r#"["Stand", "Crouch"]"#)),
+        attr("Energy", crate::test_json(r#"[">=", 2.5]"#)),
+        attr("Button", crate::test_json(r#"["FireSecondary", "Press"]"#)),
     ];
     let strike_if = || vec![
-        attr("Break", json!([])),
-        attr("Posture", json!(["Stand", "Crouch"])),
-        attr("Button", json!(["Fire", "Press"])),
+        attr("Break", crate::test_json(r#"[]"#)),
+        attr("Posture", crate::test_json(r#"["Stand", "Crouch"]"#)),
+        attr("Button", crate::test_json(r#"["Fire", "Press"]"#)),
     ];
     let guard = edge("DEFLECT", guard_if());
     let strike = edge("slash", strike_if());
     let machine = |edges: Vec<Value>| {
         let mut idle = wait("IDLE");
         idle["children"].as_array_mut().unwrap().extend(edges);
-        let slash = state("slash", vec![attr("Duration", json!([0.5])), contact(json!([0, 0.2]), "slash")]);
+        let slash = state("slash", vec![attr("Duration", crate::test_json(r#"[0.5]"#)), contact(crate::test_json(r#"[0, 0.2]"#), "slash")]);
         load(vec![idle, slash, wait("pose")])
     };
 
@@ -921,13 +921,13 @@ fn an_attack_only_weapon_keeps_its_strike_without_a_guard() {
     free.remove(2);
     for tuned in [
         edge("DEFLECT", free),
-        with(2, attr("Energy", json!([">=", 5.0]))),
-        with(2, attr("Energy", json!([">", 0.0]))),
+        with(2, attr("Energy", crate::test_json(r#"[">=", 5.0]"#))),
+        with(2, attr("Energy", crate::test_json(r#"[">", 0.0]"#))),
     ] {
         assert!(machine(vec![tuned, strike.clone()]).is_ok());
     }
     let mut extra = guard_if();
-    extra.push(attr("Thrust", json!([">", 0.25])));
+    extra.push(attr("Thrust", crate::test_json(r#"[">", 0.25]"#)));
     let mut second_branch = guard.clone();
     second_branch["children"].as_array_mut().unwrap().push(json!({"key":"Or", "children":guard_if()}));
     let costing = |cost: f64| {
@@ -938,12 +938,12 @@ fn an_attack_only_weapon_keeps_its_strike_without_a_guard() {
     for (case, bad) in [
         ("another target", edge("GUARD", guard_if())),
         ("unconditional", edge("DEFLECT", vec![])),
-        ("delayed break", with(0, attr("Break", json!([0.2])))),
-        ("posture", with(1, attr("Posture", json!(["Stand"])))),
-        ("energy value", with(2, attr("Energy", json!([">=", -1.0])))),
-        ("energy comparison", with(2, attr("Energy", json!(["<", 2.5])))),
-        ("button", with(3, attr("Button", json!(["Reload", "Press"])))),
-        ("button mode", with(3, attr("Button", json!(["FireSecondary", "Hold"])))),
+        ("delayed break", with(0, attr("Break", crate::test_json(r#"[0.2]"#)))),
+        ("posture", with(1, attr("Posture", crate::test_json(r#"["Stand"]"#)))),
+        ("energy value", with(2, attr("Energy", crate::test_json(r#"[">=", -1.0]"#)))),
+        ("energy comparison", with(2, attr("Energy", crate::test_json(r#"["<", 2.5]"#)))),
+        ("button", with(3, attr("Button", crate::test_json(r#"["Reload", "Press"]"#)))),
+        ("button mode", with(3, attr("Button", crate::test_json(r#"["FireSecondary", "Hold"]"#)))),
         ("no break", edge("DEFLECT", guard_if().split_off(1))),
         ("extra condition", edge("DEFLECT", extra)),
         ("second branch", second_branch),
@@ -956,9 +956,9 @@ fn an_attack_only_weapon_keeps_its_strike_without_a_guard() {
 
     // A plain standing fire press must still reach an attack.
     let mut turned = strike_if();
-    turned.push(attr("Thrust", json!([">", 0.25])));
+    turned.push(attr("Thrust", crate::test_json(r#"[">", 0.25]"#)));
     let mut sprinting = strike_if();
-    sprinting[1] = attr("Posture", json!(["Sprint"]));
+    sprinting[1] = attr("Posture", crate::test_json(r#"["Sprint"]"#));
     for (case, other) in [
         ("harmless target", edge("pose", strike_if())),
         ("strike needs the stick", edge("slash", turned)),
@@ -969,22 +969,22 @@ fn an_attack_only_weapon_keeps_its_strike_without_a_guard() {
     rejected(vec![guard.clone()], "no strike");
     let mut idle = wait("IDLE");
     idle["children"].as_array_mut().unwrap().extend([guard.clone(), strike.clone()]);
-    let mut harmless = contact(json!([0, 0.2]), "slash");
-    harmless["children"][2]["values"] = json!([0.0]);
-    let slash = state("slash", vec![attr("Duration", json!([0.5])), harmless]);
+    let mut harmless = contact(crate::test_json(r#"[0, 0.2]"#), "slash");
+    harmless["children"][2]["values"] = crate::test_json(r#"[0.0]"#);
+    let slash = state("slash", vec![attr("Duration", crate::test_json(r#"[0.5]"#)), harmless]);
     assert!(load(vec![idle, slash]).is_err(), "a zero-damage contact is not a usable strike");
 
     // Only IDLE may omit it.
     let mut idle = wait("IDLE");
     idle["children"].as_array_mut().unwrap().push(strike);
-    let slash = state("slash", vec![attr("Duration", json!([0.5])), contact(json!([0, 0.2]), "slash"), guard]);
+    let slash = state("slash", vec![attr("Duration", crate::test_json(r#"[0.5]"#)), contact(crate::test_json(r#"[0, 0.2]"#), "slash"), guard]);
     assert!(load(vec![idle, slash]).is_err());
 }
 
 #[test]
 fn a_held_frame_can_omit_an_unreachable_expiry_target_only() {
-    let clip = json!({"key":"Animation","values":["fold"],"children":[attr("Loop", json!(["FinalFrame"]))]});
-    let exit = edge("IDLE", vec![attr("TimeStart", json!([0.2]))]);
+    let clip = json!({"key":"Animation","values":["fold"],"children":[attr("Loop", crate::test_json(r#"["FinalFrame"]"#))]});
+    let exit = edge("IDLE", vec![attr("TimeStart", crate::test_json(r#"[0.2]"#))]);
     let missing = edge("absent", vec![]);
     let machine = |children| load(vec![wait("IDLE"), state("held", children)]);
     let held = machine(vec![clip.clone(), exit.clone(), missing.clone()]).unwrap();
@@ -993,17 +993,17 @@ fn a_held_frame_can_omit_an_unreachable_expiry_target_only() {
     assert_eq!(state.transitions.len(), 1);
     assert_eq!(state.transitions[0].target, held.idle_state);
     assert!(machine(vec![clip.clone(), missing.clone()]).is_err());
-    assert!(machine(vec![clip.clone(), exit.clone(), missing, attr("Duration", json!([0.5]))]).is_err());
-    assert!(machine(vec![clip, exit, edge("absent", vec![attr("TimeStart", json!([0.4]))])]).is_err());
+    assert!(machine(vec![clip.clone(), exit.clone(), missing, attr("Duration", crate::test_json(r#"[0.5]"#))]).is_err());
+    assert!(machine(vec![clip, exit, edge("absent", vec![attr("TimeStart", crate::test_json(r#"[0.4]"#))])]).is_err());
 }
 
 #[test]
 fn a_shared_combo_keeps_usable_attacks_in_order_even_after_an_absent_blade() {
     let machine = |edges: &[u8]| {
-        let mut children = vec![attr("Duration", json!([0.75]))];
+        let mut children = vec![attr("Duration", crate::test_json(r#"[0.75]"#))];
         for (i, edge) in edges.iter().enumerate() {
             children.push(json!({"key":"Attack", "children":[
-                attr("Edge", json!([edge])), attr("DamageTime", json!([0, 0.2])), attr("Damage", json!([i + 1]))
+                attr("Edge", json!([edge])), attr("DamageTime", crate::test_json(r#"[0, 0.2]"#)), attr("Damage", json!([i + 1]))
             ]}));
         }
         load(vec![state("IDLE", children)])
@@ -1020,7 +1020,7 @@ fn a_shared_combo_keeps_usable_attacks_in_order_even_after_an_absent_blade() {
 #[test]
 fn load_checks_fixed_step_windows_and_retained_hit_lists() {
     let bank = |waves: &[(usize, f64)], shared: bool| {
-        let mut children = vec![attr("Duration", json!([0.75]))];
+        let mut children = vec![attr("Duration", crate::test_json(r#"[0.75]"#))];
         for &(count, point) in waves {
             for _ in 0..count {
                 let name = if shared {
@@ -1040,7 +1040,7 @@ fn load_checks_fixed_step_windows_and_retained_hit_lists() {
     disabled["children"]
         .as_array_mut()
         .unwrap()
-        .push(attr("TurnOffLightsaber", json!([])));
+        .push(attr("TurnOffLightsaber", crate::test_json(r#"[]"#)));
     assert!(load(vec![disabled]).is_ok());
     assert!(load(vec![bank(&[(8, 0.74), (5, 0.75)], false)]).is_ok());
 
@@ -1072,8 +1072,8 @@ fn load_checks_fixed_step_windows_and_retained_hit_lists() {
 #[test]
 fn overflow_from_prior_states_identifies_the_first_missing_record() {
     let wave = |name: &str, next: &str, n: usize| {
-        let mut children = vec![attr("Duration", json!([0.01])), edge(next, vec![])];
-        children.extend((0..n).map(|i| contact(json!([0.0, 0.0]), &format!("{name}{i}"))));
+        let mut children = vec![attr("Duration", crate::test_json(r#"[0.01]"#)), edge(next, vec![])];
+        children.extend((0..n).map(|i| contact(crate::test_json(r#"[0.0, 0.0]"#), &format!("{name}{i}"))));
         state(name, children)
     };
     let m = load(vec![
@@ -1102,13 +1102,13 @@ fn contacts_clip_the_outgoing_interval_and_reactivate_after_expiry() {
         state(
             "IDLE",
             vec![
-                attr("Duration", json!([0.8])),
-                attr("Animation", json!(["unspool"])),
-                contact(json!([0.64, 0.95, "FromAnim"]), "thread"),
-                contact(json!([0.10, 0.26, "FromAnim"]), "thread"),
-                contact(json!([0.2, 0.2]), "needle"),
-                contact(json!([0.8, 0.8]), "outside"),
-                contact(json!([0.79, 0.81]), "rim"),
+                attr("Duration", crate::test_json(r#"[0.8]"#)),
+                attr("Animation", crate::test_json(r#"["unspool"]"#)),
+                contact(crate::test_json(r#"[0.64, 0.95, "FromAnim"]"#), "thread"),
+                contact(crate::test_json(r#"[0.10, 0.26, "FromAnim"]"#), "thread"),
+                contact(crate::test_json(r#"[0.2, 0.2]"#), "needle"),
+                contact(crate::test_json(r#"[0.8, 0.8]"#), "outside"),
+                contact(crate::test_json(r#"[0.79, 0.81]"#), "rim"),
                 edge("tray", vec![]),
             ],
         ),
@@ -1161,8 +1161,8 @@ fn three_strokes_accept_only_their_own_keys_and_replay_from_mid_stroke() {
         state(
             "weft",
             vec![
-                attr("Duration", json!([0.08])),
-                contact(json!([0.01, 0.05]), "green"),
+                attr("Duration", crate::test_json(r#"[0.08]"#)),
+                contact(crate::test_json(r#"[0.01, 0.05]"#), "green"),
                 edge("selvedge", vec![press("Crouch")]),
                 edge("IDLE", vec![]),
             ],
@@ -1170,25 +1170,25 @@ fn three_strokes_accept_only_their_own_keys_and_replay_from_mid_stroke() {
         state(
             "IDLE",
             vec![
-                attr("Duration", json!([0])),
+                attr("Duration", crate::test_json(r#"[0]"#)),
                 edge("warp", vec![press("Fire")]),
             ],
         ),
         state(
             "selvedge",
             vec![
-                attr("Duration", json!([0.11])),
-                contact(json!([0.03, 0.09]), "red"),
+                attr("Duration", crate::test_json(r#"[0.11]"#)),
+                contact(crate::test_json(r#"[0.03, 0.09]"#), "red"),
             ],
         ),
         state(
             "warp",
             vec![
-                attr("Duration", json!([0.12])),
-                contact(json!([0.01, 0.07]), "blue"),
+                attr("Duration", crate::test_json(r#"[0.12]"#)),
+                contact(crate::test_json(r#"[0.01, 0.07]"#), "blue"),
                 edge(
                     "weft",
-                    vec![attr("TimeStart", json!([0.04])), press("Jump")],
+                    vec![attr("TimeStart", crate::test_json(r#"[0.04]"#)), press("Jump")],
                 ),
                 edge("IDLE", vec![]),
             ],
@@ -1231,13 +1231,13 @@ fn three_strokes_accept_only_their_own_keys_and_replay_from_mid_stroke() {
 
 #[test]
 fn a_split_pose_keeps_each_layer_and_offhand_aim() {
-    let m=ComboMachine::from_json_value(&json!({"nameHash":"df07b018",
+    let m=ComboMachine::from_json_value(&crate::test_json(r#"{"nameHash":"df07b018",
         "offhandAnimations":[{"values":["weave","Fire"],"children":[{"key":"AimType","values":["FullBody"]}]}],
         "states":[{"name":"IDLE","children":[
             {"key":"Animation","values":["ribbon_upper"],"children":[{"key":"BlendInTime","values":[0.23]}]},
             {"key":"Animation","values":["ribbon_lower"],"children":[{"key":"BlendOutTime","values":[0.17]}]},
             {"key":"Duration","values":[0]}
-        ]}]}),&WeaponMeleeSpec::default(),COMBO_ANIM_FPS,|_|Some(0.53)).unwrap();
+        ]}]}"#),&WeaponMeleeSpec::default(),COMBO_ANIM_FPS,|_|Some(0.53)).unwrap();
     let pose = m.state(m.idle_state);
     assert_ne!(pose.animation, pose.lower_animation);
     assert_eq!(pose.anim_layer.as_ref().unwrap().blend_in, 0.23);
@@ -1250,9 +1250,9 @@ fn corrections_reject_duplicate_targets_groups_and_inconsistent_button_levels() 
     let m = load(vec![state(
         "IDLE",
         vec![
-            attr("Duration", json!([0])),
-            contact(json!([0.12, 0.14]), "silver"),
-            contact(json!([0.28, 0.37]), "silver"),
+            attr("Duration", crate::test_json(r#"[0]"#)),
+            contact(crate::test_json(r#"[0.12, 0.14]"#), "silver"),
+            contact(crate::test_json(r#"[0.28, 0.37]"#), "silver"),
         ],
     )])
     .unwrap();
@@ -1305,27 +1305,27 @@ fn bridge_and_catch_entries_dispatch_their_own_sounds() {
         state(
             "IDLE",
             vec![
-                attr("Duration", json!([0])),
-                edge("relay", vec![attr("Button", json!(["Fire", "Press"]))]),
+                attr("Duration", crate::test_json(r#"[0]"#)),
+                edge("relay", vec![attr("Button", crate::test_json(r#"["Fire", "Press"]"#))]),
             ],
         ),
         state(
             "relay",
-            vec![attr("Sound", json!(["clink"])), edge("coil", vec![])],
+            vec![attr("Sound", crate::test_json(r#"["clink"]"#)), edge("coil", vec![])],
         ),
         state(
             "coil",
             vec![
-                attr("Duration", json!([0.21])),
-                attr("Sound", json!(["hum"])),
-                attr("Sound", json!(["plink", 0.01])),
+                attr("Duration", crate::test_json(r#"[0.21]"#)),
+                attr("Sound", crate::test_json(r#"["hum"]"#)),
+                attr("Sound", crate::test_json(r#"["plink", 0.01]"#)),
             ],
         ),
         state(
             "CATCH_SABRE",
             vec![
-                attr("Animation", json!(["fold"])),
-                attr("Sound", json!(["snap"])),
+                attr("Animation", crate::test_json(r#"["fold"]"#)),
+                attr("Sound", crate::test_json(r#"["snap"]"#)),
             ],
         ),
     ])
@@ -1380,42 +1380,42 @@ fn aligned_to_thrust_and_guard_locks_preserve_camera_aim_yaw() {
         state(
             "IDLE",
             vec![
-                attr("Duration", json!([0])),
-                edge("ward", vec![attr("Button", json!(["FireSecondary", "Press"]))]),
-                edge("sweep", vec![attr("Button", json!(["Fire", "Press"]))]),
-                edge("stride", vec![attr("Button", json!(["Reload", "Press"]))]),
+                attr("Duration", crate::test_json(r#"[0]"#)),
+                edge("ward", vec![attr("Button", crate::test_json(r#"["FireSecondary", "Press"]"#))]),
+                edge("sweep", vec![attr("Button", crate::test_json(r#"["Fire", "Press"]"#))]),
+                edge("stride", vec![attr("Button", crate::test_json(r#"["Reload", "Press"]"#))]),
             ],
         ),
         state(
             "ward",
             vec![
-                attr("Duration", json!([0])),
-                attr("Posture", json!(["Stand"])),
-                attr("InputLock", json!([0.0, "All", "!Thrust"])),
-                json!({"key":"Deflect","children":[{"key":"DeflectAngle","values":[-90.0, 90.0]}]}),
-                edge("sweep", vec![attr("Button", json!(["Fire", "Press"]))]),
-                edge("IDLE", vec![attr("Button", json!(["FireSecondary", "Press"]))]),
+                attr("Duration", crate::test_json(r#"[0]"#)),
+                attr("Posture", crate::test_json(r#"["Stand"]"#)),
+                attr("InputLock", crate::test_json(r#"[0.0, "All", "!Thrust"]"#)),
+                crate::test_json(r#"{"key":"Deflect","children":[{"key":"DeflectAngle","values":[-90.0, 90.0]}]}"#),
+                edge("sweep", vec![attr("Button", crate::test_json(r#"["Fire", "Press"]"#))]),
+                edge("IDLE", vec![attr("Button", crate::test_json(r#"["FireSecondary", "Press"]"#))]),
             ],
         ),
         state(
             "sweep",
             vec![
-                attr("Duration", json!([0.20])),
-                attr("Posture", json!(["Stand"])),
-                attr("InputLock", json!(["All", "!Thrust"])),
-                attr("AlignedToThrust", json!([])),
-                json!({"key":"AnimatedMove","children":[{"key":"VelocityZ","values":[7.25]}]}),
+                attr("Duration", crate::test_json(r#"[0.20]"#)),
+                attr("Posture", crate::test_json(r#"["Stand"]"#)),
+                attr("InputLock", crate::test_json(r#"["All", "!Thrust"]"#)),
+                attr("AlignedToThrust", crate::test_json(r#"[]"#)),
+                crate::test_json(r#"{"key":"AnimatedMove","children":[{"key":"VelocityZ","values":[7.25]}]}"#),
                 edge("IDLE", vec![]),
             ],
         ),
         state(
             "stride",
             vec![
-                attr("Duration", json!([0.15])),
-                attr("Posture", json!(["Stand"])),
-                attr("InputLock", json!(["All", "!Thrust"])),
-                attr("AlignedToThrust", json!(["Initial"])),
-                json!({"key":"AnimatedMove","children":[{"key":"VelocityZ","values":[6.5]}]}),
+                attr("Duration", crate::test_json(r#"[0.15]"#)),
+                attr("Posture", crate::test_json(r#"["Stand"]"#)),
+                attr("InputLock", crate::test_json(r#"["All", "!Thrust"]"#)),
+                attr("AlignedToThrust", crate::test_json(r#"["Initial"]"#)),
+                crate::test_json(r#"{"key":"AnimatedMove","children":[{"key":"VelocityZ","values":[6.5]}]}"#),
                 edge("IDLE", vec![]),
             ],
         ),
@@ -1591,15 +1591,15 @@ fn hard_landing_lock_blocks_primary_secondary_and_reload_until_expired() {
         state(
             "IDLE",
             vec![
-                attr("Duration", json!([0])),
-                edge("slash", vec![attr("Posture", json!(["Stand"])), press("Fire")]),
-                edge("guard", vec![attr("Posture", json!(["Stand"])), press("FireSecondary")]),
-                edge("vent", vec![attr("Posture", json!(["Stand"])), press("Reload")]),
+                attr("Duration", crate::test_json(r#"[0]"#)),
+                edge("slash", vec![attr("Posture", crate::test_json(r#"["Stand"]"#)), press("Fire")]),
+                edge("guard", vec![attr("Posture", crate::test_json(r#"["Stand"]"#)), press("FireSecondary")]),
+                edge("vent", vec![attr("Posture", crate::test_json(r#"["Stand"]"#)), press("Reload")]),
             ],
         ),
-        state("slash", vec![attr("Duration", json!([0.25])), edge("IDLE", vec![])]),
-        state("guard", vec![attr("Duration", json!([0.25])), edge("IDLE", vec![])]),
-        state("vent", vec![attr("Duration", json!([0.25])), edge("IDLE", vec![])]),
+        state("slash", vec![attr("Duration", crate::test_json(r#"[0.25]"#)), edge("IDLE", vec![])]),
+        state("guard", vec![attr("Duration", crate::test_json(r#"[0.25]"#)), edge("IDLE", vec![])]),
+        state("vent", vec![attr("Duration", crate::test_json(r#"[0.25]"#)), edge("IDLE", vec![])]),
     ])
     .unwrap();
     let tuning = super::tests::test_move_tuning();
@@ -1674,19 +1674,19 @@ fn enter_idle_exits_guard_and_preserves_checkpoint_invariants() {
         state(
             "IDLE",
             vec![
-                attr("Duration", json!([0])),
+                attr("Duration", crate::test_json(r#"[0]"#)),
                 edge(
                     "guard_stance",
-                    vec![attr("Button", json!(["FireSecondary", "Press"]))],
+                    vec![attr("Button", crate::test_json(r#"["FireSecondary", "Press"]"#))],
                 ),
             ],
         ),
         state(
             "guard_stance",
             vec![
-                attr("Animation", json!(["fold"])),
-                attr("Duration", json!([0])),
-                json!({"key": "Deflect", "children": [{"key": "DeflectAngle", "values": [-61, 48]}]}),
+                attr("Animation", crate::test_json(r#"["fold"]"#)),
+                attr("Duration", crate::test_json(r#"[0]"#)),
+                crate::test_json(r#"{"key": "Deflect", "children": [{"key": "DeflectAngle", "values": [-61, 48]}]}"#),
             ],
         ),
     ])
@@ -1719,17 +1719,17 @@ fn aligned_to_thrust_lunge_stays_in_forward_hemisphere_within_45_degrees() {
         state(
             "IDLE",
             vec![
-                attr("Duration", json!([0])),
-                edge("lunge", vec![attr("Button", json!(["Fire", "Press"]))]),
+                attr("Duration", crate::test_json(r#"[0]"#)),
+                edge("lunge", vec![attr("Button", crate::test_json(r#"["Fire", "Press"]"#))]),
             ],
         ),
         state(
             "lunge",
             vec![
-                attr("Duration", json!([0.30])),
-                attr("Posture", json!(["Stand"])),
-                attr("AlignedToThrust", json!([])),
-                json!({"key":"AnimatedMove","children":[{"key":"VelocityZ","values":[8.0]}]}),
+                attr("Duration", crate::test_json(r#"[0.30]"#)),
+                attr("Posture", crate::test_json(r#"["Stand"]"#)),
+                attr("AlignedToThrust", crate::test_json(r#"[]"#)),
+                crate::test_json(r#"{"key":"AnimatedMove","children":[{"key":"VelocityZ","values":[8.0]}]}"#),
                 edge("IDLE", vec![]),
             ],
         ),
@@ -1808,20 +1808,20 @@ fn thrust_lock_token_covers_the_whole_stick() {
         state(
             "IDLE",
             vec![
-                attr("Duration", json!([0])),
-                edge("drift", vec![attr("Button", json!(["Fire", "Press"]))]),
-                edge("pinned", vec![attr("Button", json!(["Reload", "Press"]))]),
-                edge("skid", vec![attr("Button", json!(["Crouch", "Press"]))]),
+                attr("Duration", crate::test_json(r#"[0]"#)),
+                edge("drift", vec![attr("Button", crate::test_json(r#"["Fire", "Press"]"#))]),
+                edge("pinned", vec![attr("Button", crate::test_json(r#"["Reload", "Press"]"#))]),
+                edge("skid", vec![attr("Button", crate::test_json(r#"["Crouch", "Press"]"#))]),
             ],
         ),
         state(
             "drift",
-            vec![attr("Duration", json!([0])), attr("InputLock", json!(["All", "!Thrust"]))],
+            vec![attr("Duration", crate::test_json(r#"[0]"#)), attr("InputLock", crate::test_json(r#"["All", "!Thrust"]"#))],
         ),
-        state("pinned", vec![attr("Duration", json!([0])), attr("InputLock", json!(["All"]))]),
+        state("pinned", vec![attr("Duration", crate::test_json(r#"[0]"#)), attr("InputLock", crate::test_json(r#"["All"]"#))]),
         state(
             "skid",
-            vec![attr("Duration", json!([0])), attr("InputLock", json!(["All", "!strafe"]))],
+            vec![attr("Duration", crate::test_json(r#"[0]"#)), attr("InputLock", crate::test_json(r#"["All", "!strafe"]"#))],
         ),
     ])
     .unwrap();
@@ -1894,29 +1894,29 @@ fn break_waits_on_the_clock_a_shared_clip_carries() {
         state(
             "IDLE",
             vec![
-                attr("Duration", json!([0])),
-                edge("whirl", vec![attr("Button", json!(["Fire", "Press"]))]),
+                attr("Duration", crate::test_json(r#"[0]"#)),
+                edge("whirl", vec![attr("Button", crate::test_json(r#"["Fire", "Press"]"#))]),
             ],
         ),
         state(
             "whirl",
             vec![
-                attr("Animation", json!(["reel"])),
-                attr("Duration", json!([0.25])),
+                attr("Animation", crate::test_json(r#"["reel"]"#)),
+                attr("Duration", crate::test_json(r#"[0.25]"#)),
                 edge("eddy", vec![]),
             ],
         ),
         state(
             "eddy",
             vec![
-                attr("Animation", json!(["reel"])),
+                attr("Animation", crate::test_json(r#"["reel"]"#)),
                 edge(
                     "gust",
                     vec![
-                        attr("Break", json!([0.35])),
-                        attr("TimeStart", json!([0.1])),
-                        attr("TimeEnd", json!([0.45])),
-                        attr("Button", json!(["Fire", "Press"])),
+                        attr("Break", crate::test_json(r#"[0.35]"#)),
+                        attr("TimeStart", crate::test_json(r#"[0.1]"#)),
+                        attr("TimeEnd", crate::test_json(r#"[0.45]"#)),
+                        attr("Button", crate::test_json(r#"["Fire", "Press"]"#)),
                     ],
                 ),
                 edge("IDLE", vec![]),
@@ -1971,17 +1971,17 @@ fn aligned_machine() -> ComboMachine {
         state(
             "IDLE",
             vec![
-                attr("Duration", json!([0])),
-                edge("arc", vec![attr("Button", json!(["Fire", "Press"]))]),
-                edge("hook", vec![attr("Button", json!(["Reload", "Press"]))]),
-                edge("parry", vec![attr("Button", json!(["Crouch", "Press"]))]),
+                attr("Duration", crate::test_json(r#"[0]"#)),
+                edge("arc", vec![attr("Button", crate::test_json(r#"["Fire", "Press"]"#))]),
+                edge("hook", vec![attr("Button", crate::test_json(r#"["Reload", "Press"]"#))]),
+                edge("parry", vec![attr("Button", crate::test_json(r#"["Crouch", "Press"]"#))]),
             ],
         ),
         state(
             "arc",
             vec![
-                attr("Duration", json!([0.5])),
-                attr("AlignedToThrust", json!([])),
+                attr("Duration", crate::test_json(r#"[0.5]"#)),
+                attr("AlignedToThrust", crate::test_json(r#"[]"#)),
                 mover(0.0, 10.0, 2.0),
                 edge("IDLE", vec![]),
             ],
@@ -1989,8 +1989,8 @@ fn aligned_machine() -> ComboMachine {
         state(
             "hook",
             vec![
-                attr("Duration", json!([0.5])),
-                attr("AlignedToThrust", json!(["Initial"])),
+                attr("Duration", crate::test_json(r#"[0.5]"#)),
+                attr("AlignedToThrust", crate::test_json(r#"["Initial"]"#)),
                 mover(6.0, 0.0, 0.0),
                 edge("IDLE", vec![]),
             ],
@@ -1998,9 +1998,9 @@ fn aligned_machine() -> ComboMachine {
         state(
             "parry",
             vec![
-                attr("Duration", json!([0.5])),
-                attr("AlignedToThrust", json!([])),
-                json!({"key":"Deflect","children":[{"key":"DeflectAngle","values":[-60.0, 60.0]}]}),
+                attr("Duration", crate::test_json(r#"[0.5]"#)),
+                attr("AlignedToThrust", crate::test_json(r#"[]"#)),
+                crate::test_json(r#"{"key":"Deflect","children":[{"key":"DeflectAngle","values":[-60.0, 60.0]}]}"#),
                 mover(4.0, 0.0, 0.0),
                 edge("IDLE", vec![]),
             ],
@@ -2093,23 +2093,23 @@ fn alignment_turn_follows_the_games_comparisons() {
 
 #[test]
 fn a_click_begun_before_its_window_counts_when_let_go_inside_it() {
-    let press = || attr("Button", json!(["Fire", "Press"]));
+    let press = || attr("Button", crate::test_json(r#"["Fire", "Press"]"#));
     let m = load(vec![
-        state("IDLE", vec![attr("Duration", json!([0])), edge("swing", vec![press()])]),
+        state("IDLE", vec![attr("Duration", crate::test_json(r#"[0]"#)), edge("swing", vec![press()])]),
         state(
             "swing",
             vec![
-                attr("Duration", json!([0.5])),
+                attr("Duration", crate::test_json(r#"[0.5]"#)),
                 edge(
                     "follow",
-                    vec![attr("TimeStart", json!([0.2])), attr("TimeEnd", json!([0.6])), press()],
+                    vec![attr("TimeStart", crate::test_json(r#"[0.2]"#)), attr("TimeEnd", crate::test_json(r#"[0.6]"#)), press()],
                 ),
                 edge("IDLE", vec![]),
             ],
         ),
         state(
             "follow",
-            vec![attr("Duration", json!([0.3])), edge("extra", vec![press()]), edge("IDLE", vec![])],
+            vec![attr("Duration", crate::test_json(r#"[0.3]"#)), edge("extra", vec![press()]), edge("IDLE", vec![])],
         ),
         wait("extra"),
     ])

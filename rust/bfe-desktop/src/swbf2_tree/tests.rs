@@ -105,9 +105,15 @@ fn privileged() -> bool {
     probe.as_file().metadata().map(|m| m.uid() == 0).unwrap_or(false)
 }
 
+fn content_version() -> crate::prepare::ContentVersion {
+    static VERSION: std::sync::LazyLock<crate::prepare::ContentVersion> =
+        std::sync::LazyLock::new(|| checkout_content_version().unwrap());
+    VERSION.clone()
+}
+
 fn tools() -> Swbf2Tools {
     Swbf2Tools {
-        content: checkout_content_version().unwrap(),
+        content: content_version(),
         generation: GENERATION,
         handover: true,
         inventory: true,
@@ -117,7 +123,7 @@ fn tools() -> Swbf2Tools {
 /// A tools folder whose `content-version.json` publishes the 2005 generation and, when asked,
 /// the lock protocol and the inventory format.
 fn tools_dir_with(at: &Path, handover: bool, inventory: bool) -> PathBuf {
-    let mut value = json!(checkout_content_version().unwrap());
+    let mut value = json!(content_version());
     value["swbf2"] = json!(GENERATION);
     if handover {
         value["swbf2Lock"] = json!("stdin");
@@ -196,7 +202,7 @@ fn game_path(install: &Path) -> String {
 /// Made-up 2004 prepared data at `root` (its own layout, flat), with a record the 2004 reader
 /// takes as current.
 fn data_2004(root: &Path) {
-    let v = checkout_content_version().unwrap();
+    let v = content_version();
     put(root, "common/common.json", b"{\"kind\":\"shared\"}");
     put(root, "maps/qq7/map.json", b"{\"kind\":\"map\"}");
     put(root, "sides/vv/units.json", b"{\"kind\":\"units\"}");
@@ -213,33 +219,36 @@ static BODY_PATH: std::sync::LazyLock<String> =
 
 /// The files a complete made-up 2005 preparation holds, the record aside, with the step that
 /// wrote each (`*` for the shared ones).
-fn outputs() -> Vec<(&'static str, &'static str, Vec<u8>)> {
-    let sidecar = json!({"scripts": [
-        {"name": "entry", "file": BODY_PATH.as_str(), "length": BODY.len()},
-    ]});
-    vec![
-        ("map:zz1", "maps/zz1/map.json", b"{\"made\":\"up\"}".to_vec()),
-        ("map:zz1", "maps/zz1/geom.bin", vec![7u8; 4096]),
-        // A file a step writes empty (a map with nothing of that kind).
-        ("map:zz1", "maps/zz1/anim_banks.bin", Vec::new()),
-        ("map:zz1", "maps/zz1/collision.bin", b"made-up collision".to_vec()),
-        ("map:zz1", "maps/zz1/vehicles/vehicles.json", b"{\"vehicles\":[]}".to_vec()),
-        ("map:zz1", "maps/zz1/scripts/era-mode.json", sidecar.to_string().into_bytes()),
-        ("side:qa", "sides/qa/units.json", b"{\"units\":[]}".to_vec()),
-        ("common", "common/common.json", b"{\"shared\":true}".to_vec()),
-        ("common", "firstperson/anims.bin", vec![5, 6, 7, 8]),
-        ("common", "firstperson/rigs/reed.json", b"{}".to_vec()),
-        ("common", "firstperson/rigs/reed.bin", vec![13]),
-        ("common", "firstperson/rigs/reed_index.bin", vec![3]),
-        ("common", "firstperson/manifest.json",
-            br#"{"version":2,"animsData":"anims.bin","rigs":{"reed":{"file":"rigs/reed.json"}},"textures":{}}"#.to_vec()),
-        ("common", "common/anim_banks.json", b"{\"banks\":[]}".to_vec()),
-        ("common", "common/shell/load2.json", b"{\"maps\":{}}".to_vec()),
-        ("common", "common/hud/presentation.json", b"{\"trees\":{}}".to_vec()),
-        ("*", BODY_PATH.as_str(), BODY.to_vec()),
-        ("*", "audio/index.json", b"{\"banks\":[]}".to_vec()),
-        ("*", "audio/zz1sub/sound.json", b"{\"sound\":1}".to_vec()),
-    ]
+fn outputs() -> &'static [(&'static str, &'static str, Vec<u8>)] {
+    static OUTPUTS: std::sync::LazyLock<Vec<(&'static str, &'static str, Vec<u8>)>> = std::sync::LazyLock::new(|| {
+        let sidecar = json!({"scripts": [
+            {"name": "entry", "file": BODY_PATH.as_str(), "length": BODY.len()},
+        ]});
+        vec![
+            ("map:zz1", "maps/zz1/map.json", b"{\"made\":\"up\"}".to_vec()),
+            ("map:zz1", "maps/zz1/geom.bin", vec![7u8; 4096]),
+            // A file a step writes empty (a map with nothing of that kind).
+            ("map:zz1", "maps/zz1/anim_banks.bin", Vec::new()),
+            ("map:zz1", "maps/zz1/collision.bin", b"made-up collision".to_vec()),
+            ("map:zz1", "maps/zz1/vehicles/vehicles.json", b"{\"vehicles\":[]}".to_vec()),
+            ("map:zz1", "maps/zz1/scripts/era-mode.json", sidecar.to_string().into_bytes()),
+            ("side:qa", "sides/qa/units.json", b"{\"units\":[]}".to_vec()),
+            ("common", "common/common.json", b"{\"shared\":true}".to_vec()),
+            ("common", "firstperson/anims.bin", vec![5, 6, 7, 8]),
+            ("common", "firstperson/rigs/reed.json", b"{}".to_vec()),
+            ("common", "firstperson/rigs/reed.bin", vec![13]),
+            ("common", "firstperson/rigs/reed_index.bin", vec![3]),
+            ("common", "firstperson/manifest.json",
+                br#"{"version":2,"animsData":"anims.bin","rigs":{"reed":{"file":"rigs/reed.json"}},"textures":{}}"#.to_vec()),
+            ("common", "common/anim_banks.json", b"{\"banks\":[]}".to_vec()),
+            ("common", "common/shell/load2.json", b"{\"maps\":{}}".to_vec()),
+            ("common", "common/hud/presentation.json", b"{\"trees\":{}}".to_vec()),
+            ("*", BODY_PATH.as_str(), BODY.to_vec()),
+            ("*", "audio/index.json", b"{\"banks\":[]}".to_vec()),
+            ("*", "audio/zz1sub/sound.json", b"{\"sound\":1}".to_vec()),
+        ]
+    });
+    OUTPUTS.as_slice()
 }
 
 fn sha_hex(bytes: &[u8]) -> String {
@@ -252,21 +261,24 @@ const SOUND_STEP: &str = "audio:zz1sub";
 
 /// The inventory of [`outputs`], as a record carries it.
 fn inventory() -> Value {
-    let mut by_step: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
-    by_step.insert(SOUND_STEP, Vec::new());
-    for (step, path, bytes) in outputs() {
-        let entry = if path.starts_with("scripts/") || path.starts_with("firstperson/") {
-            json!([path, bytes.len(), sha_hex(&bytes)])
-        } else {
-            json!([path, bytes.len()])
-        };
-        by_step.entry(step).or_default().push(entry);
-    }
-    json!(by_step)
+    static INVENTORY: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        let mut by_step: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+        by_step.insert(SOUND_STEP, Vec::new());
+        for (step, path, bytes) in outputs() {
+            let entry = if path.starts_with("scripts/") || path.starts_with("firstperson/") {
+                json!([path, bytes.len(), sha_hex(bytes)])
+            } else {
+                json!([path, bytes.len()])
+            };
+            by_step.entry(*step).or_default().push(entry);
+        }
+        json!(by_step)
+    });
+    INVENTORY.clone()
 }
 
 fn record(install: &Path) -> Value {
-    let v = checkout_content_version().unwrap();
+    let v = content_version();
     json!({
         "family": "swbf2",
         "version": v.state,
@@ -290,7 +302,7 @@ fn record(install: &Path) -> Value {
 /// A complete 2005 tree in `dir`, its record changed by `edit`.
 fn tree(dir: &Path, install: &Path, edit: impl FnOnce(&mut serde_json::Map<String, Value>)) {
     for (_, rel, bytes) in outputs() {
-        put(dir, rel, &bytes);
+        put(dir, rel, bytes);
     }
     // Enhanced Sound: outside the inventory.
     put(dir, ENHANCED, b"{\"made\":\"up\"}");
@@ -342,21 +354,24 @@ fn mark(dir: &Path) {
 fn same(_: &mut serde_json::Map<String, Value>) {}
 
 /// Every entry under `dir`: a file's bytes, `None` for a folder, the target for a link.
-fn snapshot(dir: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
-    fn walk(base: &Path, at: &Path, out: &mut BTreeMap<String, Option<Vec<u8>>>) {
+fn snapshot_filtered(dir: &Path, skip_swbf2: bool) -> BTreeMap<String, Option<Vec<u8>>> {
+    fn walk(base: &Path, at: &Path, skip_swbf2: bool, out: &mut BTreeMap<String, Option<Vec<u8>>>) {
         let Ok(entries) = fs::read_dir(at) else {
             return;
         };
         for entry in entries.flatten() {
             let path = entry.path();
             let rel = path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+            if skip_swbf2 && rel.starts_with("swbf2") {
+                continue;
+            }
             let meta = fs::symlink_metadata(&path).unwrap();
             if meta.file_type().is_symlink() {
                 let target = fs::read_link(&path).unwrap();
                 out.insert(rel, Some(target.to_string_lossy().into_owned().into_bytes()));
             } else if meta.is_dir() {
                 out.insert(rel.clone(), None);
-                walk(base, &path, out);
+                walk(base, &path, skip_swbf2, out);
             } else if entry.file_name() == LOCK_FILE {
                 // A start holds the preparation lock, and on Windows a held byte-range lock refuses
                 // reads even to the process that holds it. Nothing writes into the lock file: its
@@ -368,15 +383,16 @@ fn snapshot(dir: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
         }
     }
     let mut out = BTreeMap::new();
-    walk(dir, dir, &mut out);
+    walk(dir, dir, skip_swbf2, &mut out);
     out
 }
 
+fn snapshot(dir: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
+    snapshot_filtered(dir, false)
+}
+
 fn files_2004(root: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
-    snapshot(root)
-        .into_iter()
-        .filter(|(rel, _)| !rel.starts_with("swbf2"))
-        .collect()
+    snapshot_filtered(root, true)
 }
 
 fn swbf2_dir(root: &Path) -> PathBuf {
@@ -472,7 +488,7 @@ fn a_start_refuses_every_place_and_tree_it_does_not_own_and_changes_nothing() {
     let root = s.join("h2");
     let dir = swbf2_dir(&root);
     for (_, rel, bytes) in outputs() {
-        put(&dir, rel, &bytes);
+        put(&dir, rel, bytes);
     }
     put(&dir, ".prepare.json", b"{\"family\":\"swbf2\",\"swbf2Version\":4}");
     roots.push(root);
@@ -686,41 +702,127 @@ fn a_tree_with_the_additions_list_of_suns_still_plays() {
 
 /// A Python that runs the preparation tools here (3.11 or newer), if there is one.
 fn python() -> Option<PathBuf> {
-    let named = std::env::var_os("BFE_CI_PYTHON").map(PathBuf::from);
-    named.into_iter().chain(["python3", "python"].map(PathBuf::from)).find(|program| {
-        std::process::Command::new(program)
-            .args(["-c", "import sys; raise SystemExit(sys.version_info < (3, 11))"])
-            .output()
-            .is_ok_and(|output| output.status.success())
-    })
+    static PYTHON: std::sync::LazyLock<Option<PathBuf>> = std::sync::LazyLock::new(|| {
+        let named = std::env::var_os("BFE_CI_PYTHON").map(PathBuf::from);
+        named.into_iter().chain(["python3", "python"].map(PathBuf::from)).find(|program| {
+            std::process::Command::new(program)
+                .args(["-c", "import sys; raise SystemExit(sys.version_info < (3, 11))"])
+                .output()
+                .is_ok_and(|output| output.status.success())
+        })
+    });
+    PYTHON.clone()
 }
 
-/// The steps of the tree `dir` that the preparation tools would run again because their files
-/// are not the ones the record lists, as the tools' own inventory reads the tree
-/// (tools/zero_outputs2.py, the comparison of tools/zero_mission2.py).
-fn steps_the_tools_would_redo(python: &Path, dir: &Path) -> Vec<String> {
-    const SCRIPT: &str = r#"
+/// A persistent Python worker that imports the preparation tools once per test and answers
+/// JSON-line queries about test trees, avoiding dozens of interpreter startups.
+struct ToolsWorker {
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl ToolsWorker {
+    fn new(python: &Path) -> Self {
+        use std::process::{Command, Stdio};
+        const SCRIPT: &str = r#"
 import json, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import zero_outputs2 as products
-root = Path(sys.argv[2])
-receipt = json.loads((root / ".prepare-swbf2.json").read_bytes())
-actual = products.inventory(root)
-prior = {key: products.listed(rows) for key, rows in receipt["outputs"].items()}
-print(json.dumps(sorted(key for key in set(prior) | set(actual)
-                        if not products.matches(products.without_copies(prior.get(key)),
-                                                products.without_copies(actual.get(key, []))))))
+mission2 = None
+for raw in sys.stdin:
+    req = json.loads(raw)
+    op, root = req["op"], Path(req["dir"])
+    if op == "redo":
+        receipt = json.loads((root / ".prepare-swbf2.json").read_bytes())
+        actual = products.inventory(root)
+        prior = {key: products.listed(rows) for key, rows in receipt["outputs"].items()}
+        ans = sorted(key for key in set(prior) | set(actual)
+                     if not products.matches(products.without_copies(prior.get(key)),
+                                             products.without_copies(actual.get(key, []))))
+    elif op == "trust":
+        ans = not any(products.unproven_lists(root, rows, {}) for rows in products.inventory(root).values())
+    elif op == "packs":
+        if mission2 is None:
+            import zero_mission2 as mission2
+        receipt = json.loads((root / ".prepare-swbf2.json").read_bytes())
+        actual = products.inventory(root)
+        prior = {key: products.listed(rows) for key, rows in receipt["outputs"].items()}
+        shared = prior.get("*")
+        ans = {
+            "packs": list(products.OPTIONAL_PACKS),
+            "prefixes": list(mission2.OPTIONAL_PREFIXES),
+            "core": sorted(key for key in set(prior) | set(actual)
+                           if key != "*" and not products.matches(prior.get(key), actual.get(key, []))),
+            "haze": mission2.optional_listed(root, "haze/zz1/", "haze.json", shared),
+            "movies": mission2.optional_listed(root, "movies/", "manifest.json", shared),
+            "reticles": mission2.optional_listed(root, "reticles/", "shapes.json", shared),
+        }
+    elif op == "view":
+        origin = products.destination_origin(root)
+        actual = products.inventory(root)
+        record = root / ".prepare-swbf2.json"
+        recorded = json.loads(record.read_bytes())["outputs"] if record.exists() else {}
+        keys = set(actual) | {k for k, v in recorded.items() if v}
+        ans = {"origin": origin, "differ": sorted(k for k in keys if not products.matches(recorded.get(k), actual.get(k, [])))}
+    else:
+        raise ValueError(op)
+    sys.stdout.write(json.dumps(ans) + "\n")
+    sys.stdout.flush()
 "#;
-    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools");
-    let output = std::process::Command::new(python)
-        .args(["-B", "-c", SCRIPT])
-        .arg(&tools)
-        .arg(dir)
-        .output()
-        .expect("start the preparation tools' Python");
-    assert!(output.status.success(), "the tools' inventory: {}", String::from_utf8_lossy(&output.stderr));
-    serde_json::from_slice(&output.stdout).expect("the tools' answer")
+        let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools");
+        let mut child = Command::new(python)
+            .args(["-B", "-c", SCRIPT])
+            .arg(&tools)
+            .env("BFE_FAMILY", "swbf2")
+            .env("PYTHONUTF8", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start the preparation tools' Python");
+        let stdin = child.stdin.take();
+        let stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+        Self { child, stdin, stdout }
+    }
+
+    fn ask(&mut self, op: &str, dir: &Path) -> Value {
+        use std::io::{BufRead, Write};
+        let req = json!({"op": op, "dir": dir.to_string_lossy()});
+        let stdin = self.stdin.as_mut().unwrap();
+        writeln!(stdin, "{req}").expect("write to preparation tools' Python");
+        stdin.flush().expect("flush to preparation tools' Python");
+        let mut line = String::new();
+        let n = self.stdout.read_line(&mut line).expect("read from preparation tools' Python");
+        assert!(n > 0, "the preparation tools' Python exited unexpectedly for {op} on {}", dir.display());
+        serde_json::from_str(&line).expect("the tools' answer")
+    }
+
+    fn steps_would_redo(&mut self, dir: &Path) -> Vec<String> {
+        serde_json::from_value(self.ask("redo", dir)).expect("the tools' redo list")
+    }
+
+    fn trusts_the_list(&mut self, dir: &Path) -> bool {
+        self.ask("trust", dir).as_bool().expect("the tools' trust boolean")
+    }
+
+    fn view_of_packs(&mut self, dir: &Path) -> Value {
+        self.ask("packs", dir)
+    }
+
+    fn view(&mut self, dir: &Path) -> Value {
+        self.ask("view", dir)
+    }
+}
+
+impl Drop for ToolsWorker {
+    fn drop(&mut self) {
+        drop(self.stdin.take());
+        let status = self.child.wait();
+        if !std::thread::panicking() {
+            assert!(status.expect("wait for preparation tools").success(), "the tools exited with an error");
+        }
+    }
 }
 
 /// The client's check and the tools' inventory leave the same files out of a record. Where they
@@ -754,14 +856,15 @@ fn the_client_and_the_tools_leave_the_same_files_out_of_a_record() {
         ("an unlisted file elsewhere in the shared folder", &|dir| put(dir, "common/stray.json", b"{}"), false, false),
         ("a folder that only starts with the same letters", &|dir| put(dir, "common/skyline/suns.json", suns), false, false),
     ];
+    let mut worker = python.as_deref().map(ToolsWorker::new);
     for (number, (what, change, in_record, whole)) in cases.iter().enumerate() {
         let dir = swbf2_dir(&s.join(&format!("tree-{number}")));
         if *in_record { tree(&dir, &game, listed) } else { tree(&dir, &game, same) }
         change(&dir);
         let client = found(&dir, &game) == Swbf2Record::Complete;
         assert_eq!(client, *whole, "{what}: the client's check");
-        if let Some(python) = &python {
-            let again = steps_the_tools_would_redo(python, &dir);
+        if let Some(worker) = worker.as_mut() {
+            let again = worker.steps_would_redo(&dir);
             assert_eq!(again.is_empty(), *whole, "{what}: the tools would run {again:?} again");
         }
     }
@@ -819,6 +922,7 @@ fn unlisted_texture_copies_keep_a_library_complete_on_either_side() {
         ("another file beside the textures", false, &|dir| put(dir, "sides/qa/textures/silk.txt", b"mine"), false, false),
         ("a list in a folder without textures", false, &|dir| put(dir, "common/textures/ktx2.json", b"{}"), false, false),
     ];
+    let mut worker = python.as_deref().map(ToolsWorker::new);
     for (number, (what, listed, change, plays, kept)) in cases.iter().enumerate() {
         let dir = swbf2_dir(&s.join(&format!("tree-{number}")));
         tree(&dir, &game, |fields| {
@@ -832,8 +936,8 @@ fn unlisted_texture_copies_keep_a_library_complete_on_either_side() {
         put(&dir, ODD, &picture(6, 6));
         change(&dir);
         assert_eq!(found(&dir, &game) == Swbf2Record::Complete, *plays, "{what}: the client's check");
-        if let Some(python) = &python {
-            let again = steps_the_tools_would_redo(python, &dir);
+        if let Some(worker) = worker.as_mut() {
+            let again = worker.steps_would_redo(&dir);
             assert_eq!(again.is_empty(), *kept, "{what}: the tools would run {again:?} again");
         }
     }
@@ -845,10 +949,10 @@ fn unlisted_texture_copies_keep_a_library_complete_on_either_side() {
     put(&dir, PNG, b"png");
     put(&dir, ODD, &picture(6, 6));
     copies(&dir);
-    let sound = |what: &str, whole: bool| {
+    let mut sound = |what: &str, whole: bool| {
         assert_eq!(found(&dir, &game) == Swbf2Record::Complete, whole, "{what}: the client's check");
-        if let Some(python) = &python {
-            assert_eq!(tools_trust_the_list(python, &dir), whole, "{what}: the tools' check");
+        if let Some(worker) = worker.as_mut() {
+            assert_eq!(worker.trusts_the_list(&dir), whole, "{what}: the tools' check");
         }
     };
     sound("as the encoder wrote it", true);
@@ -929,61 +1033,6 @@ fn unlisted_texture_copies_keep_a_library_complete_on_either_side() {
     }
 }
 
-/// Whether the tools take the encoder's lists of the tree `dir` that its record lacks for right
-/// (`unproven_lists` in tools/zero_outputs2.py).
-fn tools_trust_the_list(python: &Path, dir: &Path) -> bool {
-    const SCRIPT: &str = r#"
-import sys
-from pathlib import Path
-sys.path.insert(0, sys.argv[1])
-import zero_outputs2 as products
-root = Path(sys.argv[2])
-print(any(products.unproven_lists(root, rows, {}) for rows in products.inventory(root).values()))
-"#;
-    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools");
-    let output = std::process::Command::new(python).args(["-B", "-c", SCRIPT]).arg(&tools).arg(dir).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    String::from_utf8_lossy(&output.stdout).trim() == "False"
-}
-
-/// The tools' view of the optional packs of the tree `dir`: their list of pack folders and step
-/// prefixes, the core steps they would run again, and whether the haze of map `zz1` and the list
-/// of the menu's movies count as built (their steps' own check, tools/zero_mission2.py).
-fn tools_view_of_packs(python: &Path, dir: &Path) -> Value {
-    const SCRIPT: &str = r#"
-import json, sys
-from pathlib import Path
-sys.path.insert(0, sys.argv[1])
-import zero_outputs2 as products
-import zero_mission2
-root = Path(sys.argv[2])
-receipt = json.loads((root / ".prepare-swbf2.json").read_bytes())
-actual = products.inventory(root)
-prior = {key: products.listed(rows) for key, rows in receipt["outputs"].items()}
-shared = prior.get("*")
-print(json.dumps({
-    "packs": list(products.OPTIONAL_PACKS),
-    "prefixes": list(zero_mission2.OPTIONAL_PREFIXES),
-    "core": sorted(key for key in set(prior) | set(actual)
-                   if key != "*" and not products.matches(prior.get(key), actual.get(key, []))),
-    "haze": zero_mission2.optional_listed(root, "haze/zz1/", "haze.json", shared),
-    "movies": zero_mission2.optional_listed(root, "movies/", "manifest.json", shared),
-    "reticles": zero_mission2.optional_listed(root, "reticles/", "shapes.json", shared),
-}))
-"#;
-    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools");
-    let output = std::process::Command::new(python)
-        .args(["-B", "-c", SCRIPT])
-        .arg(&tools)
-        .arg(dir)
-        .env("BFE_FAMILY", "swbf2")
-        .env("PYTHONUTF8", "1")
-        .output()
-        .expect("start the preparation tools' Python");
-    assert!(output.status.success(), "the tools' view of the packs: {}", String::from_utf8_lossy(&output.stderr));
-    serde_json::from_slice(&output.stdout).expect("the tools' answer")
-}
-
 /// The optional packs (a map's haze, the list of the menu's movies, the water, pieces and
 /// attached props) never decide whether a library is complete, on either side, at any point of
 /// their life: before they exist, while their steps install files the record does not list yet,
@@ -1035,13 +1084,14 @@ fn optional_packs_never_decide_a_library_on_either_side() {
         }, [false, true]),
         ("the player removed the packs the record lists", true, &|_| {}, [false, false]),
     ];
+    let mut worker = python.as_deref().map(ToolsWorker::new);
     for (number, (what, in_record, change, [haze_built, movies_built])) in cases.iter().enumerate() {
         let dir = swbf2_dir(&s.join(&format!("tree-{number}")));
         if *in_record { tree(&dir, &game, listed) } else { tree(&dir, &game, same) }
         change(&dir);
         assert_eq!(found(&dir, &game), Swbf2Record::Complete, "{what}: the client's check");
-        if let Some(python) = &python {
-            let view = tools_view_of_packs(python, &dir);
+        if let Some(worker) = worker.as_mut() {
+            let view = worker.view_of_packs(&dir);
             assert_eq!(view["packs"], json!(OPTIONAL_PACKS), "one list of packs on both sides");
             let prefixes: Vec<String> = OPTIONAL_PACKS.iter().map(|pack| format!("{pack}:")).collect();
             assert_eq!(view["prefixes"], json!(prefixes), "each pack's steps are named after its folder");
@@ -1074,33 +1124,6 @@ fn system_file_names() -> Vec<String> {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(|entry| entry.strip_suffix('*').map_or_else(|| entry.to_string(), |prefix| format!("{prefix}dea_1.png")))
         .collect()
-}
-
-/// What the preparation tools make of the tree in `dir`: whose it is (`destination_origin`) and
-/// which steps' inventories differ from the record's (`inventory` against `outputs`).
-fn tools_view(python: &Path, dir: &Path) -> Value {
-    const SCRIPT: &str = "import json, sys\n\
-        from pathlib import Path\n\
-        sys.path.insert(0, sys.argv[1])\n\
-        import zero_outputs2 as p\n\
-        root = Path(sys.argv[2])\n\
-        origin = p.destination_origin(root)\n\
-        actual = p.inventory(root)\n\
-        record = root / '.prepare-swbf2.json'\n\
-        recorded = json.loads(record.read_bytes())['outputs'] if record.exists() else {}\n\
-        keys = set(actual) | {k for k, v in recorded.items() if v}\n\
-        print(json.dumps({'origin': origin, 'differ': sorted(k for k in keys if not p.matches(recorded.get(k), actual.get(k, [])))}))\n";
-    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools");
-    let out = std::process::Command::new(python)
-        .args(["-c", SCRIPT])
-        .arg(&tools)
-        .arg(dir)
-        .env("BFE_FAMILY", "swbf2")
-        .env("PYTHONUTF8", "1")
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "the tools refused {}: {}", dir.display(), String::from_utf8_lossy(&out.stderr));
-    serde_json::from_slice(&out.stdout).unwrap()
 }
 
 #[test]
@@ -1151,8 +1174,9 @@ fn files_a_file_browser_drops_into_a_library_change_neither_sides_view_of_it() {
         eprintln!("no Python 3.11 here: only the client's side of this test ran");
         return;
     };
-    assert_eq!(tools_view(&python, &dir), json!({"origin": "dedicated", "differ": []}));
-    assert_eq!(tools_view(&python, &fresh), json!({"origin": "empty", "differ": []}));
+    let mut worker = ToolsWorker::new(&python);
+    assert_eq!(worker.view(&dir), json!({"origin": "dedicated", "differ": []}));
+    assert_eq!(worker.view(&fresh), json!({"origin": "empty", "differ": []}));
 }
 
 #[test]
@@ -1589,7 +1613,7 @@ fn assert_safe(root: &Path, game: &Path, data_before: &BTreeMap<String, Option<V
     for copy in [Some(&install), None] {
         if inspect(&dir, &tools(), copy).unwrap() == Swbf2Record::Complete {
             for (_, rel, bytes) in outputs() {
-                assert_eq!(fs::read(dir.join(rel)).ok(), Some(bytes), "{what}: complete without {rel}");
+                assert_eq!(fs::read(dir.join(rel)).ok().as_deref(), Some(bytes.as_slice()), "{what}: complete without {rel}");
             }
         }
     }
@@ -1638,22 +1662,33 @@ fn fault_steps_keep_the_edges_and_a_stride() {
     assert_eq!(fault_steps(3), vec![0, 1, 2]);
 }
 
-#[test]
-fn a_start_stopped_or_failing_at_any_step_loses_nothing_and_fakes_no_completion() {
-    let s = Scratch::new("faults");
+/// A start stopped or failing at any step loses nothing and fakes no completion, from every
+/// starting state. One test per state, so that the states run side by side.
+macro_rules! fault_tests {
+    ($($test:ident: $state:literal,)*) => {$(
+        #[test]
+        fn $test() {
+            starts_stopped_or_failing_at_any_step($state);
+        }
+    )*};
+}
+
+fault_tests! {
+    a_start_stopped_or_failing_at_any_step_from_fresh: "fresh",
+    a_start_stopped_or_failing_at_any_step_from_complete: "complete",
+    a_start_stopped_or_failing_at_any_step_from_complete_without_a_marker: "complete without a marker",
+    a_start_stopped_or_failing_at_any_step_from_unfinished: "unfinished",
+    a_start_stopped_or_failing_at_any_step_from_a_file_missing: "a file missing",
+    a_start_stopped_or_failing_at_any_step_from_another_copy: "another copy",
+    a_start_stopped_or_failing_at_any_step_from_an_early_record: "an early record",
+    a_start_stopped_or_failing_at_any_step_from_interrupted_clear: "interrupted clear",
+}
+
+fn starts_stopped_or_failing_at_any_step(state: &str) {
+    let s = Scratch::new(&format!("faults-{}", state.replace(' ', "-")));
     let game = install(&s.join("game"));
-    let states = [
-        "fresh",
-        "complete",
-        "complete without a marker",
-        "unfinished",
-        "a file missing",
-        "another copy",
-        "an early record",
-        "interrupted clear",
-    ];
     let mut runs = 0;
-    for state in states {
+    {
         // A start with no faults: how many operations it takes and the tree it leaves.
         let clean = s.join(&format!("{}-clean", state.replace(' ', "-")));
         build_state(&clean, &game, state);
@@ -1667,8 +1702,10 @@ fn a_start_stopped_or_failing_at_any_step_loses_nothing_and_fakes_no_completion(
         .unwrap());
         let expected = snapshot(&clean);
         assert!(steps > 3, "{state}: {steps} operations");
+        let tried = fault_steps(steps);
+        let expected_runs = tried.len() * 3;
 
-        for k in fault_steps(steps) {
+        for k in tried {
             for (mode, kind) in [
                 ("stopped", io::ErrorKind::Other),
                 ("failed", io::ErrorKind::Other),
@@ -1715,9 +1752,9 @@ fn a_start_stopped_or_failing_at_any_step_loses_nothing_and_fakes_no_completion(
                 runs += 1;
             }
         }
+        println!("{state}: {runs} interrupted starts over {steps} operations");
+        assert_eq!(runs, expected_runs, "{state}: interrupted starts");
     }
-    println!("{runs} interrupted starts over {} starting states", states.len());
-    assert!(runs > 100, "{runs} interrupted starts");
 }
 
 #[test]

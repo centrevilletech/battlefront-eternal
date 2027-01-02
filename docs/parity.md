@@ -572,4 +572,4 @@ What the data alone cannot give, measured twice: by a scripted soldier in our si
 | 2005 | `tat2` | roll cost (%) | 20.833 | 20.85 | 0.25 | equal | share of a full energy bar spent by the roll | pixels the energy bar lost at the roll, of its full width |
 | 2005 | `tat2` | empty to full (s) | 8.033 | 8.03 | 0.05 | equal | from empty until the bar is full again, keys released at empty | frames from the empty energy bar to the full one, keys released |
 
-<!-- harness digest: e6363ca9 -->
+<!-- harness digest: 6bc270b8 -->

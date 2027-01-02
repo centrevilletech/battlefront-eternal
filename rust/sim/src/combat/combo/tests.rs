@@ -18,7 +18,6 @@ use crate::ordnance::world::{
 use crate::ordnance::Cx;
 use crate::store::{DefId, Nullable, Ref, RefSet, StrId, Strings, Vec3};
 use bfe_family::GameFamily;
-use serde_json::json;
 
 const DT: f64 = COMBO_FIXED_DT;
 
@@ -33,14 +32,14 @@ pub(super) fn stand_body() -> BodyContext {
 }
 
 fn catch_machine() -> ComboMachine {
-    ComboMachine::from_json_value(&json!({"nameHash":"a633d905","states":[
+    ComboMachine::from_json_value(&crate::test_json(r#"{"nameHash":"a633d905","states":[
         {"name":"CATCH_SABRE","children":[{"key":"Duration","values":[0.13]}]},
         {"name":"purl","children":[{"key":"Duration","values":[0.09]},
             {"key":"Attack","children":[{"key":"Damage","values":[17.75]},{"key":"DamageTime","values":[0,0.08]}]}]},
         {"name":"IDLE","children":[{"key":"Duration","values":[0]},
             {"key":"Transition","values":["purl"],"children":[{"key":"If","children":[
                 {"key":"Button","values":["Fire","Press"]}]}]}]}
-    ]}),&WeaponMeleeSpec::default(),COMBO_ANIM_FPS,|_|None).unwrap()
+    ]}"#),&WeaponMeleeSpec::default(),COMBO_ANIM_FPS,|_|None).unwrap()
 }
 
 fn cylinder_shape(center: [f64; 3], radius: f64, half_height: f64) -> HitShape {
@@ -871,7 +870,7 @@ fn single_attack_hits_stationary_target_once_across_exit_and_scopes_by_low20_gro
     // 1. A 3-frame attack spanning into state exit must hit a stationary target once (not twice).
     // 2. Two invented AttackIds sharing the same nonzero low-20-bit FNV-1a hash share one hit group.
     // 3. Filling one attack's hit list must never suppress an unrelated attack group.
-    let doc = json!({
+    let doc = crate::test_json(r#"{
         "nameHash": "12345678",
         "animations": [
             { "values": ["inv_short_cut"], "duration": 0.10 },
@@ -936,7 +935,7 @@ fn single_attack_hits_stationary_target_once_across_exit_and_scopes_by_low20_gro
                 ]
             }
         ]
-    });
+    }"#);
     let weapon = WeaponMeleeSpec::default();
     let m = ComboMachine::from_json_value(&doc, &weapon, COMBO_ANIM_FPS, |_| None).unwrap();
     let short_cut = m.find_state("SHORT_CUT").unwrap();
@@ -1062,7 +1061,7 @@ fn transitions_use_event_ring_earliest_match_continuation_grace_priority_and_exp
 
     // Earliest match, authored ties and an optional visible bridge frame.
     {
-        let doc = json!({
+        let doc = crate::test_json(r#"{
             "nameHash": "00007702",
             "states": [
                 {
@@ -1156,7 +1155,7 @@ fn transitions_use_event_ring_earliest_match_continuation_grace_priority_and_exp
                     "children": [{ "key": "Duration", "values": [0.0] }]
                 }
             ]
-        });
+        }"#);
         let m = ComboMachine::from_json_value(&doc, &weapon, COMBO_ANIM_FPS, |_| None).unwrap();
         let pick_fire = m.find_state("PICK_FIRE").unwrap();
         let pick_jump = m.find_state("PICK_JUMP").unwrap();
@@ -1221,7 +1220,7 @@ fn transitions_use_event_ring_earliest_match_continuation_grace_priority_and_exp
 
     // 3. Carry-over (grace_state) evaluated BEFORE current-state interrupts + no-match expiry rules.
     {
-        let doc = json!({
+        let doc = crate::test_json(r#"{
             "nameHash": "00007703",
             "states": [
                 {
@@ -1341,7 +1340,7 @@ fn transitions_use_event_ring_earliest_match_continuation_grace_priority_and_exp
                     "children": [{ "key": "Duration", "values": [0.10] }]
                 }
             ]
-        });
+        }"#);
         let m = ComboMachine::from_json_value(&doc, &weapon, COMBO_ANIM_FPS, |_| None).unwrap();
         let grace_dest = m.find_state("GRACE_DEST").unwrap();
         let last_opt = m.find_state("LAST_OPT").unwrap();
@@ -1411,7 +1410,7 @@ fn timing_quantization_strict_types_package_banks_and_loader_validation() {
     assert_eq!(resolve_binding_clip_duration(Some("reed"), &["larch"], &candidates), None);
 
     // 2. Fixed 30 Hz centisecond truncation & bounds + strict JSON types + signed FromEdge.
-    let doc = json!({
+    let doc = crate::test_json(r#"{
         "nameHash": "0000aaaa",
         "animations": [{ "values": ["inv_clip"], "duration": 0.60 }],
         "states": [
@@ -1454,7 +1453,7 @@ fn timing_quantization_strict_types_package_banks_and_loader_validation() {
                 ]
             }
         ]
-    });
+    }"#);
     let m = ComboMachine::from_json_value(&doc, &weapon, 60.0, |_| None).unwrap();
     let st = m.state(StateId(0));
     assert_eq!(st.duration, StateDuration::Seconds(10.22), "Duration clamps to 10.22 s");
@@ -1484,19 +1483,19 @@ fn timing_quantization_strict_types_package_banks_and_loader_validation() {
     // 3. Reject JSON strings in numeric fields, non-positive FromEdge, non-array children/values,
     //    Edge >= num_edges, clipless/durationless FromAnim, conflicting nameHash, bad deflect children.
     let bad_cases = [
-        json!({
+        crate::test_json(r#"{
             "nameHash": "0000aaaa",
             "states": [{ "name": "IDLE", "children": [{ "key": "Duration", "values": ["0.5"] }] }]
-        }),
-        json!({
+        }"#),
+        crate::test_json(r#"{
             "nameHash": "0000aaaa",
             "states": [{ "name": "IDLE", "children": "not-an-array" }]
-        }),
-        json!({
+        }"#),
+        crate::test_json(r#"{
             "nameHash": "0000aaaa",
             "states": [{ "name": "IDLE", "children": [{ "key": "Duration", "values": 1.0 }] }]
-        }),
-        json!({
+        }"#),
+        crate::test_json(r#"{
             "nameHash": "0000aaaa",
             "states": [{
                 "name": "IDLE",
@@ -1508,8 +1507,8 @@ fn timing_quantization_strict_types_package_banks_and_loader_validation() {
                     ]}
                 ]
             }]
-        }),
-        json!({
+        }"#),
+        crate::test_json(r#"{
             "nameHash": "0000aaaa",
             "states": [{
                 "name": "IDLE",
@@ -1521,8 +1520,8 @@ fn timing_quantization_strict_types_package_banks_and_loader_validation() {
                     ]}
                 ]
             }]
-        }),
-        json!({
+        }"#),
+        crate::test_json(r#"{
             "nameHash": "0000aaaa",
             "states": [{
                 "name": "IDLE",
@@ -1533,8 +1532,8 @@ fn timing_quantization_strict_types_package_banks_and_loader_validation() {
                     ]}
                 ]
             }]
-        }),
-        json!({
+        }"#),
+        crate::test_json(r#"{
             "nameHash": "0000aaaa",
             "states": [{
                 "name": "IDLE",
@@ -1546,7 +1545,7 @@ fn timing_quantization_strict_types_package_banks_and_loader_validation() {
                     ]
                 }]
             }]
-        }),
+        }"#),
     ];
     for (i, bad) in bad_cases.iter().enumerate() {
         assert!(
@@ -1570,7 +1569,7 @@ fn timing_quantization_strict_types_package_banks_and_loader_validation() {
 
 #[test]
 fn unwrapped_state_clock_resolves_from_anim_point_windows_and_explicit_loop_expiry() {
-    let doc = json!({
+    let doc = crate::test_json(r#"{
         "nameHash": "00008801",
         "animations": [
             { "values": ["inv_one_sec"], "duration": 1.0 },
@@ -1681,7 +1680,7 @@ fn unwrapped_state_clock_resolves_from_anim_point_windows_and_explicit_loop_expi
                 ]
             }
         ]
-    });
+    }"#);
     let weapon = WeaponMeleeSpec::default();
     let m = ComboMachine::from_json_value(&doc, &weapon, COMBO_ANIM_FPS, |_| None).unwrap();
     let neutral = m.find_state("IDLE").unwrap();
@@ -1840,7 +1839,7 @@ fn mover_hook_applies_same_tick_velocity_ramp_locks_authored_jump_and_single_sta
     use crate::movement::scene::{GroundCache, Scene};
     use crate::movement::soldier::{Input as MoveInput, PART_CACHES};
 
-    let doc = json!({
+    let doc = crate::test_json(r#"{
         "nameHash": "00009901",
         "states": [
             {
@@ -1938,7 +1937,7 @@ fn mover_hook_applies_same_tick_velocity_ramp_locks_authored_jump_and_single_sta
                 ]
             }
         ]
-    });
+    }"#);
     let weapon = WeaponMeleeSpec::default();
     let m = ComboMachine::from_json_value(&doc, &weapon, COMBO_ANIM_FPS, |_| None).unwrap();
     let base_tuning = test_move_tuning();
@@ -2364,7 +2363,7 @@ fn deflection_redirects_in_place_without_expiry_explosion_and_supports_wrapped_a
     assert_eq!(e_unit, 15.0);
 
     // 3. Wrapped DeflectAngle(150, -150) loads cleanly and matches rear arc while rejecting front.
-    let wrapped_doc = json!({
+    let wrapped_doc = crate::test_json(r#"{
         "nameHash": "00009902",
         "offhandAnimations": [{
             "values": ["inv_oh_cast", "FIRE"],
@@ -2393,7 +2392,7 @@ fn deflection_redirects_in_place_without_expiry_explosion_and_supports_wrapped_a
                 }
             ]
         }]
-    });
+    }"#);
     let m = ComboMachine::from_json_value(&wrapped_doc, &WeaponMeleeSpec::default(), COMBO_ANIM_FPS, |_| None)
         .expect("wrapped DeflectAngle(150, -150) must load");
     let rear_def = m.state(StateId(0)).deflect.unwrap();
@@ -2921,7 +2920,7 @@ fn jump_attack_from_energy_jet_cancels_jet_preserves_momentum_and_lands() {
     use crate::movement::scene::{GroundCache, Scene};
     use crate::movement::soldier::{Input as MoveInput, Jet, PART_CACHES};
 
-    let doc = serde_json::json!({
+    let doc = crate::test_json(r#"{
         "states": [
             {
                 "name": "IDLE",
@@ -2978,7 +2977,7 @@ fn jump_attack_from_energy_jet_cancels_jet_preserves_momentum_and_lands() {
                 ]
             }
         ]
-    });
+    }"#);
     let weapon = WeaponMeleeSpec::default();
     let m = ComboMachine::from_json_value(&doc, &weapon, COMBO_ANIM_FPS, |_| None).unwrap();
     let mut base_tuning = test_move_tuning();
@@ -3072,7 +3071,7 @@ fn airborne_animated_move_clamps_acceleration_and_latches_gravity_targets() {
     use crate::movement::scene::{GroundCache, Scene};
     use crate::movement::soldier::{Input as MoveInput, PART_CACHES};
 
-    let doc = serde_json::json!({
+    let doc = crate::test_json(r#"{
         "states": [
             {
                 "name": "IDLE",
@@ -3143,7 +3142,7 @@ fn airborne_animated_move_clamps_acceleration_and_latches_gravity_targets() {
                 ]
             }
         ]
-    });
+    }"#);
     let m = ComboMachine::from_json_value(&doc, &WeaponMeleeSpec::default(), COMBO_ANIM_FPS, |_| None).unwrap();
     let dive_am = m.state(m.find_state("DIVE_THRUST").unwrap()).animated_move.as_ref().unwrap();
     assert!((dive_am.velocity_from_thrust - 25.5).abs() < 1e-9);

@@ -8,7 +8,7 @@ and share the same presentation (`rust/bfe-presentation`) and rendering
 
 ## World tick
 
-`bfe-client`'s local battle thread (`rust/bfe-client/src/local/`) and
+`bfe-client`'s local battle thread (`rust/bfe-client-core/src/local/`) and
 `bfeserver` (`rust/bfe-server`) schedule integer 60 Hz gameplay ticks. Vehicle
 physics keeps its 120 Hz substeps. Display refresh, graphics settings and frame
 caps do not change these rates. Elapsed monotonic time determines how many fixed

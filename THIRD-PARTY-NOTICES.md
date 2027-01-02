@@ -145,8 +145,6 @@ across the shipped native targets (`x86_64-unknown-linux-gnu`,
 | `crc32fast` | `1.5.4` | MIT OR Apache-2.0 | Sam Rijs &lt;srijs@airpost.net&gt;, Alex Crichton &lt;alex@alexcrichton.com&gt; | <https://github.com/srijs/rust-crc32fast> |
 | `critical-section` | `1.2.0` | MIT OR Apache-2.0 | The crate authors | <https://github.com/rust-embedded/critical-section> |
 | `crossbeam-channel` | `0.5.17` | MIT OR Apache-2.0 | The crate authors | <https://github.com/crossbeam-rs/crossbeam> |
-| `crossbeam-deque` | `0.8.8` | MIT OR Apache-2.0 | The crate authors | <https://github.com/crossbeam-rs/crossbeam> |
-| `crossbeam-epoch` | `0.9.21` | MIT OR Apache-2.0 | The crate authors | <https://github.com/crossbeam-rs/crossbeam> |
 | `crossbeam-utils` | `0.8.23` | MIT OR Apache-2.0 | The crate authors | <https://github.com/crossbeam-rs/crossbeam> |
 | `crypto-common` | `0.1.7` | MIT OR Apache-2.0 | RustCrypto Developers | <https://github.com/RustCrypto/traits> |
 | `ctor` | `0.10.1` | Apache-2.0 OR MIT | Matt Mastracci &lt;matthew@mastracci.com&gt; | <https://github.com/mmastrac/rust-ctor> |
@@ -414,8 +412,6 @@ across the shipped native targets (`x86_64-unknown-linux-gnu`,
 | `rar-reader` | `0.1.0` | BSD-2-Clause | The crate authors | <https://github.com/centrevilletech/rar-reader> |
 | `raw-window-handle` | `0.6.2` | MIT OR Apache-2.0 OR Zlib | Osspial &lt;osspial@gmail.com&gt; | <https://github.com/rust-windowing/raw-window-handle> |
 | `raw-window-metal` | `1.1.0` | MIT OR Apache-2.0 | The crate authors | <https://github.com/rust-windowing/raw-window-metal> |
-| `rayon` | `1.12.0` | MIT OR Apache-2.0 | The crate authors | <https://github.com/rayon-rs/rayon> |
-| `rayon-core` | `1.13.0` | MIT OR Apache-2.0 | The crate authors | <https://github.com/rayon-rs/rayon> |
 | `read-fonts` | `0.41.0` | MIT OR Apache-2.0 | The crate authors | <https://github.com/googlefonts/fontations> |
 | `regex` | `1.13.1` | MIT OR Apache-2.0 | The Rust Project Developers, Andrew Gallant &lt;jamslam@gmail.com&gt; | <https://github.com/rust-lang/regex> |
 | `regex-automata` | `0.4.18` | MIT OR Apache-2.0 | The Rust Project Developers, Andrew Gallant &lt;jamslam@gmail.com&gt; | <https://github.com/rust-lang/regex> |

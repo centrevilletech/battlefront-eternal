@@ -513,8 +513,9 @@ describes the design.
 
 ## Build from source
 
-You need [rustup](https://rustup.rs) (it installs the pinned toolchain,
-`1.99.0`, from `rust/rust-toolchain.toml` when `cargo` runs in `rust/`),
+You need [rustup](https://rustup.rs) (the checkout pins `1.99.0` in
+`rust-toolchain.toml`; `bash build/ci/install-rust.sh` installs it with Clippy
+and rustfmt and leaves your default toolchain alone),
 Python 3 for the preparation tools, and your own copy of a game. On Debian
 and Ubuntu the build also needs:
 
@@ -525,10 +526,15 @@ sudo apt install build-essential pkg-config libfontconfig1-dev libasound2-dev
 ```bash
 git clone https://github.com/centrevilletech/battlefront-eternal.git
 cd battlefront-eternal/rust
-cargo test --locked                        # unit tests; no game files needed
 cargo run --release --locked -p bfe-client # builds and starts the game
 cargo build --release --locked -p bfe-server  # the dedicated server, bfeserver
 ```
+
+To change the code, start with [CONTRIBUTING.md](CONTRIBUTING.md): after an
+edit, its quick check (`bash build/ci/quick.sh`) tests the crates the change
+touches and the crates known to read a file it changes, a partial check before
+CI runs the rest. From `rust/`, `cargo test --workspace --locked` runs the
+ordinary suite; the tests that need game data have a command of their own.
 
 On first launch a source build finds the games as the packaged app does and
 prepares them with the checkout's `tools/` and your system Python 3 (a step

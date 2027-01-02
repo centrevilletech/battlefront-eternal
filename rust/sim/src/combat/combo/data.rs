@@ -1295,6 +1295,15 @@ impl ComboMachine {
         anim_fps: f64,
         mut clip_duration: impl FnMut(&str) -> Option<f64>,
     ) -> Result<Self, ComboLoadError> {
+        Self::from_json_value_inner(value, weapon, anim_fps, &mut clip_duration)
+    }
+
+    fn from_json_value_inner(
+        value: &Value,
+        weapon: &WeaponMeleeSpec,
+        anim_fps: f64,
+        clip_duration: &mut dyn FnMut(&str) -> Option<f64>,
+    ) -> Result<Self, ComboLoadError> {
         weapon.validate()?;
         if !anim_fps.is_finite() || anim_fps <= 0.0 {
             return Err(ComboLoadError::new("anim_fps must be finite and positive"));
@@ -1316,7 +1325,7 @@ impl ComboMachine {
             let resolved = resolve_clip_secs(
                 name,
                 rec.get("duration").and_then(as_f64),
-                &mut clip_duration,
+                clip_duration,
             )?;
             let mut meta = AnimationMeta {
                 name: name.into(),
@@ -1491,7 +1500,7 @@ impl ComboMachine {
                     &mut sounds,
                     &mut attack_groups,
                     &mut attack_group_shared_ids,
-                    &mut clip_duration,
+                    clip_duration,
                 )?;
             }
             if let Some(target) = missing_expiry {
@@ -1577,7 +1586,16 @@ impl ComboMachine {
         json_text: &str,
         weapon: &WeaponMeleeSpec,
         anim_fps: f64,
-        clip_duration: impl FnMut(&str) -> Option<f64>,
+        mut clip_duration: impl FnMut(&str) -> Option<f64>,
+    ) -> Result<Self, ComboLoadError> {
+        Self::load_combo_by_hash_inner(json_text, weapon, anim_fps, &mut clip_duration)
+    }
+
+    fn load_combo_by_hash_inner(
+        json_text: &str,
+        weapon: &WeaponMeleeSpec,
+        anim_fps: f64,
+        clip_duration: &mut dyn FnMut(&str) -> Option<f64>,
     ) -> Result<Self, ComboLoadError> {
         weapon.validate()?;
         let root: Value = serde_json::from_str(json_text)
@@ -1617,7 +1635,7 @@ impl ComboMachine {
                 )));
             }
         }
-        let mut machine = Self::from_json_value(val, weapon, anim_fps, clip_duration)?;
+        let mut machine = Self::from_json_value_inner(val, weapon, anim_fps, clip_duration)?;
         if machine.name_hash == 0 {
             if let Some(parsed) = outer_hash {
                 machine.name_hash = parsed;
@@ -1638,7 +1656,7 @@ fn parse_hex_u32(s: &str) -> Option<u32> {
 fn resolve_clip_secs(
     name: &str,
     json_duration: Option<f64>,
-    clip_duration: &mut impl FnMut(&str) -> Option<f64>,
+    clip_duration: &mut dyn FnMut(&str) -> Option<f64>,
 ) -> Result<Option<f64>, ComboLoadError> {
     if let Some(d) = clip_duration(name) {
         if !d.is_finite() || d <= 0.0 {
@@ -1898,7 +1916,7 @@ fn parse_state_child(
     sounds: &mut Vec<Box<str>>,
     attack_groups: &mut Vec<Box<str>>,
     attack_group_shared_ids: &mut Vec<u32>,
-    clip_duration: &mut impl FnMut(&str) -> Option<f64>,
+    clip_duration: &mut dyn FnMut(&str) -> Option<f64>,
 ) -> Result<(), ComboLoadError> {
     match key {
         "Posture" => {

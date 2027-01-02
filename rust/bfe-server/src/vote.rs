@@ -158,7 +158,7 @@ impl Poll {
             let vote = Update {
                 round: self.window.round.clone(),
                 set: self.window.set,
-                left: ((self.ends - now).ceil() as u32).min(VOTE_MS),
+                left: ms_left(self.ends, now),
                 counts,
                 offer: ballot.sent.is_none().then(|| self.offer().clone()),
             };
@@ -171,12 +171,43 @@ impl Poll {
     }
 }
 
+/// The whole milliseconds left until `ends`, rounded up (at most [`VOTE_MS`]). The difference is
+/// rounded to the microsecond first: `now + 2_000.` less `now` comes back a hair over 2000 when
+/// the sum crosses a power of two, and rounding that up told the players 2001 ms.
+fn ms_left(ends: f64, now: f64) -> u32 {
+    if now >= ends {
+        return 0;
+    }
+    ((((ends - now) * 1000.).round() / 1000.).ceil() as u32).clamp(1, VOTE_MS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::game_session::GameSessionState;
     use bfe_online::vote::Card;
     use serde_json::json;
+
+    #[test]
+    fn a_two_second_window_is_two_thousand_milliseconds_whenever_it_starts() {
+        // Across the 2 s before 2^14 ms (where `now + 2000.` loses its last bit) and at ordinary
+        // moments: the shortened window reads 2000, never 2001.
+        let mut rounded_up = 0;
+        for step in 0..200_000u32 {
+            for base in [16_384. - 2_000., 5_000.] {
+                let now = base + f64::from(step) * 0.010_007;
+                let ends = now + 2_000.;
+                rounded_up += usize::from(((ends - now).ceil() as u32) != 2_000);
+                assert_eq!(ms_left(ends, now), 2_000, "at {now}");
+            }
+        }
+        assert!(rounded_up > 0, "the sweep no longer meets the rounding it guards against");
+        assert_eq!(ms_left(0.000_1, 0.), 1, "an open vote still takes input");
+        assert_eq!(ms_left(1., 1.), 0);
+        assert_eq!(ms_left(1_000.5, 0.), 1_001, "a part of a millisecond still counts");
+        assert_eq!(ms_left(0., 10.), 0);
+        assert_eq!(ms_left(f64::from(VOTE_MS) * 2., 0.), VOTE_MS);
+    }
 
     #[test]
     fn vote_uses_the_session_deadline_round_and_monotonic_serial() {

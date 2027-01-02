@@ -1,0 +1,7 @@
+# The same pin as rust/rust-toolchain.toml (build/ci/test_toolchain.py keeps
+# the two equal), for the commands that run cargo from the repository root
+# with --manifest-path rust/Cargo.toml: rustup reads the file nearest the
+# folder a command runs in, so without this one they ran your default Rust.
+[toolchain]
+channel = "1.99.0"
+profile = "minimal"

@@ -26,8 +26,8 @@ something if the battle does not depend on the machine it was drawn on.
 **Enforced today.**
 
 - The step is a constant: `STEP = 1.0 / 60.0` with at most `MAX_STEPS = 8`
-  catch-up steps per frame in `rust/bfe-client/src/host.rs`; the Instant
-  Action world runs on its own thread (`rust/bfe-client/src/local/thread.rs`);
+  catch-up steps per frame in `rust/bfe-client-core/src/host.rs`; the Instant
+  Action world runs on its own thread (`rust/bfe-client-core/src/local/thread.rs`);
   `bfeserver` ticks every `16_666_667` ns
   (`rust/bfe-server/src/local_server.rs`, `TICK_DURATION`). The display gets
   only the fraction between two steps (`present(alpha)`).
@@ -106,7 +106,7 @@ between builds; they only work if the same build always gives the same bits.
   `BFE_DIGEST_SEED` and `BFE_DIGEST_BOTS` choose the battles; the defaults are
   `nab2`, `tat2` and `hot1:all` for 3,600 ticks.
 - `tools/world-hash-matrix.txt` lists the standing set of battles; the
-  admission test `rust/sim/tests/admit_fleet.rs` loads each one when
+  admission test `rust/sim/tests/sim_suite/admit_fleet.rs` loads each one when
   `BFE_CONTENT_DIR` is set.
 
 **What a digest change means.** If your change moves the digest of a battle
@@ -134,7 +134,7 @@ thread in Instant Action, through the same pipeline. A client decides only:
 
 - its own input: held keys, look and mouse totals, action and fire edges,
   spawn-screen and squad choices, and view preferences (the `ClientCommand`
-  record, `rust/bfe-client/src/generated_input.rs`, has no field for a
+  record, `rust/bfe-client-core/src/generated_input.rs`, has no field for a
   position, a hit, damage, ammunition or a score);
 - what it shows: its predicted own soldier or vehicle, everyone else
   interpolated between snapshots, sound, HUD and menus.
@@ -157,7 +157,7 @@ validates them ([MULTIPLAYER.md](../MULTIPLAYER.md), "Netcode" and
   reject duplicates, stale lives and malformed payloads, and
   `rust/bfe-server/src/game_session.rs` limits each player to 75 inputs per
   second (burst 360).
-- `rust/bfe-server/tests/input_corpus.rs` (`released_input_decoder_corpus`)
+- `rust/bfe-server/tests/server_suite/input_corpus.rs` (`released_input_decoder_corpus`)
   checks that the 2004 decoder accepts, rejects and reads exactly what the
   released one did.
 - `rust/bfe-server/tests/inbound_limit.rs` exercises both games over real
@@ -167,8 +167,8 @@ validates them ([MULTIPLAYER.md](../MULTIPLAYER.md), "Netcode" and
   publication. Offline 2004 digests must still match. Run
   `build/ci/fair-play.sh` for adversarial inputs, receiver baselines, evidence
   handling and the prepared-content checks.
-- `rust/sim/tests/fuzz_2005_records.rs` and
-  `rust/sim/tests/wire_record_checks.rs` fuzz and check every 2005 record
+- `rust/sim/tests/sim_suite/fuzz_2005_records.rs` and
+  `rust/sim/tests/sim_suite/wire_record_checks.rs` fuzz and check every 2005 record
   reader; none may panic, and nothing is stored before it is checked.
 - Instant Action and online share one pipeline by design: the local thread
   publishes through the same publisher and receiver as a server
@@ -213,14 +213,14 @@ instead of refusing at the door.
   `wire_contract_accepts_only_integral_schema_versions_in_range`
   (`rust/bfe-server/tests/server_tests.rs`).
 - `version_refusal_says_which_side_is_behind`
-  (`rust/bfe-client/src/online/info.rs`).
+  (`rust/bfe-client-core/src/online/info.rs`).
 - `cargo xtask check` (CI: `build/ci/check-generated.sh`) fails when the
   generated contract differs from its schema.
 - Released-format tests keep the 2004 wire as it was:
-  `rust/sim/tests/wire_legacy_bytes.rs`,
-  `rust/sim/tests/wire_released_receiver.rs`,
-  `rust/bfe-client/tests/released_discovery.rs` and
-  `rust/bfe-server/tests/input_corpus.rs`, all compared with output captured
+  `rust/sim/tests/sim_suite/wire_legacy_bytes.rs`,
+  `rust/sim/tests/sim_suite/wire_released_receiver.rs`,
+  `rust/bfe-client/tests/client_suite/released_discovery.rs` and
+  `rust/bfe-server/tests/server_suite/input_corpus.rs`, all compared with output captured
   from the released build.
 - `prepare_checks_whether_prepared_content_matches_current_importer_versions`
   and `startup_content_resolves_menu_confirm_prepare_and_outdated_modes`
@@ -246,7 +246,7 @@ where a released function exists, it stays as it is, and the 2005 behaviour
 is a new function beside it, chosen by `GameFamily`
 (`rust/bfe-family`). For example, `Battle::load_for_family`
 (`rust/content/src/battle.rs`) and `fingerprint::hash_for_family`
-(`rust/bfe-content-native/src/fingerprint.rs`) call the released
+(`rust/bfe-content-admission/src/fingerprint.rs`) call the released
 `Battle::load` and `hash` unchanged for `swbf1` and take a separate path for
 `swbf2`. 2004 prepared data stays where released builds keep it; 2005 data
 lives in its own `swbf2/.content` folder ([battlefront-ii.md](battlefront-ii.md),
@@ -263,11 +263,11 @@ support must not cost them their game.
 - Golden tests compare 2004 behaviour with outputs captured from the released
   build: `every_2004_entry_keeps_the_released_host_browser_and_playlist_answers`
   and `a_released_player_settings_file_reads_and_saves_byte_for_byte`
-  (`rust/bfe-client/tests/family_golden.rs`),
+  (`rust/bfe-client/tests/client_suite/family_golden.rs`),
   `every_2004_entry_keeps_the_released_query_menu_answer_and_admission`
-  (`rust/bfe-server/tests/family_golden.rs`),
+  (`rust/bfe-server/tests/server_suite/family_golden.rs`),
   `released_command_functions_keep_their_outputs`
-  (`rust/sim/tests/released_command_corpus.rs`) and the wire tests of rule 4.
+  (`rust/sim/tests/sim_suite/released_command_corpus.rs`) and the wire tests of rule 4.
   The captured outputs are in `rust/bfe-family/tests/fixtures/`.
 - The world digest test (rule 2) on 2004 battles.
 - `bfe-test-gate` keeps the test-only gate out of shipped binaries
@@ -400,13 +400,13 @@ settings.
 **Enforced today.**
 
 - `a_released_player_settings_file_reads_and_saves_byte_for_byte`
-  (`rust/bfe-client/tests/family_golden.rs`), against a settings file the
+  (`rust/bfe-client/tests/client_suite/family_golden.rs`), against a settings file the
   released build wrote.
 - `settings_golden_bytes_and_games_extra_match_released_behavior`
   (`rust/bfe-desktop/tests/released_parity.rs`), the desktop settings against
   the released build's bytes, with unusual `games` values.
 - `saving_after_a_failed_read_keeps_the_original_profile_bytes` and the other
-  tests in `rust/bfe-client/tests/settings_saves.rs`.
+  tests in `rust/bfe-client/tests/client_suite/settings_saves.rs`.
 
 **How to check a change.** If you add a setting, add it to the golden round
 trip and check that a file without it loads, saves and comes back unchanged.
@@ -433,11 +433,11 @@ as choices that leave the original intact.
 
 - The crate graph of rule 1, and the released-build golden tests of rule 5.
 - Classic AI against released behaviour: `released_command_functions_keep_their_outputs`
-  (`rust/sim/tests/released_command_corpus.rs`), and whole-battle comparison
+  (`rust/sim/tests/sim_suite/released_command_corpus.rs`), and whole-battle comparison
   with the world digest test (`BFE_DIGEST_BOTS=classic,medium`, the default,
   or `enhanced,hard` and so on).
 - Classic sound: the fixed-seed audio regression harness
-  `rust/bfe-client/tests/audio_regression.rs` (needs prepared data).
+  `rust/bfe-client/tests/client_suite/audio_regression.rs` (needs prepared data).
 
 **How to check a change.** If your change is visible in Classic, show what
 the original game does (its own data or a capture of it) and that the change

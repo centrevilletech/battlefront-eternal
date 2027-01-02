@@ -244,7 +244,7 @@ Empire's spawn at cp1 has stopped.
 
 ## Checks
 
-- `rust/sim/tests/f4_live.rs`: a destroyed objective does not regenerate,
+- `rust/sim/tests/sim_suite/f4_live.rs`: a destroyed objective does not regenerate,
   and commands for its old kind are rejected.
 - `rust/sim` (`battle::objectives`): a headless battle
   on the prepared data, with the objectives' health every 30 s, how many

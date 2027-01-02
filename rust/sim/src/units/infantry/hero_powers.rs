@@ -694,13 +694,13 @@ mod tumble_tests {
             getup_front_seconds: DEFAULT_GETUP_FRONT_SECONDS,
             getup_back_seconds: DEFAULT_GETUP_BACK_SECONDS,
         };
-        let doc = serde_json::json!({
+        let doc = crate::test_json(r#"{
             "nameHash": "0000beef",
             "states": [
                 {"name": "IDLE", "children": [{"key": "Duration", "values": [0.0]}]},
                 {"name": "STRIKE", "children": [{"key": "Duration", "values": [0.6]}]}
             ]
-        });
+        }"#);
         let machine = ComboMachine::from_json_value(&doc, &WeaponMeleeSpec::default(), 30.0, |_| Some(0.5)).unwrap();
         let mut hero = super::super::Hero::new(0, &machine, 10);
         hero.state.state = StateId(1);

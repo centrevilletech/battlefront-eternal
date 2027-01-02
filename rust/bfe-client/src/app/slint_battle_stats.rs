@@ -842,7 +842,7 @@ mod tests {
         for (_, text) in WORDS.iter().chain(&MEDAL_WORDS).chain(&AWARDS).chain(&PERSONAL).chain(&PERSONAL_2005) {
             if !text.is_empty() { keys.insert(text); }
         }
-        for line in include_str!("../online/post_names_2005.tsv").lines().filter(|s| !s.starts_with('#')) {
+        for line in include_str!("../../../bfe-client-core/src/online/post_names_2005.tsv").lines().filter(|s| !s.starts_with('#')) {
             if let Some(name) = line.split('\t').nth(2) { keys.insert(name); }
         }
         // Data-driven labels have no English UI literal to extract.
@@ -862,13 +862,13 @@ mod tests {
             include_str!("battle.rs"),
             include_str!("battle/screens.rs"),
             include_str!("battle/screens/launcher.rs"),
-            include_str!("battle/spawn_answer.rs"),
+            include_str!("../../../bfe-client-core/src/spawn_answer.rs"),
             include_str!("battle_fault.rs"),
             include_str!("replay_seek.rs"),
             include_str!("spawn_count.rs"),
-            include_str!("../online/chat.rs"),
-            include_str!("../online/hud.rs"),
-            include_str!("../online/sitout.rs"),
+            include_str!("../../../bfe-client-core/src/online/chat.rs"),
+            include_str!("../../../bfe-client-core/src/online/hud.rs"),
+            include_str!("../../../bfe-client-core/src/online/sitout.rs"),
             include_str!("../../../bfe-ui/ui/screens/battle.slint"),
             include_str!("../../../bfe-ui/ui/screens/battle-stats.slint"),
             include_str!("../../../bfe-ui/ui/components/map-vote.slint"),

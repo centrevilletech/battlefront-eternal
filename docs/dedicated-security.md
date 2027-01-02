@@ -78,7 +78,7 @@ commands, content requirements and operator qualification. The suite includes
 [transport interoperability](../rust/bfe-transport/tests/interop.rs),
 [admission cases](../rust/bfe-server/src/admission_corpus.rs),
 [packet budgets](../rust/bfe-server/tests/inbound_limit.rs),
-[generated player inputs](../rust/bfe-server/tests/received_input.rs),
+[generated player inputs](../rust/bfe-server/tests/server_suite/received_input.rs),
 [local moderation](../rust/bfe-server/tests/local_moderation.rs) and
 [report privacy](../rust/bfe-server/tests/player_reports.rs). The
 [cross-service fixture](../rust/bfe-server/tests/common/moderation.rs)

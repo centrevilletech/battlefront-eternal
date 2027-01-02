@@ -154,9 +154,10 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a game install in BFE_GAME_DIR"]
     fn every_real_flyover_gives_a_picture_when_the_game_is_there() {
         // Local check, as the movies' own: BFE_GAME_DIR names a game install.
-        let Some(game) = std::env::var_os("BFE_GAME_DIR") else { return };
+        let game = std::env::var_os("BFE_GAME_DIR").expect("set BFE_GAME_DIR to run this test");
         let library = crate::MovieLibrary::open(bfe_family::GameFamily::Swbf1, None, &[game.into()]);
         for map in ["bes1", "bes2", "end1", "geo1", "hot1", "kam1", "kas1", "kas2", "nab1", "nab2", "rhn1", "rhn2", "tat1", "tat2", "tat3", "yav1", "yav2"] {
             let start = std::time::Instant::now();

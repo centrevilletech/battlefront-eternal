@@ -194,6 +194,14 @@ class TakenNameTests(unittest.TestCase):
             self.assertEqual([(path.name, count) for path, _, count in complaints], [("flame.frag", 1)])
             self.assertIn("read as desktop GLSL", complaints[0][1])
             self.assertIn("noise3", complaints[0][1])
+            # Stages the compiler reads many a run give what each gets alone, passing or not.
+            for number in range(5):
+                (Path(tmp) / f"fixed{number}.frag").write_text(text.replace("noise3", "bfeNoise3") + f"// {number}\n")
+            alone = shader_lint.validate_dump(tmp, glslang, batch=1)
+            self.assertEqual(shader_lint.validate_dump(tmp, glslang, batch=3), alone)
+            self.assertEqual(shader_lint.validate_dump(tmp, glslang, batch=64), alone)
+            self.assertEqual(alone[0], 7)
+            self.assertEqual([path.name for path, _, _ in alone[1]], ["flame.frag"])
 
 
 class SquareTests(unittest.TestCase):

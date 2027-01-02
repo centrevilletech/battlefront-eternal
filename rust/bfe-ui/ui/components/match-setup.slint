@@ -22,21 +22,29 @@ export struct SettingRow { label: string, value: string, slider: bool, fraction:
 
 // A tick box and its label. A battle this build cannot play yet is greyed with
 // "NOT YET"; it still answers the pointer so its help can be read.
-component TickRow inherits Interaction {
+component TickRow inherits Rectangle {
+    in property <bool> disabled: false;
     in property <string> label;
     in property <bool> ticked;
     in property <bool> playable: true;
-    accept-sound: MenuSound.select;
-    focus-on-hover: false;
+    callback activated();
+    forward-focus: hit;
     height: Theme.list-row-height;
     property <length> box: 1.15 * Theme.list-font-size;
     // The extra connection panel on Host narrows this column. Give its
     // mode and era names the space otherwise used for the heading inset.
     property <bool> compact: root.width < 14 * Theme.list-font-size;
     property <length> box-x: root.compact ? 0.4 * Theme.list-font-size : Theme.label-inset - 4px;
+    hit := Interaction {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        disabled: root.disabled;
+        accept-sound: MenuSound.select;
+        focus-on-hover: false;
+        activated => { root.activated(); }
+    }
     Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        background: root.active ? Theme.bfe-list-hover : transparent;
+        background: hit.active ? Theme.bfe-list-hover : transparent;
     }
     Rectangle {
         x: root.box-x;
@@ -55,7 +63,6 @@ component TickRow inherits Interaction {
     natural := Text {
         visible: false;
         text: Theme.upper(root.label);
-        font-family: Theme.font-family;
         font-size: root.compact ? max(11px, 0.92 * Theme.list-font-size) : Theme.list-font-size;
         font-weight: 700;
     }
@@ -68,7 +75,6 @@ component TickRow inherits Interaction {
         property <length> spare: self.width - 2px - natural.preferred-width;
         height: root.playable ? root.height : 0.52 * root.height;
         text: natural.text;
-        font-family: natural.font-family;
         font-size: self.spare >= 0px ? natural.font-size
             : max(min(natural.font-size, 10px), 0.7 * natural.font-size, natural.font-size * (self.width - 2px) / max(1px, natural.preferred-width));
         font-weight: natural.font-weight;
@@ -85,7 +91,6 @@ component TickRow inherits Interaction {
         y: 0.58 * root.height;
         height: 0.36 * root.height;
         text: Theme.localized("NOT YET");
-        font-family: Theme.font-family;
         font-size: 0.72 * Theme.list-font-size;
         font-weight: 700;
         letter-spacing: 0.1 * self.font-size;
@@ -156,28 +161,42 @@ export component PanelHead inherits Rectangle {
 }
 
 // A square button with an arrow drawn on it (moves a playlist row up or down).
-component ArrowButton inherits Interaction {
+component ArrowButton inherits Rectangle {
+    in property <bool> disabled: false;
     in property <bool> up: true;
-    accept-sound: MenuSound.select;
-    focus-on-hover: false;
-    opacity: root.visual-state == ControlState.disabled ? Theme.disabled-opacity : 1;
-    Surface {
+    callback activated();
+    forward-focus: hit;
+    hit := Interaction {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        fill: root.active ? Theme.button-active-bg : Theme.button-bg;
-        bottom-cut: false;
+        disabled: root.disabled;
+        accept-sound: MenuSound.select;
+        focus-on-hover: false;
+        activated => { root.activated(); }
     }
-    Path {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        width: 0.36 * parent.height;
-        height: 0.26 * parent.height;
-        viewbox-width: 10;
-        viewbox-height: 7;
-        commands: root.up ? "M 0 7 L 5 0 L 10 7 Z" : "M 0 0 L 10 0 L 5 7 Z";
-        // As a button's label: ink on the lit fill, outlined on the chrome of the bf2 look.
-        fill: root.active ? Theme.bfe-accent-ink : Theme.bfe-text;
-        stroke: Theme.bf2 ? #111 : transparent;
-        stroke-width: Theme.bf2 ? 1px : 0px;
+    // One inner element carries the opacity so the compiler shares this component
+    // between its uses instead of copying it into each (an opacity on a component's
+    // own root forces a copy). The drawn parts keep their order.
+    Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        opacity: hit.visual-state == ControlState.disabled ? Theme.disabled-opacity : 1;
+        Surface {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            fill: hit.active ? Theme.button-active-bg : Theme.button-bg;
+            bottom-cut: false;
+        }
+        Path {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 0.36 * parent.height;
+            height: 0.26 * parent.height;
+            viewbox-width: 10;
+            viewbox-height: 7;
+            commands: root.up ? "M 0 7 L 5 0 L 10 7 Z" : "M 0 0 L 10 0 L 5 7 Z";
+            // As a button's label: ink on the lit fill, outlined on the chrome of the bf2 look.
+            fill: hit.active ? Theme.bfe-accent-ink : Theme.bfe-text;
+            stroke: Theme.bf2 ? #111 : transparent;
+            stroke-width: Theme.bf2 ? 1px : 0px;
+        }
     }
 }
 
@@ -212,7 +231,6 @@ component SettingLine inherits Rectangle {
         y: 0px;
         height: root.height;
         text: Theme.localized("NOT YET");
-        font-family: Theme.font-family;
         font-size: 0.8 * Theme.option-font-size;
         font-weight: 700;
         letter-spacing: 0.1 * self.font-size;
@@ -541,7 +559,6 @@ export component MatchSetup inherits Rectangle {
         shuffle-ruler := Text {
             visible: false;
             text: Theme.fit-text && root.show-shuffle ? Theme.format-label(Theme.localized("SHUFFLE"), !Theme.bf2) : "";
-            font-family: Theme.font-family;
             font-size: Theme.button-small-font-size;
             font-weight: Theme.button-weight;
             letter-spacing: Theme.button-small-font-size * Theme.button-small-tracking;
@@ -686,7 +703,6 @@ export component MatchSetup inherits Rectangle {
                 y: 0px;
                 height: parent.height;
                 text: root.picture-mark;
-                font-family: Theme.font-family;
                 font-size: min(15px, max(10px, 1.5 * Theme.vh));
                 font-weight: 800;
                 letter-spacing: 0.12 * self.font-size;

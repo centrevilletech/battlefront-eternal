@@ -106,7 +106,10 @@ impl CountMotion {
         if left.is_none() {
             self.given.set(None);
         }
-        let count = count_of(left);
+        // Adding whole seconds to the clock then subtracting it can give
+        // just under a whole second. Restore the clock's nanosecond precision
+        // for the number only. The ring follows the unrounded time.
+        let count = count_of(left.map(|s| (s * 1e9).round() / 1e9));
         let before = self.shown.replace(count);
         if count != before && before.is_some() && count.is_some_and(|n| n <= 3) && style.is_some_and(|s| s.ticks) {
             self.tick.set(true);
@@ -134,6 +137,14 @@ mod tests {
         assert_eq!(count_of(Some(0.)), None);
         assert_eq!(count_of(None), None);
         assert_eq!(count_of(Some(f64::NAN)), None);
+    }
+
+    #[test]
+    fn a_whole_wave_second_survives_adding_it_to_the_clock() {
+        let now = 9.000_000_011;
+        let motion = CountMotion::default();
+        assert_eq!(motion.frame(now, Some(7.), None).count, Some(8));
+        assert_eq!(motion.frame(now + 1e-9, Some(7.), None).count, Some(7));
     }
 
     // The ring is the share of the wave left; the last three seconds tick once each in a style with ticks, never

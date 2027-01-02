@@ -508,30 +508,57 @@ def readings(text):
     return given
 
 
-def validate_dump(folder, glslang, jobs=8):
+def complaint(result):
+    """The reference compiler's first error or warning, or None when it had none and exited 0."""
+    said = [row for row in (result.stdout + result.stderr).splitlines() if row.startswith(("ERROR", "WARNING"))]
+    if result.returncode or said:
+        return said[0] if said else f"exit {result.returncode}"
+    return None
+
+
+def validate_dump(folder, glslang, jobs=8, batch=64):
     """The reference compiler over every distinct stage, in each of its `readings`, warnings counted
-    as errors: (distinct texts, [(file, its first complaint, files with that text)])."""
+    as errors: (distinct texts, [(file, its first complaint, files with that text)]).
+
+    The compiler takes `batch` stages a run and reads each file on its own (a compilation unit of
+    its own, linked with none of the others; it names each file before what it says of it). A run
+    that says nothing and exits 0 passes all of them; any other run is done again one stage at a
+    time, so a complaint is always the one the stage gets alone."""
     import tempfile
     groups = distinct(folder)
 
-    def one(item):
-        number, files = item
-        text = files[0].read_text(encoding="utf-8", errors="surrogateescape")
-        for index, (reading, given) in enumerate(readings(text)):
-            copy = scratch / f"{number}-{index}{files[0].suffix}"
-            copy.write_text(given, encoding="utf-8", errors="surrogateescape", newline="\n")
-            result = subprocess.run([str(glslang), str(copy)], capture_output=True, text=True, encoding="utf-8",
-                                    errors="replace")
-            said = [row for row in (result.stdout + result.stderr).splitlines() if row.startswith(("ERROR", "WARNING"))]
-            copy.unlink()
-            if result.returncode or said:
-                return files[0], f"{reading}: {said[0] if said else f'exit {result.returncode}'}", len(files)
+    def run(paths):
+        return subprocess.run([str(glslang), *map(str, paths)], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace")
+
+    def alone(item):
+        files, copies = item
+        for reading, copy in copies:
+            said = complaint(run([copy]))
+            if said:
+                return files[0], f"{reading}: {said}", len(files)
         return None
+
+    def together(chunk):
+        if complaint(run([copy for _, copies in chunk for _, copy in copies])) is None:
+            return [None] * len(chunk)
+        return [alone(item) for item in chunk]
 
     with tempfile.TemporaryDirectory(prefix="bfe-shader-lint-") as folder_name:
         scratch = Path(folder_name)
+        items = []
+        for number, files in enumerate(groups.values()):
+            text = files[0].read_text(encoding="utf-8", errors="surrogateescape")
+            copies = []
+            for index, (reading, given) in enumerate(readings(text)):
+                copy = scratch / f"{number}-{index}{files[0].suffix}"
+                copy.write_text(given, encoding="utf-8", errors="surrogateescape", newline="\n")
+                copies.append((reading, copy))
+            items.append((files, copies))
+        chunks = [items[start:start + max(1, batch)] for start in range(0, len(items), max(1, batch))]
         with ThreadPoolExecutor(jobs) as pool:
-            return len(groups), [found for found in pool.map(one, enumerate(groups.values())) if found]
+            found = [result for results in pool.map(together, chunks) for result in results]
+        return len(groups), [result for result in found if result]
 
 
 def main(argv=None):

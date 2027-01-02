@@ -84,10 +84,14 @@ fn command(tick: usize) -> (MoveInput, Actions) {
 
 struct Step0 { soldier: Soldier, state: State, bytes: Vec<u8> }
 
-fn own_bytes(soldier: &Soldier, state: &State) -> Vec<u8> {
-    let mut own = crate::wire::store_own::Capture::new(&crate::combat::defs::WeaponDefs::default());
+fn own_bytes_with(own: &mut crate::wire::store_own::Capture, soldier: &Soldier, state: &State) -> Vec<u8> {
     assert_eq!(own.foot_swbf2(&UnitBody::Soldier(soldier.clone()), state, [false; 2], None).unwrap(), body::SCHEMA);
     own.body.value.clone()
+}
+
+fn own_bytes(soldier: &Soldier, state: &State) -> Vec<u8> {
+    let mut own = crate::wire::store_own::Capture::new(&crate::combat::defs::WeaponDefs::default());
+    own_bytes_with(&mut own, soldier, state)
 }
 
 fn authority() -> Vec<Step0> {
@@ -1048,14 +1052,13 @@ mod melee_prediction {
     use crate::gen::{ClientCommand, ClientFrame, ClientHeld, ClientLook, ClientResult};
     use crate::units::infantry::{Controls, LifeButtons};
     use crate::wire::melee::MeleePose;
-    use serde_json::json;
 
     const RUN: usize = 96;
     const LOOK_X: f64 = 4.0;
 
     fn machine() -> ComboMachine {
         ComboMachine::from_json_value(
-            &json!({
+            &crate::test_json(r#"{
                 "nameHash": "b7c9d103",
                 "states": [
                     {
@@ -1104,7 +1107,7 @@ mod melee_prediction {
                         ]
                     }
                 ]
-            }),
+            }"#),
             &WeaponMeleeSpec::default(),
             COMBO_ANIM_FPS,
             |_| None,
@@ -1442,7 +1445,7 @@ mod melee_prediction {
     /// second press from 20 combo frames on, or at empty energy.
     fn guard_machine() -> ComboMachine {
         ComboMachine::from_json_value(
-            &json!({
+            &crate::test_json(r#"{
                 "nameHash": "9e1d4c02",
                 "states": [
                     {
@@ -1481,7 +1484,7 @@ mod melee_prediction {
                         ]
                     }
                 ]
-            }),
+            }"#),
             &WeaponMeleeSpec::default(),
             COMBO_ANIM_FPS,
             |name| (name == "stand_block_idle").then_some(2.0),

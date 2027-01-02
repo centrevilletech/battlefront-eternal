@@ -1,6 +1,6 @@
 //! Page battle compositor. The existing controllers own actions and the HUD
 //! owns map contents; this host supplies the independent preview camera/target.
-pub(crate) mod appearance;
+pub(crate) use crate::appearance;
 mod backdrop;
 pub(crate) use backdrop::Backdrop;
 mod director;
@@ -28,8 +28,7 @@ use bfe_render::{
 use bfe_shell::page::{BattleLook, SpawnFacts, SpawnLayout, MAX_CLASSES};
 use glow::HasContext;
 
-/// Height in metres framed between the class caption and the team header.
-pub(crate) const FIGURE_HEIGHT: f64 = 1.9;
+pub(crate) use crate::appearance::FIGURE_HEIGHT;
 
 pub(super) struct PageBattle {
     pub spawn: bool,

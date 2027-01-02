@@ -626,7 +626,10 @@ class SchedulerTests(unittest.TestCase):
                 program.kill()
             # The output ends when the last of the three does.
             program.communicate(timeout=20)
-            held = prepare.hold_lock(lock)
+            # Windows lets go of a lock some time after its process is gone.
+            deadline = time.monotonic() + 10
+            while (held := prepare.hold_lock(lock)) is None and time.monotonic() < deadline:
+                time.sleep(0.05)
             self.assertIsNotNone(held)
             held.close()
 

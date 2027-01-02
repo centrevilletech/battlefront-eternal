@@ -141,7 +141,6 @@ component SetupTitle inherits Rectangle {
     title-measure := Text {
         visible: false;
         text: Theme.upper(root.title);
-        font-family: Theme.font-family;
         font-size: root.span-size;
         font-weight: 850;
         letter-spacing: 0.06 * root.span-size;
@@ -176,7 +175,6 @@ component SetupTitle inherits Rectangle {
             width: parent.width - (Theme.bf1 ? 2.6 * root.span-size : 0px);
             height: Theme.eternal ? root.span-size * 1.05 : parent.height;
             text: Theme.upper(root.title);
-            font-family: Theme.font-family;
             font-size: root.span-size;
             font-weight: 850;
             letter-spacing: 0.06 * root.span-size;
@@ -213,16 +211,22 @@ component SetupTitle inherits Rectangle {
 }
 
 // .confirm-option card for ENHANCED SOUND.
-component SetupSoundOption inherits Interaction {
+component SetupSoundOption inherits Rectangle {
     in property <bool> checked: true;
     in property <bool> focused-item: false;
     in property <string> description;
-    property <bool> lit: root.active || root.focused-item;
+    callback activated();
+    forward-focus: hit;
+    property <bool> lit: hit.active || root.focused-item;
     preferred-height: max(48px, content-layout.preferred-height);
     height: self.preferred-height;
     accessible-role: checkbox;
     accessible-label: Theme.localized("ENHANCED SOUND");
     accessible-checked: root.checked;
+    hit := Interaction {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        activated => { root.activated(); }
+    }
 
     Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
@@ -263,7 +267,6 @@ component SetupSoundOption inherits Interaction {
             spacing: 2px;
             Text {
                 text: Theme.localized("ENHANCED SOUND");
-                font-family: Theme.font-family;
                 line-height-factor: 1.5 / Theme.font-natural-line;
                 font-size: 13px;
                 font-weight: 700;
@@ -274,7 +277,6 @@ component SetupSoundOption inherits Interaction {
             Text {
                 width: parent.width;
                 text: root.description;
-                font-family: Theme.font-family;
                 line-height-factor: 1.5 / Theme.font-natural-line;
                 font-size: 13px;
                 font-weight: 400;
@@ -326,7 +328,6 @@ component SetupPhaseCell inherits Rectangle {
         y: 10px;
         width: parent.width;
         text: root.label;
-        font-family: Theme.font-family;
         font-size: root.label-size;
         font-weight: 700;
         letter-spacing: 0.12 * self.font-size;
@@ -351,7 +352,7 @@ component DiskArcSegment inherits Path {
     in property <float> inner-r;
     in property <float> outer-r;
     in property <color> fill-color;
-    x: 0px; y: 0px; width: 100%; height: 100%;
+    x: 0px; y: 0px;
     viewbox-x: -125; viewbox-y: -125; viewbox-width: 250; viewbox-height: 250;
     fill: root.fill-color;
     property <angle> a0: root.start-rad * 1rad;
@@ -390,20 +391,20 @@ export component SetupDisk inherits Rectangle {
     property <float> inner-turn: 1.0 - root.time * 6.2831853 / 11.4;
 
     // Outer 6 segments
-    DiskArcSegment { start-rad: 0.1 + root.outer-turn; len-rad: 1.0; inner-r: 74; outer-r: 118; fill-color: root.disk-segment; }
-    DiskArcSegment { start-rad: 1.5 + root.outer-turn; len-rad: 0.7; inner-r: 80; outer-r: 104; fill-color: root.disk-segment; }
-    DiskArcSegment { start-rad: 2.6 + root.outer-turn; len-rad: 1.1; inner-r: 66; outer-r: 96; fill-color: root.disk-segment; }
-    DiskArcSegment { start-rad: 3.9 + root.outer-turn; len-rad: 0.5; inner-r: 78; outer-r: 122; fill-color: root.disk-segment; }
-    DiskArcSegment { start-rad: 4.8 + root.outer-turn; len-rad: 0.9; inner-r: 70; outer-r: 100; fill-color: root.disk-segment; }
-    DiskArcSegment { start-rad: 5.7 + root.outer-turn; len-rad: 0.4; inner-r: 84; outer-r: 110; fill-color: root.disk-segment; }
+    DiskArcSegment { width: parent.width; height: parent.height; start-rad: 0.1 + root.outer-turn; len-rad: 1.0; inner-r: 74; outer-r: 118; fill-color: root.disk-segment; }
+    DiskArcSegment { width: parent.width; height: parent.height; start-rad: 1.5 + root.outer-turn; len-rad: 0.7; inner-r: 80; outer-r: 104; fill-color: root.disk-segment; }
+    DiskArcSegment { width: parent.width; height: parent.height; start-rad: 2.6 + root.outer-turn; len-rad: 1.1; inner-r: 66; outer-r: 96; fill-color: root.disk-segment; }
+    DiskArcSegment { width: parent.width; height: parent.height; start-rad: 3.9 + root.outer-turn; len-rad: 0.5; inner-r: 78; outer-r: 122; fill-color: root.disk-segment; }
+    DiskArcSegment { width: parent.width; height: parent.height; start-rad: 4.8 + root.outer-turn; len-rad: 0.9; inner-r: 70; outer-r: 100; fill-color: root.disk-segment; }
+    DiskArcSegment { width: parent.width; height: parent.height; start-rad: 5.7 + root.outer-turn; len-rad: 0.4; inner-r: 84; outer-r: 110; fill-color: root.disk-segment; }
 
     // Inner 6 segments (scale 0.75, offset 1 rad, reverse rotation)
-    DiskArcSegment { start-rad: 0.1 + root.inner-turn; len-rad: 1.0; inner-r: 55.5; outer-r: 88.5; fill-color: root.disk-segment; }
-    DiskArcSegment { start-rad: 1.5 + root.inner-turn; len-rad: 0.7; inner-r: 60.0; outer-r: 78.0; fill-color: root.disk-segment; }
-    DiskArcSegment { start-rad: 2.6 + root.inner-turn; len-rad: 1.1; inner-r: 49.5; outer-r: 72.0; fill-color: root.disk-segment; }
-    DiskArcSegment { start-rad: 3.9 + root.inner-turn; len-rad: 0.5; inner-r: 58.5; outer-r: 91.5; fill-color: root.disk-segment; }
-    DiskArcSegment { start-rad: 4.8 + root.inner-turn; len-rad: 0.9; inner-r: 52.5; outer-r: 75.0; fill-color: root.disk-segment; }
-    DiskArcSegment { start-rad: 5.7 + root.inner-turn; len-rad: 0.4; inner-r: 63.0; outer-r: 82.5; fill-color: root.disk-segment; }
+    DiskArcSegment { width: parent.width; height: parent.height; start-rad: 0.1 + root.inner-turn; len-rad: 1.0; inner-r: 55.5; outer-r: 88.5; fill-color: root.disk-segment; }
+    DiskArcSegment { width: parent.width; height: parent.height; start-rad: 1.5 + root.inner-turn; len-rad: 0.7; inner-r: 60.0; outer-r: 78.0; fill-color: root.disk-segment; }
+    DiskArcSegment { width: parent.width; height: parent.height; start-rad: 2.6 + root.inner-turn; len-rad: 1.1; inner-r: 49.5; outer-r: 72.0; fill-color: root.disk-segment; }
+    DiskArcSegment { width: parent.width; height: parent.height; start-rad: 3.9 + root.inner-turn; len-rad: 0.5; inner-r: 58.5; outer-r: 91.5; fill-color: root.disk-segment; }
+    DiskArcSegment { width: parent.width; height: parent.height; start-rad: 4.8 + root.inner-turn; len-rad: 0.9; inner-r: 52.5; outer-r: 75.0; fill-color: root.disk-segment; }
+    DiskArcSegment { width: parent.width; height: parent.height; start-rad: 5.7 + root.inner-turn; len-rad: 0.4; inner-r: 63.0; outer-r: 82.5; fill-color: root.disk-segment; }
 
     // Two concentric thin rings (r = 60 and r = 44)
     for ring-r in [60.0, 44.0]: Path {
@@ -437,7 +438,6 @@ export component SetupDisk inherits Rectangle {
     Text {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         text: Theme.localized("LOADING");
-        font-family: Theme.font-family;
         font-size: 14px * (parent.width / 250px);
         font-weight: 800;
         letter-spacing: 1.4px * (parent.width / 250px);
@@ -513,7 +513,6 @@ export component SetupScreen inherits Rectangle {
         x: Theme.bfe-gutter;
         y: min(36px, max(16px, 3.6 * Theme.vh));
         text: SetupModel.planet-text;
-        font-family: Theme.font-family;
         font-size: min(19px, max(13px, 1.9 * Theme.vh));
         font-weight: 800;
         letter-spacing: 0.42 * self.font-size;
@@ -614,7 +613,6 @@ export component SetupScreen inherits Rectangle {
                     if SetupModel.detail != "": Text {
                         width: root.inner-width;
                         text: SetupModel.detail;
-                        font-family: Theme.font-family;
                         font-size: root.detail-size;
                         font-weight: 500;
                         line-height-factor: 1.55 / Theme.font-natural-line;
@@ -658,7 +656,6 @@ export component SetupScreen inherits Rectangle {
                                 Text {
                                     width: parent.width;
                                     text: fact.name;
-                                    font-family: Theme.font-family;
                                     line-height-factor: 1.5 / Theme.font-natural-line;
                                     font-size: 11px;
                                     font-weight: 700;
@@ -700,7 +697,6 @@ export component SetupScreen inherits Rectangle {
                             Text {
                                 width: 20px;
                                 text: "  •";
-                                font-family: Theme.font-family;
                                 line-height-factor: 1.5 / Theme.font-natural-line;
                                 font-size: 13px;
                                 font-weight: 700;
@@ -711,7 +707,6 @@ export component SetupScreen inherits Rectangle {
                                 width: root.inner-width - 20px;
                                 horizontal-stretch: 1;
                                 text: problem;
-                                font-family: Theme.font-family;
                                 line-height-factor: 1.5 / Theme.font-natural-line;
                                 font-size: 13px;
                                 font-weight: 400;
@@ -727,7 +722,6 @@ export component SetupScreen inherits Rectangle {
                     if SetupModel.help-text != "": Text {
                         width: root.inner-width;
                         text: SetupModel.help-text;
-                        font-family: Theme.font-family;
                         line-height-factor: 1.5 / Theme.font-natural-line;
                         font-size: min(15px, max(13px, 1.7 * Theme.vh));
                         font-weight: 400;
@@ -741,7 +735,6 @@ export component SetupScreen inherits Rectangle {
                         Text {
                             width: root.inner-width;
                             text: SetupModel.repair-text;
-                            font-family: Theme.font-family;
                             line-height-factor: 1.5 / Theme.font-natural-line;
                             font-size: 13px;
                             font-weight: 400;
@@ -774,7 +767,6 @@ export component SetupScreen inherits Rectangle {
                             padding-bottom: 4px;
                             Text {
                                 text: SetupModel.other-copies.length == 1 ? Theme.localized("ANOTHER COPY FOUND") : Theme.localized("OTHER COPIES FOUND");
-                                font-family: Theme.font-family;
                                 line-height-factor: 1.5 / Theme.font-natural-line;
                                 font-size: 11px;
                                 font-weight: 700;
@@ -819,7 +811,6 @@ export component SetupScreen inherits Rectangle {
                                     }
                                     Text {
                                         text: copy.how;
-                                        font-family: Theme.font-family;
                                         line-height-factor: 1.5 / Theme.font-natural-line;
                                         font-size: 12px;
                                         font-weight: 400;
@@ -881,7 +872,6 @@ export component SetupScreen inherits Rectangle {
                         Text {
                             horizontal-stretch: 1;
                             text: SetupModel.progress-step;
-                            font-family: Theme.font-family;
                             font-size: min(15px, max(12px, 1.6 * Theme.vh));
                             font-weight: 700;
                             letter-spacing: 0.16 * self.font-size;
@@ -891,7 +881,6 @@ export component SetupScreen inherits Rectangle {
                         }
                         Text {
                             text: SetupModel.progress-numbers;
-                            font-family: Theme.font-family;
                             font-size: min(15px, max(12px, 1.6 * Theme.vh));
                             font-weight: 700;
                             letter-spacing: 0.04 * self.font-size;
@@ -923,7 +912,6 @@ export component SetupScreen inherits Rectangle {
                     spacing: 4px;
                     Text {
                         text: SetupModel.left-out-title;
-                        font-family: Theme.font-family;
                         font-size: 11px;
                         font-weight: 700;
                         letter-spacing: 0.22 * 11px;
@@ -933,7 +921,6 @@ export component SetupScreen inherits Rectangle {
                     for item in SetupModel.left-out-items: Text {
                         width: root.inner-width;
                         text: item;
-                        font-family: Theme.font-family;
                         font-size: 13px;
                         font-weight: 400;
                         color: Theme.bfe-note;
@@ -943,7 +930,6 @@ export component SetupScreen inherits Rectangle {
                     if SetupModel.left-out-help != "": Text {
                         width: root.inner-width;
                         text: SetupModel.left-out-help;
-                        font-family: Theme.font-family;
                         font-size: 13px;
                         font-weight: 400;
                         color: Theme.bfe-text-dim;
@@ -959,7 +945,6 @@ export component SetupScreen inherits Rectangle {
                     if SetupModel.release-notes-title != "": Text {
                         width: root.inner-width;
                         text: SetupModel.release-notes-title;
-                        font-family: Theme.font-family;
                         font-size: 12px;
                         font-weight: 700;
                         letter-spacing: 0.2 * 12px;
@@ -1029,14 +1014,16 @@ export component SetupScreen inherits Rectangle {
                     spacing: 10px;
                     HorizontalLayout {
                         alignment: center;
-                        details-link := Interaction {
+                        Rectangle {
                             width: link-label.preferred-width + 16px;
                             height: link-label.preferred-height + 4px;
-                            activated => { SetupModel.details-toggled(); }
+                            details-link := Interaction {
+                                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                                activated => { SetupModel.details-toggled(); }
+                            }
                             link-label := Text {
                                 x: 8px; y: 2px;
                                 text: SetupModel.details-label != "" ? SetupModel.details-label : SetupModel.show-details ? Theme.localized("HIDE DETAILS") : Theme.localized("SHOW DETAILS");
-                                font-family: Theme.font-family;
                                 font-size: min(13px, max(11px, 1.4 * Theme.vh));
                                 font-weight: 700;
                                 letter-spacing: 0.2 * self.font-size;

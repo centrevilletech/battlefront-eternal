@@ -28,8 +28,8 @@ If a pull request has to break one of those invariants, state that at the top of
 
 ### Toolchains (pinned to match CI)
 
-- **Rust `1.99.0`**, pinned in `rust/rust-toolchain.toml` (`profile = "minimal"`). Install [rustup](https://rustup.rs); running `cargo` inside `rust/` installs `1.99.0` automatically, or run `bash build/ci/install-rust.sh` to install `1.99.0` with `rustfmt` and `clippy` (pass `--minimal` to skip components, as CI does on ARM64 and Windows).
-- **Python 3.** CI runs the system Python 3 of Ubuntu 24.04 on Linux, the hosted runner's Python on Windows, and on macOS the pinned standalone CPython 3.13.16 that `build/native/fetch-toolchain.py` downloads. The standard library is enough for the policy scripts and most tool tests. The Linux job also installs `python3-numpy`, `python3-fonttools` and `python3-pil`; `build/ci/python-tests.py` skips, by name, the three test modules whose optional package (`soundfile`, `PIL`, `vtracer`) is missing.
+- **Rust `1.99.0` with Clippy and rustfmt**, pinned in `rust/rust-toolchain.toml` and in the identical `rust-toolchain.toml` at the root, so every `cargo` command in this checkout uses the pin, wherever it runs and whatever your default toolchain is. Install [rustup](https://rustup.rs). After cloning, run `bash build/ci/install-rust.sh` from the repository root: it installs `1.99.0` with `clippy` and `rustfmt` and leaves your default toolchain as it is (only on CI does it make the pin the default). `--minimal` skips the two components, as CI does on ARM64 and Windows; `cargo` alone would install the pin without them on first use.
+- **Python 3.** The scripts under `build/ci/` need only Python 3.9 (the system Python of macOS; the tests of the quick check, the toolchain pin and the data tests pass on it, with its bash 3.2), except two: the Python tests, `build/ci/python-tests.py`, and CI's cache digest, `build/ci/cache_key.py`, need Python 3.11 or later. The preparation tools under `tools/` need 3.10 or later. A current Ubuntu, WSL2 or Homebrew Python has all of them. CI runs the system Python 3 of Ubuntu 24.04 on Linux, the hosted runner's Python on Windows, and on macOS the pinned standalone CPython 3.13.16 that `build/native/fetch-toolchain.py` downloads. The standard library is enough for the policy scripts and most tool tests. The Linux job also installs `python3-numpy`, `python3-fonttools` and `python3-pil`; `build/ci/python-tests.py` skips, by name, the three test modules whose optional package (`soundfile`, `PIL`, `vtracer`) is missing. The Enhanced Sound tests (`tests/test_enhance_same.py`, `tests/test_enhanced_streams.py`) skip themselves without `numpy`, `scipy`, `soundfile` and `soxr`; when you change the sound tools, run them with those installed: `python3 -m venv .venv-audio && .venv-audio/bin/pip install -r tools/requirements-audio.txt`, then `.venv-audio/bin/python build/ci/python-tests.py` (see [docs/audio.md](docs/audio.md)).
 - **The preparation toolchain (optional for development).** The packages players install carry their own standalone Python 3.13, the project's own LGPL build of `ffmpeg` (FFmpeg, libopus and libsoxr, pinned in `build/toolchain/ffmpeg.json` and published as the `toolchain-N` GitHub release) and KTX-Software's `ktx`. Fetch the same files into the gitignored `toolchain/<os>-<arch>/` with `python3 build/native/fetch-toolchain.py <linux|win|mac> <x64|arm64>` (the command CI's macOS job runs). In a plain checkout the tools run with your system `python3` and the `ffmpeg` on your `PATH`, and a preparation step whose tool is missing is skipped and reported, not failed. To test the tools' ffmpeg commands against the pinned build, CI sets `BFE_FFMPEG_DIR=<toolchain>/bin` and `BFE_TOOLCHAIN_FFMPEG=1` for `tests/test_ffmpeg_invocations.py`. How the toolchain is built and how a pin changes: [docs/desktop.md](docs/desktop.md#the-toolchain).
 
 ### Platform prerequisites
@@ -43,31 +43,19 @@ Commands below match `.github/workflows/ci.yml` and [docs/development.md](docs/d
     build-essential pkg-config libfontconfig1-dev libasound2-dev alsa-utils \
     python3-numpy python3-fonttools python3-pil
   ```
-  The packages after `build-essential pkg-config` are the list CI's Linux job installs; those two are what a minimal Ubuntu needs beyond the hosted runner's image. For software-OpenGL renderer smoke checks (`tools/renderer-smoke-native.py`), also install the Mesa, X11/Wayland and `xvfb` packages listed in the `renderer-smoke-native` job of `.github/workflows/ci.yml`. Controllers need no extra library: the client finds them through `/dev/input` (the workspace patches out `libudev`, see `rust/libudev-none`), so your user must be able to read the pad's `/dev/input/event*` device, as on any desktop distribution.
-- **Windows (x86_64 MSVC):**
-  Install Visual Studio Build Tools with the "Desktop development with C++" workload (for the `x86_64-pc-windows-msvc` target), Git for Windows (which provides Git Bash for running `build/ci/windows.sh`), `rustup` and Python 3.
+  To build and test the workspace, a clean Ubuntu 24.04 needs only `build-essential`, `pkg-config`, `libfontconfig1-dev` and `libasound2-dev` (with `git`, `python3` and `curl` for rustup); no `cmake` and no X11 or Wayland headers, since the window libraries load them when the game starts. `alsa-utils` is for the audio test on a null sound device, and the `python3-*` packages are for the optional Python tests. CI's Linux job installs every package after `pkg-config`, since the hosted runner's image already has the first two. The quick check names any of these that is missing before it compiles anything. For software-OpenGL renderer smoke checks (`tools/renderer-smoke-native.py`), also install the Mesa, X11/Wayland and `xvfb` packages listed in the `renderer-smoke-native` job of `.github/workflows/ci.yml`. Controllers need no extra library: the client finds them through `/dev/input` (the workspace patches out `libudev`, see `rust/libudev-none`), so your user must be able to read the pad's `/dev/input/event*` device, as on any desktop distribution.
+- **Windows:** use **WSL2** with Ubuntu and follow the Linux steps above: the quick check and the policy checks' own tests need a Linux shell, and are not yet known to work in Git Bash or PowerShell. To build and run the Windows game itself, install Visual Studio Build Tools with the "Desktop development with C++" workload (for the `x86_64-pc-windows-msvc` target), Git for Windows (its Git Bash runs `build/ci/windows.sh`), `rustup` and Python 3. The Windows build also needs `cmake` on `PATH` (the OpenXR loader is built from source there): the Build Tools' C++ workload installs it but does not put it on `PATH`, so add `Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin` under the Build Tools folder to `PATH`, or run `winget install Kitware.CMake`.
 - **macOS (Apple silicon, `aarch64-apple-darwin`):**
   Install Xcode Command Line Tools (`xcode-select --install`), `rustup` and Python 3. The window uses the system OpenGL 4.1 core profile and sound uses CoreAudio; no extra system libraries are required.
 
-### Clone, test and build (no game files needed)
+### Clone, check and build (no game files needed)
 
 ```bash
 git clone https://github.com/centrevilletech/battlefront-eternal.git
 cd battlefront-eternal
+bash build/ci/install-rust.sh
 
-# Generated files match their schemas and shaders (CI's first step; checked)
-bash build/ci/check-generated.sh
-
-# The fast repository policy suite (checked; see below)
-BFE_POLICY_BASE=origin/main bash build/ci/policy.sh
-
-# Python tests of the preparation and packaging tools (checked)
-python3 build/ci/python-tests.py
-
-# Every Rust test that needs no game files (as build/ci/linux-arm64.sh runs it)
-cargo test --manifest-path rust/Cargo.toml --locked --no-fail-fast --workspace
-
-# The client and the dedicated server (as the release workflow builds them)
+# Optional: the client and the dedicated server as the release workflow builds them
 cargo build --manifest-path rust/Cargo.toml --release --locked --bin bfe-client --bin bfeserver
 ```
 
@@ -78,11 +66,40 @@ cargo build --manifest-path rust/Cargo.toml --release --locked --bin bfe-client 
 >   cargo build --manifest-path rust/Cargo.toml --release --locked --bin bfe-client --bin bfeserver
 > ```
 
+### The fast loop while you work
+
+The quick check tests what your branch changes, so on a fresh clone it has nothing to do and says so. Make your edit first, then run it.
+
+1. **While editing:** run the one test you care about with `build/ci/focus.py` ([docs/development.md](docs/development.md)).
+   ```bash
+   python3 build/ci/focus.py --lib sim configured_limits_override_provisional_defaults
+   ```
+2. **Before pushing,** after an edit: `bash build/ci/quick.sh`. It compares with where your branch left `origin/main` (fetch it first), or with a commit you name (`bash build/ci/quick.sh <commit>`), and sees files you have not added to Git yet. It runs the repository policy, the generated files, Clippy and the two budgets over the crates you edited, the tests of the crates you changed and of the crates known to read a file you changed, and the Python tests when a Python file changed. A change to the menus or a language also runs the layout and translation tests. A file it cannot place (or a `Cargo.toml`) makes it test every crate, and it says which file; an edited Rust file that names a file outside its crate that it does not know stops it. It fails if a crate it tests ran no test. It cannot see a file a build script or test finds through a path worked out at run time: if your change feeds one, run that crate's tests too. Each step prints its time as it runs, and the last lines say what it left to CI. It shares its build with `focus.py` and plain `cargo`, so the second run is fast. On a machine with many cores and plenty of memory, `bash build/ci/quick.sh --parallel` builds the budgets beside the tests in a target folder of their own, if you have room for two builds at once. The budgets of the crates that only build with your change are left to CI, and the check names them; `--all-budgets` measures those too, as CI does, which can take several minutes more.
+3. **Optional, the full suite:** the same tests as `cargo test --workspace`, several programs at a time. Code pull requests get it on Linux in CI.
+   ```bash
+   python3 build/ci/run-tests.py --doc -- --workspace --locked --manifest-path rust/Cargo.toml
+   ```
+4. **Optional, release builds:** only when you need the release program itself, for example to measure speed.
+
+**What CI runs on a pull request.** You do not need to run the full suite yourself or repeat it each time `main` moves.
+
+| Where | On a pull request |
+| --- | --- |
+| Linux x86_64 | On a code change, the tests of every crate, Clippy, the budgets and the determinism checks |
+| Windows x86_64 | The tests of 26 of the 42 crates (the simulation's run on Linux) |
+| macOS (Apple silicon) | The tests of 39 of the 42 crates, on pull requests from forks; the project's own branches are checked on a project Mac |
+| Linux ARM64 | The cross-architecture determinism gate and a start of the client; the full suite after a merge to `main` |
+| A change of documentation only | The repository policy, and the two page tests when `docs/MODS.md` or `docs/parity.md` changes |
+
+Update your branch from `main` when there is a conflict or a reviewer asks, not each time `main` moves.
+
+**On WSL2,** keep the repository in the Linux file system (for example `~/battlefront-eternal`), not under `/mnt/c`: builds there are many times slower. WSL2 gets half of the computer's memory by default, so raise `memory` in `.wslconfig` if the compiler is killed.
+
 ### Repository layout
 
 See [docs/crate-map.md](docs/crate-map.md) for the complete crate list and dependency graph. At a glance:
 
-- `rust/`: one Cargo workspace (`rust/Cargo.toml`, 34 crates). Key crates: `bfe-client` (desktop game client), `bfe-server` (`bfeserver` dedicated server), `sim` (`bfe_sim`, 60 Hz world simulation), `bfe-family` (`swbf1`/`swbf2` dispatch), `bfe-script` (deterministic Lua 5.0 runtime for 2005 mission scripts), `bfe-render` / `bfe-presentation` / `bfe-environment` / `bfe-pose` (rendering and animation), `audio` / `audio-control` / `audio-decode` (sound engine), `bfe-shell` / `bfe-interface` / `bfe-battle-ui` / `bfe-ui` (menus and HUD), `bfe-transport` / `bfe-online` (UDP transport and server browser), `bfe-desktop` (discovery, preparation and updates), `bfe-parity` (parity harness), `bfe-vectorize` and `xtask` (code generation and checks).
+- `rust/`: one Cargo workspace (`rust/Cargo.toml`, 42 crates). Key crates: `bfe-client` (desktop game client), `bfe-server` (`bfeserver` dedicated server), `sim` (`bfe_sim`, 60 Hz world simulation), `bfe-family` (`swbf1`/`swbf2` dispatch), `bfe-script` (deterministic Lua 5.0 runtime for 2005 mission scripts), `bfe-render` / `bfe-presentation` / `bfe-environment` / `bfe-pose` (rendering and animation), `audio` / `audio-control` / `audio-decode` (sound engine), `bfe-shell` / `bfe-interface` / `bfe-battle-ui` / `bfe-ui` (menus and HUD), `bfe-transport` / `bfe-online` (UDP transport and server browser), `bfe-desktop` (discovery, preparation and updates), `bfe-parity` (parity harness), `bfe-vectorize` and `xtask` (code generation and checks).
 - `tools/`: Python scripts that read the player's own game files and write prepared data ([docs/formats.md](docs/formats.md)).
 - `tests/`: Python unit tests for `tools/` (no game files needed).
 - `build/`: CI scripts (`build/ci/`), packaging scripts (`build/native/`) and the parity regeneration script (`build/parity.sh`).
@@ -195,12 +212,12 @@ CI lives in `.github/workflows/ci.yml` and delegates to scripts under `build/ci/
   ```bash
   bash build/ci/linux.sh
   ```
-  Runs formatting check (`cargo fmt --check`, currently advisory until `BFE_CI_STRICT_FMT=1` flips), `build/ci/policy.sh`, strict Clippy (`-D warnings`) on the strict crate list, the Battlefront II infantry determinism lint, the Clippy budget check, the determinism budget check, workspace unit and integration tests, `bfe-script` tests in `--release`, the ALSA null-device audio test, the `bfeserver` CLI/`--serve` smoke, `build/ci/check-release-gate.sh` and `python3 build/ci/python-tests.py`.
+  Runs formatting check (`cargo fmt --check`, currently advisory until `BFE_CI_STRICT_FMT=1` flips), `build/ci/policy.sh`, strict Clippy (`-D warnings`) on the strict crate list, the Battlefront II infantry determinism lint, the Clippy budget check, the determinism budget check, workspace unit and integration tests, `bfe-script` tests in `--release`, the ALSA null-device audio test, the `bfeserver` CLI/`--serve` smoke, `build/ci/check-release-gate.sh` and `python3 build/ci/python-tests.py`. CI runs it as three jobs side by side: `linux.sh clippy` (formatting, policy, Clippy and its budget), `linux.sh determinism` (the determinism budget, the release script tests, the server checks, and the Python tests in the background) and `linux.sh tests`; `linux.sh lint` runs the first two.
 - **Linux ARM64:**
   ```bash
   bash build/ci/linux-arm64.sh
   ```
-  Runs the cross-architecture published-bytes determinism gate (`cargo test -p sim --test arm64_determinism`) and the full workspace test suite plus `bfe-script` in `--release`.
+  Runs the cross-architecture published-bytes determinism gate (`cargo test -p sim --test arm64_determinism`) and the full workspace test suite plus `bfe-script` in `--release`. On a pull request CI runs only the gate (`linux-arm64.sh gate`) and a release build smoke test; the full suite runs on `main`.
 - **Windows x86_64 MSVC (run in Git Bash):**
   ```bash
   bash build/ci/windows.sh
@@ -263,7 +280,7 @@ All budget and policy scripts compare your tree against a base commit computed b
 Every one of these is enforced by CI or review (see [docs/invariants.md](docs/invariants.md) for the full list):
 
 - **Fixed 60 Hz simulation and bit-identical 2004 gameplay.** Every battle steps at 1/60 s independently of frame rate and video/audio settings. Work on Battlefront II must leave Battlefront (2004) bit-identical: same digests, wire bytes, content fingerprint and saved files. Where a released 2004 function exists, keep it intact and put 2005 behaviour beside it via `GameFamily` (`rust/bfe-family`). If a change legitimately fixes a 2004 bug and moves a digest, it needs maintainer approval, a `bfe-sim-N` bump in `rust/sim/schema/transport-layout.json`, `cargo xtask transport-schema`, a revision note in [docs/network-contract.md](docs/network-contract.md) and updated commitments in `build/ci/released-battles.json`.
-- **Cross-platform determinism.** Inside the simulation and everything feeding it (`content`, `bfe-pose`, `bfe-script`, `three`, `jsrt`, `v8math`, `bfe-content-native`, `tools/`), use `v8math` for transcendentals and rounding, `jsrt::js_min` / `jsrt::js_max` for min/max, `tools/portable_math.py` in Python tools, `Vec`/`BTreeMap`/`BTreeSet` for any iterated collection, and seeded streams for randomness. Never depend on `HashMap` iteration order, `f64::sin`/`cos`/`atan2`/`min`/`max`/`round`, `mul_add` or wall-clock time.
+- **Cross-platform determinism.** Inside the simulation and everything feeding it (`content`, `bfe-pose`, `bfe-script`, `three`, `jsrt`, `v8math`, `bfe-content-admission`, `bfe-content-native`, `tools/`), use `v8math` for transcendentals and rounding, `jsrt::js_min` / `jsrt::js_max` for min/max, `tools/portable_math.py` in Python tools, `Vec`/`BTreeMap`/`BTreeSet` for any iterated collection, and seeded streams for randomness. Never depend on `HashMap` iteration order, `f64::sin`/`cos`/`atan2`/`min`/`max`/`round`, `mul_add` or wall-clock time.
 - **Classic vs Enhanced.** Classic matches the original game's behaviour and look, quirks included. Enhanced (sound, picture options, Enhanced AI) is always an opt-in choice beside Classic and never alters gameplay rules (damage, weapon values, physics, scoring or the 60 Hz step).
 - **No `unsafe` and no new 64-bit integers.** New Rust code may not add `unsafe` blocks/functions/impls or new `u64`, `i64`, `u128`, `i128`, `AtomicU64` or `AtomicI64` types (`f64` is fine). Use 32-bit types for ticks, counters and ids; use `bfe_wide::Wide` and `bfe_wide::Fnv` whenever 64-bit arithmetic or hashing is required.
 - **Zero allocation on hot paths.** After admission and warm-up, per-tick simulation, snapshot encoding/decoding, prediction, presentation and per-frame UI must not allocate on the heap. Measure with `bfe-test-alloc` (`measure_thread`).
@@ -279,7 +296,7 @@ Every one of these is enforced by CI or review (see [docs/invariants.md](docs/in
 
 1. **Open an issue before starting large work.** Bug fixes, small cleanups, documentation fixes and standalone tests can go straight to a pull request. New subsystems, wire/schema changes, content-generation bumps or anything touching an invariant in [docs/invariants.md](docs/invariants.md) should start as an issue so the design is agreed before you invest hours.
 2. **Keep pull requests small and focused.** One logical change per PR. Do not mix mechanical formatting changes into functional PRs (see `rust/rustfmt.toml` and `build/ci/format.sh`).
-3. **Write tests on invented synthetic data.** Any new behaviour or bug fix should come with a unit or integration test that runs in CI without game files. Tests that must read prepared game data belong behind `#[ignore]` and read `BFE_CONTENT_DIR` or `BFE_SWBF2_PREPARED`.
+3. **Write tests on invented synthetic data.** Any new behaviour or bug fix should come with a unit or integration test that runs in CI without game files. Tests that must read prepared game data belong behind `#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]` (name the variable) and stop with `.expect("set BFE_CONTENT_DIR to run this test")` when it is missing. Setting the variable alone does not run them in a plain `cargo test`: `python3 build/ci/data-tests.py --list` shows the tests the variables you have set select, and `python3 build/ci/data-tests.py` runs them, and fails if one that was selected did not run.
 4. **Write a clear PR description.** State:
    - what changed and why;
    - at the top, whether any invariant in [docs/invariants.md](docs/invariants.md) or any 2004 digest is affected;
@@ -291,7 +308,7 @@ Every one of these is enforced by CI or review (see [docs/invariants.md](docs/in
 We verify fidelity against the player's own running copies of Battlefront (2004) and Battlefront II (2005), using repeatable measurements that anyone with their own copy can reproduce:
 
 - **Captures and timing against the original game.** For visuals, HUD layout, movement feel, animations, weapon spread or sound, record screenshots or 60 fps clips in both the original game and Battlefront Eternal under the same map, class and camera, then compare positions, frame counts (for example roll duration, jump airtime, reload timing, grenade throw delay) or pixel alignment.
-- **The parity harness and [docs/parity.md](docs/parity.md).** `rust/bfe-parity` loads battles headless from prepared data and compares every live simulation parameter (weapons, rounds, blasts, melee, movement, vehicles, turrets, command posts, mode rules) against the values in the player's game data, alongside scripted soldier behaviour tests (`rust/bfe-client/tests/swbf2_parity_behaviour.rs`). See [docs/parity-harness.md](docs/parity-harness.md) for the verdict rules and `Source:` comment conventions.
+- **The parity harness and [docs/parity.md](docs/parity.md).** `rust/bfe-parity` loads battles headless from prepared data and compares every live simulation parameter (weapons, rounds, blasts, melee, movement, vehicles, turrets, command posts, mode rules) against the values in the player's game data, alongside scripted soldier behaviour tests (`rust/bfe-client/tests/client_suite/swbf2_parity_behaviour.rs`). See [docs/parity-harness.md](docs/parity-harness.md) for the verdict rules and `Source:` comment conventions.
   - Regenerate `docs/parity.md` with your own prepared copies:
     ```bash
     BFE_CONTENT_DIR=/path/to/prepared \
@@ -310,17 +327,17 @@ We verify fidelity against the player's own running copies of Battlefront (2004)
   - **2004 standing admission matrix (`tools/world-hash-matrix.txt`):**
     ```bash
     BFE_CONTENT_DIR=/path/to/prepared \
-      cargo test --manifest-path rust/Cargo.toml --release --locked -p sim --test admit_fleet -- --ignored --nocapture
+      cargo test --manifest-path rust/Cargo.toml --release --locked -p sim --test sim_suite -- --ignored --exact admit_fleet::extracted_corpus_fleet_content_has_complete_packs_and_collider_shapes --nocapture
     ```
   - **2004 released-battle digests (24 checkpoints across 6 maps):**
     ```bash
     BFE_CONTENT_DIR=/path/to/prepared bash build/ci/released-battles.sh origin/main
     ```
-  - **2005 headless mission runner (`rust/bfe-client/tests/swbf2_missions.rs`):** runs any prepared 2005 mission through the Instant Action pipeline and reports admission, ticks, spawns, kills, deaths, posts, tickets, vehicles, flags and stuck bots:
+  - **2005 headless mission runner (`rust/bfe-client/tests/client_suite/swbf2_missions.rs`):** runs any prepared 2005 mission through the Instant Action pipeline and reports admission, ticks, spawns, kills, deaths, posts, tickets, vehicles, flags and stuck bots:
     ```bash
     BFE_SWBF2_PREPARED=/path/to/prepared/swbf2/.content \
     BFE_MISSION=tat2:gcw:eli \
-      cargo test --manifest-path rust/Cargo.toml --release --locked -p bfe-client --test swbf2_missions -- --ignored --nocapture
+      cargo test --manifest-path rust/Cargo.toml --release --locked -p bfe-client --test client_suite -- swbf2_missions:: --ignored --nocapture
     ```
     Optional environment variables: `BFE_MISSION_SEED`, `BFE_MISSION_TICKS` (default 3600), `BFE_MISSION_BOTS`, `BFE_MISSION_HEROES=1`, `BFE_MISSION_HERO_SECONDS`, `BFE_AI_TRACE=1`, `BFE_BOT_STATES=1`.
 

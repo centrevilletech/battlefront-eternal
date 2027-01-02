@@ -13,8 +13,9 @@ cd "${repo_root}"
 manifest="rust/Cargo.toml"
 
 # The hosted Apple silicon runner has 7 GB of memory and three cores, and the
-# client's library and its tests need about 5 GB each to compile: one at a time,
-# or the build spends most of an hour swapping (build/ci/memory.sh).
+# client's library and its tests need about 5 GB each to compile: with that memory
+# they run one at a time, or the build spends most of an hour swapping
+# (build/ci/memory.sh).
 . build/ci/memory.sh
 fit_the_build_in_memory
 trap stop_watching_memory EXIT
@@ -34,11 +35,13 @@ strict_clippy_crates=(
   bfe-script
   bfe-text
   bfe-ui
+  bfe-ui-test-support
   bfe-interface
   bfe-shell
   bfe-video
   bfe-battle-ui
   bfe-desktop
+  bfe-content-admission
   bfe-server
   bfe-family
   bfe-storage
@@ -65,6 +68,7 @@ test_crates=(
   bfe-environment
   audio-control
   bfe-client
+  bfe-client-core
   bfe-content-native
   bfe-transport
   bfe-online
@@ -72,11 +76,13 @@ test_crates=(
   bfe-script
   bfe-text
   bfe-ui
+  bfe-ui-test-support
   bfe-interface
   bfe-shell
   bfe-video
   bfe-battle-ui
   bfe-desktop
+  bfe-content-admission
   bfe-server
   bfe-family
   bfe-storage
@@ -102,7 +108,8 @@ test_pkg_args=()
 for crate in "${test_crates[@]}"; do
   test_pkg_args+=(-p "${crate}")
 done
-cargo test --manifest-path "${manifest}" --locked "${test_pkg_args[@]}"
+# The test programs run side by side once they are built (build/ci/run-tests.py).
+"${BFE_CI_PYTHON:-python3}" build/ci/run-tests.py -- --manifest-path "${manifest}" --locked "${test_pkg_args[@]}"
 
 # The script runtime must give the same bits with the optimizer on: its tests run in
 # release as well (exceptional arithmetic, the differential corpus, hostile bounds).

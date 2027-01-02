@@ -55,6 +55,10 @@ const UNSEEN: [&str; 33] = [
 /// Files of the client whose sentences are the battle's own or go to a log or a command line.
 const NO_PAGE: [&str; 9] = ["bench", "cli", "icon_", "platform_smoke", "script", "gpu_probe", "slint_motion", "frame_log", "page_font"];
 
+/// Parts of the menus' code that live in bfe-client-core, where the battle's code uses them too:
+/// checked as the menus' own files (and the rumble table as the controllers').
+const MENU_FILES: [&str; 6] = ["page_surfaces.rs", "captions.rs", "desktop_paths.rs", "fallback_font.rs", "rgba_texture.rs", "graphics/gl_window.rs"];
+
 /// What writes a sentence to a log rather than to a page.
 const LOGS: [&str; 8] = ["println!(", "print!(", "assert!(", "panic!(", "expect(", "log(", "unreachable!(", "debug_assert!("];
 
@@ -266,7 +270,7 @@ fn every_text_the_menus_show_is_in_each_complete_catalogue() {
         files(&root.join(dir), "slint", &mut paths);
         for path in paths { given_texts(&shipped(&path), &mut given); }
     }
-    for (dir, extension) in [("bfe-client/src", "rs"), ("bfe-client/ui", "slint"), ("bfe-ui/ui", "slint")] {
+    for (dir, extension) in [("bfe-client/src", "rs"), ("bfe-client-core/src", "rs"), ("bfe-client/ui", "slint"), ("bfe-ui/ui", "slint")] {
         let mut paths = Vec::new();
         files(&root.join(dir), extension, &mut paths);
         assert!(paths.len() > 2, "{dir}");
@@ -275,7 +279,9 @@ fn every_text_the_menus_show_is_in_each_complete_catalogue() {
             let name = path.file_name().unwrap().to_string_lossy();
             let place = PLACES.iter().find(|(file, _)| path.ends_with(file)).map(|(_, place)| *place);
             let mut word_of = None;
-            let menus = path.parent().is_some_and(|dir| dir.ends_with("app")) && !NO_PAGE.iter().any(|start| name.starts_with(start));
+            let core = path.strip_prefix(root.join("bfe-client-core/src")).ok();
+            let menus = (path.parent().is_some_and(|dir| dir.ends_with("app")) || core.is_some_and(|file| MENU_FILES.iter().any(|menu| file == Path::new(menu))))
+                && !NO_PAGE.iter().any(|start| name.starts_with(start));
             let mut plural = false;
             for (at, text) in literals(&source) {
                 let call = source[..at].trim_end_matches(|c: char| c.is_whitespace() || c == '&');
@@ -304,7 +310,7 @@ fn every_text_the_menus_show_is_in_each_complete_catalogue() {
                 }
                 let translated = ["say!(", "counted!(", "caption(", "told(", "browser_label(", ".localized("];
                 let wanted = translated.iter().any(|name| call.ends_with(name)) && letters(&text) > 0
-                    || (menus || path.parent().is_some_and(|dir| dir.ends_with("gamepad"))) && on_a_page(&text, true) && !LOGS.iter().any(|name| call.ends_with(name));
+                    || (menus || path.parent().is_some_and(|dir| dir.ends_with("gamepad")) || core == Some(Path::new("rumble.rs"))) && on_a_page(&text, true) && !LOGS.iter().any(|name| call.ends_with(name));
                 // The second text of a counted message is its English singular, which no catalogue holds.
                 let singular = plural && call.ends_with("\",");
                 plural = call.ends_with("counted!(");
@@ -388,15 +394,15 @@ fn every_battle_notice_and_refusal_is_in_each_complete_catalogue() {
     let mut shown = Vec::new();
     for file in [
         "bfe-render/src/hud_model/panels.rs",
-        "bfe-client/src/local/mission_view.rs",
-        "bfe-client/src/local/tape.rs",
+        "bfe-client-core/src/local/mission_view.rs",
+        "bfe-client-core/src/local/tape.rs",
         "bfe-storage/src/replay.rs",
-        "bfe-client/src/online/receiver.rs",
-        "bfe-client/src/online/chat.rs",
-        "bfe-client/src/online/client.rs",
-        "bfe-client/src/online/lobby_client.rs",
-        "bfe-client/src/online/info.rs",
-        "bfe-client/src/online/match2005.rs",
+        "bfe-client-core/src/online/receiver.rs",
+        "bfe-client-core/src/online/chat.rs",
+        "bfe-client-core/src/online/client.rs",
+        "bfe-client-core/src/online/lobby_client.rs",
+        "bfe-client-core/src/online/info.rs",
+        "bfe-client-core/src/online/match2005.rs",
         "bfe-transport/src/endpoint.rs",
         "sim/src/wire/revisions.rs",
         "bfe-server/src/main.rs",
@@ -472,8 +478,12 @@ fn an_unknown_protocol_error_has_a_translated_explanation_and_the_exact_detail()
     if std::env::var_os("BFE_TEST_DISCONNECT_LANGUAGE").is_none() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("an_unknown_protocol_error_has_a_translated_explanation_and_the_exact_detail")
-            .env("BFE_TEST_DISCONNECT_LANGUAGE", "1").status().unwrap();
-        assert!(status.success());
+            .env("BFE_TEST_DISCONNECT_LANGUAGE", "1").output().unwrap();
+        let said = String::from_utf8_lossy(&status.stdout);
+        // The child's output is captured (it would land inside this program's own lines) and must
+        // show exactly its one test passing: a filter that matched nothing would pass as well.
+        assert!(status.status.success() && said.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+                "{said}{}", String::from_utf8_lossy(&status.stderr));
         return;
     }
     let detail = "unrecognized stream record 987 {v3}";

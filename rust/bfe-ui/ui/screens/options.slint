@@ -3,14 +3,13 @@ import { Theme, ControlState } from "../theme.slint";
 import { PageButton } from "../components/button.slint";
 import { PopupBox, ReleaseNotesList } from "../components/dialog.slint";
 import { PageList, ListEntry, PageScroll } from "../components/list.slint";
-import { BackdropMovies } from "../components/media.slint";
 import { OptionRow, OptionKind } from "../components/option-row.slint";
 import { ScreenFrame, ScreenLayout } from "../components/screen-frame.slint";
-import { PageScrim, PageDim, PagePattern } from "../components/scrim.slint";
+import { PageBackdrop } from "../components/scrim.slint";
 import { Surface } from "../components/surface.slint";
 import { PageTab, TabStrip } from "../components/tab.slint";
 import { PageText, PageTitle, TextRole } from "../components/typography.slint";
-import { MenuRowItem } from "main.slint";
+import { MenuRowItem, MenuRowsRuler } from "main.slint";
 
 export struct OptionsRowItem {
     id: string,
@@ -111,10 +110,7 @@ component OptionsHubBody inherits Rectangle {
     property <string> hub-title: OptionsModel.title;
     changed hub-title => { if (!root.leaving) { root.kept-title = root.hub-title; } }
     // Wide enough for the longest label in a small window (the pause menu's rule).
-    m-hub := VerticalLayout {
-        visible: false; x: 0px; y: 0px;
-        for item in OptionsModel.hub-rows: PageButton { label: item.label; }
-    }
+    m-hub := MenuRowsRuler { rows: OptionsModel.hub-rows; }
     property <length> button-width: min(max(min(400px, 30 * Theme.vw) - 16px, m-hub.preferred-width), 86 * Theme.vw - 16px);
     // The earlier build puts 5.55vh between the title and the first button and keeps 0.55vh more
     // clear above the foot than the shared frame does. When both desktop rows are shown in a
@@ -258,7 +254,6 @@ component OptionsRowsPanel inherits Rectangle {
                 if OptionsModel.notes-title != "": Text {
                     width: parent.width;
                     text: OptionsModel.notes-title;
-                    font-family: Theme.font-family;
                     font-size: min(16px, max(12px, 1.65 * Theme.vh));
                     font-weight: 800;
                     letter-spacing: 0.16 * self.font-size;
@@ -455,15 +450,11 @@ export component OptionsScreenHost inherits Rectangle {
     // True while a battle-pause option page stays mounted to fade out back to the pause options list.
     in property <bool> panel-leaving: false;
 
-    if root.backdrop: BackdropMovies {
+    if root.backdrop: PageBackdrop {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        current-frame: root.movie-frame;
+        movie-frame: root.movie-frame;
         use-underlay: root.use-underlay;
-    }
-    if root.backdrop && !root.use-underlay: PagePattern { x: 0px; y: 0px; width: parent.width; height: parent.height; }
-    if root.backdrop && !root.use-underlay: PageScrim { x: 0px; y: 0px; width: parent.width; height: parent.height; }
-    if !root.use-underlay && root.backdrop: PageDim {
-        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        has-dim: true;
         dimmed: OptionsModel.dim-behind;
     }
 

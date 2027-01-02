@@ -306,7 +306,7 @@ mod tests {
 
     fn idle_combo() -> ComboState {
         let machine = crate::combat::combo::ComboMachine::from_json_value(
-            &serde_json::json!({"nameHash": "00000001", "states": [{"name": "IDLE", "children": [{"key": "Duration", "values": [0.0]}]}]}),
+            &crate::test_json(r#"{"nameHash": "00000001", "states": [{"name": "IDLE", "children": [{"key": "Duration", "values": [0.0]}]}]}"#),
             &crate::combat::combo::WeaponMeleeSpec::default(),
             crate::combat::combo::COMBO_ANIM_FPS,
             |_| None,

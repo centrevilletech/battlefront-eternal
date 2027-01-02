@@ -187,7 +187,7 @@ pub fn context(config: &ServerConfig, game: Option<&Path>) -> ModContext {
         }
     }
     ctx.tool_env = env;
-    ctx.play_check = Some(bfe_content_native::mod_play::play_check);
+    ctx.play_check = Some(bfe_content_admission::mod_play::play_check);
     ctx
 }
 
@@ -306,7 +306,7 @@ pub fn run(state_dir: &Path, args: ModsArgs, cancel: &CancelToken, out: &mut dyn
                 return Err(format!("{} was updated and is not prepared yet: bfeserver mods prepare {id}", item.record.name));
             }
             let mut progress = Progress { out: &mut *out, label: String::new(), shown: None };
-            let play = bfe_content_native::mod_play::measure_mod(&ctx.mods_dir, &ctx.content_root, &item.record, &mut |done, total| {
+            let play = bfe_content_admission::mod_play::measure_mod(&ctx.mods_dir, &ctx.content_root, &item.record, &mut |done, total| {
                 progress.report(&ModInstallProgress::online_check(&id, done, total));
             })?
                 .ok_or_else(|| format!("{} replaces none of the game's Battlefront II files: its own maps need it.", item.record.name))?;

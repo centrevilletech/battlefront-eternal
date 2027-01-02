@@ -590,19 +590,18 @@ mod bot_settings {
     #[test]
     fn scripted_field_uses_active_sources_and_independent_moving_damage_targets() {
         use bfe_content::{asteroids::Fill, battle::{Battle, Loader}, content::Content};
-        use serde_json::json;
         let mut files = bay_files();
         let mut map: serde_json::Value = serde_json::from_slice(&files.read("maps/bay1/map.json").unwrap()).unwrap();
-        map["classes"] = json!({"rock": {"base": "asteroid", "properties": [
+        map["classes"] = crate::test_json(r#"{"rock": {"base": "asteroid", "properties": [
             ["GeometryName", "STATIC_CRATE"], ["MaxHealth", "7000"], ["MaxOmega", "0.5"],
             ["DestroyedGeometryName", "STATIC_CRATE"], ["UnbuiltGeometryName", "STATIC_CRATE"]
-        ]}});
-        map["paths"] = json!([{"name":"trail","spline":"Linear",
+        ]}}"#);
+        map["paths"] = crate::test_json(r#"[{"name":"trail","spline":"Linear",
             "nodes":[{"position":[0,10,0]},{"position":[40,10,0]}]},
-            {"name":"TRAIL","spline":"Linear","nodes":[{"position":[0,90,0]},{"position":[40,90,0]}]}]);
-        map["layers"]["other"] = json!({"regions":[{"name":"hidden","type":"box","size":[1,1,1],"center":[0,0,0]}]});
-        map["layers"]["belt"] = json!({"regions":[{"name":"field","type":"box","size":[9,8,7],"center":[40,0,30]}]});
-        map["missions"]["bay1c_ass"]["layers"] = json!(["belt"]);
+            {"name":"TRAIL","spline":"Linear","nodes":[{"position":[0,90,0]},{"position":[40,90,0]}]}]"#);
+        map["layers"]["other"] = crate::test_json(r#"{"regions":[{"name":"hidden","type":"box","size":[1,1,1],"center":[0,0,0]}]}"#);
+        map["layers"]["belt"] = crate::test_json(r#"{"regions":[{"name":"field","type":"box","size":[9,8,7],"center":[40,0,30]}]}"#);
+        map["missions"]["bay1c_ass"]["layers"] = crate::test_json(r#"["belt"]"#);
         files.insert("maps/bay1/map.json", serde_json::to_vec(&map).unwrap());
         let options = bay_options();
         let query = format!("{}&mission=bay1c_ass&spawnscreen=1", options.query());
@@ -674,18 +673,17 @@ mod bot_settings {
     fn scripted_field_on_terrain_matches_ground_view_collision_and_damage_without_groups() {
         use crate::{battle::ground_anims::{self, GroundAnims}, units::f3_props};
         use bfe_content::{asteroids::Fill, battle::{Battle, Loader}, content::Content};
-        use serde_json::json;
         let mut files = bay_files();
         let terrain = [-40., 0., -40., 40., 0., -40., -40., 0., 40., 40., 0., 40.];
         files.insert("maps/bay1/terrain_collision.bin", terrain.into_iter().flat_map(f32::to_le_bytes).collect());
         files.insert("maps/bay1/terrain_collision_index.bin", [0, 1, 2, 1, 3, 2].into_iter().flat_map(u32::to_le_bytes).collect());
         let mut map: serde_json::Value = serde_json::from_slice(&files.read("maps/bay1/map.json").unwrap()).unwrap();
-        map["worldAnimations"] = json!({});
-        map["classes"] = json!({"rock": {"base":"asteroid","properties":[
+        map["worldAnimations"] = crate::test_json(r#"{}"#);
+        map["classes"] = crate::test_json(r#"{"rock": {"base":"asteroid","properties":[
             ["GeometryName","static_crate"],["MaxHealth","500"],["MaxOmega","0.5"]
-        ]}});
-        map["paths"] = json!([{"name":"trail","spline":"Linear",
-            "nodes":[{"position":[0,10,0]},{"position":[40,10,0]}]}]);
+        ]}}"#);
+        map["paths"] = crate::test_json(r#"[{"name":"trail","spline":"Linear",
+            "nodes":[{"position":[0,10,0]},{"position":[40,10,0]}]}]"#);
         files.insert("maps/bay1/map.json", serde_json::to_vec(&map).unwrap());
         let options = bay_options();
         let query = format!("{}&mission=bay1c_ass&spawnscreen=1", options.query());
@@ -727,15 +725,14 @@ mod bot_settings {
             store::Ref,
             units::{f3, f3_props},
         };
-        use serde_json::json;
 
         let mut files = bay_files();
         let mut map: serde_json::Value = serde_json::from_slice(&files.read("maps/bay1/map.json").unwrap()).unwrap();
-        map["classes"] = json!({"rock": {"base": "asteroid", "properties": [
+        map["classes"] = crate::test_json(r#"{"rock": {"base": "asteroid", "properties": [
             ["GeometryName", "STATIC_CRATE"], ["MaxHealth", "7000"], ["MaxOmega", "0.5"]
-        ]}});
-        map["paths"] = json!([{"name":"trail","spline":"Linear",
-            "nodes":[{"position":[20,0,0]},{"position":[40,0,0]}]}]);
+        ]}}"#);
+        map["paths"] = crate::test_json(r#"[{"name":"trail","spline":"Linear",
+            "nodes":[{"position":[20,0,0]},{"position":[40,0,0]}]}]"#);
         files.insert("maps/bay1/map.json", serde_json::to_vec(&map).unwrap());
         let options = bay_options();
         let query = format!("{}&mission=bay1c_ass&spawnscreen=1", options.query());
@@ -864,16 +861,15 @@ mod bot_settings {
             space::SPACE_FIXED_DT,
             units::{f3, f3_props},
         };
-        use serde_json::json;
 
         let mut files = bay_files();
         let mut props: serde_json::Value = serde_json::from_slice(&files.read("maps/bay1/props.json").unwrap()).unwrap();
-        props["models"]["ghost_rock"] = json!({"parts": [{"vertexOffset":0,"vertexCount":3,"indexOffset":0,"indexCount":3,"texture":""}], "sphere": [0.0, 0.0, 0.0, 12.0]});
-        props["models"]["big_rock"] = json!({"parts": [{"vertexOffset":0,"vertexCount":3,"indexOffset":0,"indexCount":3,"texture":""}], "sphere": [0.0, 0.0, 0.0, 24.0]});
+        props["models"]["ghost_rock"] = crate::test_json(r#"{"parts": [{"vertexOffset":0,"vertexCount":3,"indexOffset":0,"indexCount":3,"texture":""}], "sphere": [0.0, 0.0, 0.0, 12.0]}"#);
+        props["models"]["big_rock"] = crate::test_json(r#"{"parts": [{"vertexOffset":0,"vertexCount":3,"indexOffset":0,"indexCount":3,"texture":""}], "sphere": [0.0, 0.0, 0.0, 24.0]}"#);
         files.insert("maps/bay1/props.json", serde_json::to_vec(&props).unwrap());
 
         let mut map: serde_json::Value = serde_json::from_slice(&files.read("maps/bay1/map.json").unwrap()).unwrap();
-        map["classes"] = json!({
+        map["classes"] = crate::test_json(r#"{
             "deco_nomesh": {"base": "asteroid", "properties": [
                 ["GeometryName", "ghost_rock"], ["MaxHealth", "7000"], ["Collidable", "0"]
             ]},
@@ -883,12 +879,12 @@ mod bot_settings {
             "nomesh_big": {"base": "asteroid", "properties": [
                 ["GeometryName", "big_rock"], ["MaxHealth", "7000"]
             ]}
-        });
-        map["paths"] = json!([
+        }"#);
+        map["paths"] = crate::test_json(r#"[
             {"name":"p_deco_nomesh","spline":"Linear","nodes":[{"position":[0,30,40]},{"position":[0,30,40]}]},
             {"name":"p_deco_mesh","spline":"Linear","nodes":[{"position":[0,30,60]},{"position":[0,30,60]}]},
             {"name":"p_nomesh_big","spline":"Linear","nodes":[{"position":[40,30,0]},{"position":[40,30,0]}]}
-        ]);
+        ]"#);
         files.insert("maps/bay1/map.json", serde_json::to_vec(&map).unwrap());
 
         let options = bay_options();
@@ -968,13 +964,13 @@ mod bot_settings {
         use serde_json::json;
         let mut files = bay_files();
         let mut units: serde_json::Value = serde_json::from_slice(&files.read("sides/rep/units.json").unwrap()).unwrap();
-        units["units"]["rep_fighter"] = json!({"class":"rep_fighter","base":"flyer"});
-        units["units"]["rep_transport"] = json!({"class":"rep_transport","base":"commandflyer",
+        units["units"]["rep_fighter"] = crate::test_json(r#"{"class":"rep_fighter","base":"flyer"}"#);
+        units["units"]["rep_transport"] = crate::test_json(r#"{"class":"rep_transport","base":"commandflyer",
             "vehicleSections":[{"kind":"chassis","properties":[["SpawnPointCount","2"],
-                ["SpawnPointLocation","5 -1 2 90"], ["SpawnPointLocation","-5 -1 2 -90"]]}]});
+                ["SpawnPointLocation","5 -1 2 90"], ["SpawnPointLocation","-5 -1 2 -90"]]}]}"#);
         files.insert("sides/rep/units.json", serde_json::to_vec(&units).unwrap());
         let mut map: serde_json::Value = serde_json::from_slice(&files.read("maps/bay1/map.json").unwrap()).unwrap();
-        map["missions"]["bay1c_ass"]["sides"]["rep"] = json!(["bay_demo", "rep_fighter", "rep_transport"]);
+        map["missions"]["bay1c_ass"]["sides"]["rep"] = crate::test_json(r#"["bay_demo", "rep_fighter", "rep_transport"]"#);
         files.insert("maps/bay1/map.json", serde_json::to_vec(&map).unwrap());
         let mut props: serde_json::Value = serde_json::from_slice(&files.read("maps/bay1/props.json").unwrap()).unwrap();
         for (x, class) in [(-40, "unknown"), (-20, "rep_fighter"), (20, "rep_transport")] {
@@ -1066,20 +1062,19 @@ mod bot_settings {
     /// Every battle but a Classic one takes a parked craft's drawn hull for its shots.
     #[test]
     fn admission_gives_parked_craft_their_drawn_hull_but_not_in_classic() {
-        use serde_json::json;
         let mut files = bay_files();
         let mut units: serde_json::Value = serde_json::from_slice(&files.read("sides/rep/units.json").unwrap()).unwrap();
-        units["units"]["rep_fighter"] = json!({"class":"rep_fighter","base":"flyer","model":"Open_Craft"});
+        units["units"]["rep_fighter"] = crate::test_json(r#"{"class":"rep_fighter","base":"flyer","model":"Open_Craft"}"#);
         files.insert("sides/rep/units.json", serde_json::to_vec(&units).unwrap());
         let mut map: serde_json::Value = serde_json::from_slice(&files.read("maps/bay1/map.json").unwrap()).unwrap();
-        map["missions"]["bay1c_ass"]["sides"]["rep"] = json!(["bay_demo", "rep_fighter"]);
+        map["missions"]["bay1c_ass"]["sides"]["rep"] = crate::test_json(r#"["bay_demo", "rep_fighter"]"#);
         files.insert("maps/bay1/map.json", serde_json::to_vec(&map).unwrap());
-        files.insert("sides/rep/craftrigs.json", serde_json::to_vec(&json!({"models":{"open_craft":{
+        files.insert("sides/rep/craftrigs.json", serde_json::to_vec(&crate::test_json(r#"{"models":{"open_craft":{
             "bones":[{"name":"root","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,2,0,1]}],
             "parts":[
                 {"bone":"root","texture":"","vertexOffset":0,"vertexCount":3,"indexOffset":0,"indexCount":3},
                 {"bone":"root","texture":"glow","additive":true,"vertexOffset":0,"vertexCount":3,"indexOffset":0,"indexCount":3}]
-        }}})).unwrap());
+        }}}"#)).unwrap());
         let mut vertices = [0f32; 24];
         (vertices[8], vertices[18]) = (3., 4.);
         files.insert("sides/rep/craftrigs.bin", vertices.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
@@ -1412,19 +1407,18 @@ mod bot_settings {
         use crate::gen::{F2SeatCommand, F2SeatOp, SeatReason};
         use crate::units::f3;
         use crate::vehicles::module::f2::live_seats;
-        use serde_json::json;
 
         let mut files = bay_turret_files();
         let mut map: serde_json::Value = serde_json::from_slice(&files.read("maps/bay1/map.json").unwrap()).unwrap();
-        map["missions"]["bay1c_ass"]["sides"]["rep"] = json!(["bay_demo", "heavy_gun"]);
+        map["missions"]["bay1c_ass"]["sides"]["rep"] = crate::test_json(r#"["bay_demo", "heavy_gun"]"#);
         files.insert("maps/bay1/map.json", serde_json::to_vec(&map).unwrap());
         let mut units: serde_json::Value = serde_json::from_slice(&files.read("sides/rep/units.json").unwrap()).unwrap();
-        units["units"]["heavy_gun"] = json!({"class":"heavy_gun","base":"armedbuilding","weapons":[{
+        units["units"]["heavy_gun"] = crate::test_json(r#"{"class":"heavy_gun","base":"armedbuilding","weapons":[{
             "class":"test_cannon","base":"cannon","MaxPressedTime":"2","InitialSalvoDelay":"0.1","ShotDelay":"0.25",
             "ordnance":{"class":"test_bolt","base":"bolt","Velocity":"120","LifeSpan":"3","Damage":"300",
                 "properties":[["Damage","100"],["NextCharge","0.5"],["Damage","125"],
                     ["NextCharge","0.75"],["Damage","150"],["NextCharge","2"],["Damage","300"]]}
-        }]});
+        }]}"#);
         files.insert("sides/rep/units.json", serde_json::to_vec(&units).unwrap());
         let ctx = Context::new();
         let admitted = ctx.world_admit_for_family(&files, bfe_content::GameFamily::Swbf2, &bay_options(), Some("bay1c_ass"), false).unwrap();
@@ -1490,7 +1484,7 @@ mod bot_settings {
         for (steps, distinct) in [(good, 3), (disordered, 1), (no_damage, 1)] {
             let mut files = bay_turret_files();
             let mut map: serde_json::Value = serde_json::from_slice(&files.read("maps/bay1/map.json").unwrap()).unwrap();
-            map["missions"]["bay1c_ass"]["sides"]["rep"] = json!(["bay_demo", "heavy_gun"]);
+            map["missions"]["bay1c_ass"]["sides"]["rep"] = crate::test_json(r#"["bay_demo", "heavy_gun"]"#);
             files.insert("maps/bay1/map.json", serde_json::to_vec(&map).unwrap());
             let mut units: serde_json::Value = serde_json::from_slice(&files.read("sides/rep/units.json").unwrap()).unwrap();
             let mut bolt = steps.last().unwrap().clone();

@@ -732,10 +732,10 @@ fn bunker_navigation(grazing_corner: bool) -> MapNavigation {
     // the spawn and yard exceed the local search's allowance.
     // The first panel overlaps the others at the window. Its inner edge lies
     // inside their clearance margin and its far edge is across the wall.
-    let mut panels = vec![serde_json::json!({
+    let mut panels = vec![crate::test_json(r#"{
         "sourceIndex": 0, "enabled": true, "flags": 1,
         "xfrm": [1,0,0,0,1,0,0,0,-1,9.4,0,-3], "size": [0.8,2,4]
-    })];
+    }"#)];
     panels.extend((-12..4).map(|i| serde_json::json!({
         "sourceIndex": i + 13, "enabled": true, "flags": 1,
         "xfrm": [1,0,0,0,1,0,0,0,-1,9,0,-(2*i + 1)], "size": [0.5,2,1.1]
@@ -743,10 +743,10 @@ fn bunker_navigation(grazing_corner: bool) -> MapNavigation {
     if grazing_corner {
         // The straight approach clears the solid corner at (3.5, 1.18)
         // by 8.7 cm, less than the controller's 15 cm lookahead margin.
-        panels.push(serde_json::json!({
+        panels.push(crate::test_json(r#"{
             "sourceIndex": 17, "enabled": true, "flags": 1,
             "xfrm": [1,0,0,0,1,0,0,0,-1,4,0,-0.68], "size": [0.5,2,0.5]
-        }));
+        }"#));
     }
     panel_navigation(panels)
 }
@@ -837,8 +837,8 @@ fn a_short_bunker_exit_cannot_cut_through_a_thin_panel() {
     // must go around the neighbour before turning toward that same hub.
     for z in [-4.3, 0.] {
         let mut nav = panel_navigation(vec![
-            serde_json::json!({"sourceIndex": 0, "enabled": true, "flags": 1,
-                "xfrm": [1,0,0,0,1,0,0,0,-1,9,0,0], "size": [0.15,2,10]}),
+            crate::test_json(r#"{"sourceIndex": 0, "enabled": true, "flags": 1,
+                "xfrm": [1,0,0,0,1,0,0,0,-1,9,0,0], "size": [0.15,2,10]}"#),
             serde_json::json!({"sourceIndex": 1, "enabled": true, "flags": 1,
                 "xfrm": [1,0,0,0,1,0,0,0,-1,8.4,0,z], "size": [0.2,2,4]}),
         ]);
@@ -1962,11 +1962,11 @@ fn gate(side: bool, round: bool) -> MapNavigation {
     let walls: Vec<_> = walls[..if side { 3 } else { 4 }].iter().enumerate().map(|(i, [x, z, hx, hz])| serde_json::json!({
         "sourceIndex": i, "name": if i == 0 { "gate" } else { "wall" }, "enabled": true, "flags": 1,
         "xfrm": [1,0,0,0,1,0,0,0,-1,x,0,-z], "size": [hx,2,hz]})).collect();
-    let mut arcs = vec![serde_json::json!({"start":0,"end":1,"filterFlags":1}), serde_json::json!({"start":2,"end":0,"filterFlags":1}),
-        serde_json::json!({"start":1,"end":3,"filterFlags":1})];
+    let mut arcs = vec![crate::test_json(r#"{"start":0,"end":1,"filterFlags":1}"#), crate::test_json(r#"{"start":2,"end":0,"filterFlags":1}"#),
+        crate::test_json(r#"{"start":1,"end":3,"filterFlags":1}"#)];
     if round {
-        arcs.push(serde_json::json!({"start":0,"end":4,"filterFlags":1}));
-        arcs.push(serde_json::json!({"start":4,"end":1,"filterFlags":1,"jump":true}));
+        arcs.push(crate::test_json(r#"{"start":0,"end":4,"filterFlags":1}"#));
+        arcs.push(crate::test_json(r#"{"start":4,"end":1,"filterFlags":1,"jump":true}"#));
     }
     let hub = |x: i32, z: i32, slots: [u8; 3], weights: [u8; 5]| serde_json::json!({"position":[x,0,z],"radius":3,
         "slots":[slots[0],slots[1],slots[2],255,255,255,255,255], "weightCounts":[1,0,0,0,0], "weights":weights});

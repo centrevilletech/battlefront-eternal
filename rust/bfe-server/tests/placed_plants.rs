@@ -34,13 +34,13 @@ fn a_battle_starts_without_building_the_plants_of_its_map() {
         -0.03573057563914103, 0.0, -0.002034002385915564, 0.03567263474707845, 0.9993614591150171, 0.0, -1013.030719947815, -116.67350941958075, 1022.7677263975144, 1.0]});
     map["foliage"] = serde_json::json!({"classes": {"grass": {"base": "grasspatch"}}, "instances": vec![plant; PLANTS]});
     fs::write(&path, serde_json::to_vec(&map).unwrap()).unwrap();
-    let digests = bfe_content_native::fingerprint::file_digests();
+    let digests = bfe_content_admission::fingerprint::file_digests();
     let (planted, with) = start();
     let extra = with.allocations.saturating_sub(without.allocations) as usize;
     assert!(extra < PLANTS, "{extra} more allocations for {PLANTS} plants");
     assert_ne!(planted, plain, "the released fingerprint covers the whole file");
     assert_eq!(start().0, planted);
-    assert_eq!(bfe_content_native::fingerprint::file_digests() - digests, 1, "the file is digested once, for this battle and the next on its map");
+    assert_eq!(bfe_content_admission::fingerprint::file_digests() - digests, 1, "the file is digested once, for this battle and the next on its map");
 
     // The same plants moved are other contents.
     fs::write(&path, serde_json::to_vec(&map).unwrap().into_iter().map(|b| if b == b'7' { b'8' } else { b }).collect::<Vec<_>>()).unwrap();

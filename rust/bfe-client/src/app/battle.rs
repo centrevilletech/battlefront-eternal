@@ -105,7 +105,8 @@ mod fake_console;
 mod name_tags;
 mod screenshot;
 mod shortcuts;
-pub(crate) mod spawn_answer;
+pub(crate) use crate::spawn_answer;
+pub use crate::spawn_answer::PendingSpawnChoice;
 #[cfg(feature = "host-stills")]
 mod stills_aim;
 use bfe_interface::hotkeys::ControlContext;
@@ -481,29 +482,6 @@ pub enum BattleTransition {
     SitOutOnline,
     /// Exit the entire application to the desktop (`EXIT TO <system>`).
     ExitToWindows,
-}
-
-/// Pending spawn selection queued from `LiveSpawnPort::request`.
-#[derive(Clone, Debug, PartialEq)]
-///
-/// Created by [`LiveSpawnPort::request`] when the player clicks `SPAWN` or presses
-/// `Enter`/`Space` on the spawn screen, and consumed on the next frame by
-/// [`BattleController::flush_spawn_requests`].
-pub struct PendingSpawnChoice {
-    /// Selected faction team index (`1` or `2`).
-    pub team: u8,
-    /// Zero-based class index within the team's spawn roster.
-    pub class_idx: usize,
-    /// The picked position for finding the nearest alternative if this post disappears.
-    pub post_position: [f64; 3],
-    /// Network registry ID of the selected unit class (`OnlineClient` spawn request).
-    pub class_reg_id: u16,
-    /// Network registry ID of the selected command post (`OnlineClient` spawn request).
-    pub post_reg_id: u16,
-    /// Engine class name (e.g. `"rep_inf_trooper"`, `"cis_inf_battledroid"`).
-    pub class_name: String,
-    /// Engine command post identifier (e.g. `"cp1"`, `"cp2"`).
-    pub post_name: String,
 }
 
 /// Spawn screen port backed by the live battle HUD metadata and authority.
@@ -4096,7 +4074,7 @@ impl BattleController {
 
     fn controller_assist(&self) -> Option<(crate::input::controller::assist::Assist, u32)> {
         let pad = &self.input.controller;
-        if !pad.tuning.assist || !matches!(pad.seat, Some((_, ControlContext::Infantry | ControlContext::Jedi))) { return None; }
+        if !self.input.controller_assist_allowed() || !matches!(pad.seat, Some((_, ControlContext::Infantry | ControlContext::Jedi))) { return None; }
         let (receiver, replay, local) = match &self.authority {
             BattleAuthority::InstantAction { receiver, replay, .. } => (&**receiver, &**replay, true),
             BattleAuthority::Online { client, .. } if client.pad_aim_assist => (&*client.receiver, &*client.replay, false),
@@ -4631,7 +4609,7 @@ impl BattleController {
                 sender.set_loose(&loose, mouse_scale, invert_mouse, alpha_interp);
                 present_local_view(receiver, sender, replay, local_dt);
                 own.zoom = replay.display_zoom(&receiver.own);
-                crate::app::trace_own_aim(receiver, sender, replay);
+                crate::online::client::trace_own_aim(receiver, sender, replay);
                 if let Some(hull) = &replay.fleet.state {
                     let offset = replay.fleet.offset();
                     own.position = std::array::from_fn(|i| hull.position[i] + offset[i]);
@@ -6522,6 +6500,7 @@ mod tests {
         });
         let launch = bfe_shell::screens::resolve_server_join(&entry, bfe_shell::screens::MultiplayerKind::Online, "Pilot");
         assert_eq!(launch.direct_targets().len(), 1);
+        let direct = format!("online join: {}: ", launch.direct_targets()[0]);
         // The player has prepared no map, so this battle is sat out and nothing is loaded.
         let content = std::path::PathBuf::from(std::env::var("XDG_DATA_HOME").unwrap()).join("no-content");
         let settings = AppSettingsStore::load(crate::app::settings::current_desktop_paths());
@@ -6529,6 +6508,13 @@ mod tests {
         let started = std::time::Instant::now();
         let mut joined = BattleController::prepare_online(&content, launch, None, &settings, textures, Default::default(), |_, _| {}).unwrap();
         assert!(started.elapsed() < std::time::Duration::from_secs(8), "{:?}", started.elapsed());
+        // A single failed direct round must be followed by directory fallback.
+        // A retry within the time allowance must still fail this test.
+        let log = crate::client_log::text();
+        let mut attempts = log.lines().filter(|line| line.starts_with(&direct));
+        assert!(attempts.next().is_some() && attempts.next().is_none(), "{log}");
+        let (_, after) = log.split_once(direct.as_str()).expect("one attempt");
+        assert!(after.lines().any(|line| line == "online join: the listed address does not answer; asking the server through the online service"), "{log}");
         assert_eq!(joined.target, format!("{}{id}", crate::online::info::LISTED));
         while !joined.endpoint.ready() {
             assert!(started.elapsed() < std::time::Duration::from_secs(15), "{:?}", joined.endpoint.waiting_reason());
@@ -7341,14 +7327,20 @@ mod family_tests {
         };
         for (refusing, sits_out) in [(r#","battle":{"family":"swbf2"}"#, true), (r#","battle":{"family":"swbf9"}"#, false),
             (r#","rotation":[{"family":"swbf1","map":"swbf2/tat2"}]"#, false)] {
-            let (first, _) = info_server(reply(refusing));
-            let (second, asked) = info_server(reply(""));
-            let (host, port) = first.rsplit_once(':').unwrap();
             // The accepted reply has a working game port too. A TCP-only
             // fixture would correctly fall through to the next address.
-            let responder = sits_out.then(|| {
-                let mut game = bfe_server::udp_server::UdpGameServer::bind(port.parse().unwrap(), Some(host),
-                    identity.clone(), 8, 8, 100_000, "c".into(), String::new()).unwrap();
+            // Windows can reserve the UDP port of a free TCP one: take another.
+            let (first, game) = (0..20).find_map(|_| {
+                let (first, _) = info_server(reply(refusing));
+                if !sits_out { return Some((first, None)); }
+                let (host, port) = first.rsplit_once(':')?;
+                let game = bfe_server::udp_server::UdpGameServer::bind(port.parse().ok()?, Some(host),
+                    identity.clone(), 8, 8, 100_000, "c".into(), String::new()).ok()?;
+                Some((first, Some(game)))
+            }).expect("a port free for both TCP and UDP");
+            let (second, asked) = info_server(reply(""));
+            let (host, port) = first.rsplit_once(':').unwrap();
+            let responder = game.map(|mut game| {
                 std::thread::spawn(move || {
                     let start = std::time::Instant::now();
                     while start.elapsed() < std::time::Duration::from_secs(5) {

@@ -11,8 +11,9 @@ are not shipped in source. Application settings, install state, capture files
 and diagnostic reports are created by the corresponding host or tool; their
 example filenames are not checked-in assets.
 
-You need the pinned Rust toolchain (`1.99.0`, installed automatically by
-`rustup` from `rust/rust-toolchain.toml`), Python 3, and your own copy of
+You need the pinned Rust toolchain (`1.99.0` with Clippy and rustfmt:
+`bash build/ci/install-rust.sh`, which leaves your default toolchain alone; the
+`rust-toolchain.toml` files select it for every command here), Python 3, and your own copy of
 *Star Wars: Battlefront* (2004), *Star Wars: Battlefront II* (2005) or both
 (see [CONTRIBUTING.md](../CONTRIBUTING.md#preparing-your-own-game-copy-for-testing)
 for `BFE_FAMILY=swbf2` commands alongside the 2004 examples below).
@@ -23,7 +24,7 @@ test name filters the cases in that binary. These examples need no game files.
 ```bash
 python3 build/ci/focus.py --lib sim configured_limits_override_provisional_defaults
 python3 build/ci/focus.py --test bfe-client audio
-python3 build/ci/focus.py --ui menu_layout instant_action_shuffle_button_fits_and_answers
+python3 build/ci/focus.py --ui ui_suite menu_layout::instant_action_shuffle_button_fits_and_answers
 ```
 
 `--ui` enables the `game` feature of `bfe-ui`. Combine selectors to run checks in
@@ -31,8 +32,10 @@ order, for example `python3 build/ci/focus.py --lib sim wire:: --test bfe-client
 The command reports build and test times separately and stops on the first
 failure or if no tests run for a selection.
 
-Use `bash build/ci/quick.sh` for the pre-push checks. To run the full workspace
-suite, run `cargo test --locked` from `rust/`. A test name alone still makes Cargo
+Use `bash build/ci/quick.sh` after an edit for the pre-push checks, a partial
+check of what the branch changes: it shares its build with `focus.py` and prints
+each step with its time. The full workspace suite is
+optional: code pull requests run it on Linux. To run it yourself, use `cargo test --locked` from `rust/`. A test name alone still makes Cargo
 build unrelated test binaries.
 
 To launch the game with an extracted map, run the following from the repository root.
@@ -64,7 +67,7 @@ presets, an optional frame cap, and adaptive resolution. Rendering defaults to
 the display's refresh rate. Performance targets 30 FPS on weaker hardware;
 this is a qualification target, not a measured minimum PC.
 In single-player, the battle runs on a local server thread inside `bfe-client`
-(`rust/bfe-client/src/local/`), off the window's render thread: the
+(`rust/bfe-client-core/src/local/`), off the window's render thread: the
 client sends the player's input as commands, draws the world from the server
 thread's published snapshots, and predicts the player's own soldier, hull,
 mounted guns, recon droid and shots ahead of them, just as an online client
@@ -224,7 +227,8 @@ The engine, desktop client, dedicated server, and build tools live in the Cargo 
 - `rust/bfe-presentation`: the effect and displayed-unit state owner ([docs/presentation.md](presentation.md)), sharing generated frame records and `bfe-pose` with simulation.
 - `rust/bfe-environment`: the destruction and weather presentation phase (`rust/bfe-environment/layout.json`).
 - `rust/bfe-render`: the battle and UI renderer (`bfe_render`, [docs/rendering.md](rendering.md)). It owns clears, bindings, shader program preparation, diagnostic counters, frame execution, PNG and lossless WebP decoding, and KTX2/Basis transcoding (`rust/basis-transcode`).
-- `rust/bfe-client`: the native desktop window, input, menu, network and audio host (`winit`, `glutin`, `cpal`; [docs/native-client.md](native-client.md) and [docs/desktop.md](desktop.md)).
+- `rust/bfe-client`: the native desktop program: the menus and the window around them (`bfe_ui`, [docs/native-client.md](native-client.md) and [docs/desktop.md](desktop.md)).
+- `rust/bfe-client-core`: everything in the client but the menus: window and graphics setup, input, network, audio, local battles and drawing (`winit`, `glutin`, `cpal`). It does not depend on `bfe-ui`, so it compiles beside the generated menus.
 - `rust/bfe-parity`: the parity harness ([docs/parity-harness.md](parity-harness.md)): each number the simulation uses beside the value the player's own game data states, the scripted behaviour measurements beside the original game's, and the generated [parity page](parity.md).
 - `rust/bfe-server`: the native dedicated server executable (`bfeserver`; [docs/host-qualification.md](host-qualification.md) and [docs/server-updates.md](server-updates.md)).
 - `rust/bfe-desktop`: desktop installation detection, game data preparation, self-update staging and local server hosting ([docs/desktop.md](desktop.md) and [docs/desktop-updates.md](desktop-updates.md)).
@@ -375,10 +379,11 @@ by `build/native/fetch-toolchain.py`, and the legal notices in `LICENSE`,
 `.github/workflows/ci.yml` validates the workspace on GitHub-hosted Linux and Windows runners using scripts under `build/ci/` and Cargo registry/target caching keyed on `rust/rust-toolchain.toml` and `rust/Cargo.lock`:
 
 - **Linux x86_64** runs the workspace tests and the ALSA null-device check in
-  `build/ci/linux.sh tests`. The parallel lint job checks generated code,
-  formatting, [determinism](invariants.md), repository policy and Clippy budgets.
-  It also runs the script runtime's release tests, the server startup and
-  release gate checks, and the Python tests.
+  `build/ci/linux.sh tests`. Beside it, one lint job checks generated code,
+  formatting, repository policy, Clippy and its budget (`linux.sh clippy`), and
+  another the [determinism](invariants.md) budget, the script runtime's release
+  tests, the server startup and release gate checks and the Python tests
+  (`linux.sh determinism`).
 - **Linux ARM64** runs the published-bytes determinism test, builds the release
   client and starts it under software OpenGL on every code PR. On main and full
   manual runs, one job runs the determinism test, full workspace and script
@@ -386,6 +391,10 @@ by `build/native/fetch-toolchain.py`, and the legal notices in `LICENSE`,
   optimizations. Both jobs must pass for CI to mark that tree as tested.
 - **`windows` (`windows-latest`, MSVC):** Runs `build/ci/windows.sh`, building the native Windows executables (`bfe-client`, `bfeserver`, `bfe-online`) for `x86_64-pc-windows-msvc`, running all device-independent unit and integration tests, and checking `bfeserver.exe --version`.
 - **`renderer-smoke-native` (`ubuntu-24.04`):** Builds `render-smoke` and runs `python3 tools/renderer-smoke-native.py` over Mesa `llvmpipe`, compiling and linking all 1,395 shader variants and drawing one scene per family (see [docs/renderer-smoke.md](renderer-smoke.md)).
+- **Job times:** the last job of `ci.yml` and `release.yml` (`build/ci/job_times.py`) reads the run's
+  jobs from the GitHub API, writes each job's time, wait for a runner and slowest step to the run's
+  summary and warns for a job over its budget in `build/ci/job-times.txt`, a job without a budget and
+  a budgeted job that did not run. The goal is 10 minutes a job; it never fails a run.
 
 ### Cross-architecture determinism and local `aarch64` testing (`qemu-user`)
 

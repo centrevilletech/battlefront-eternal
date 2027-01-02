@@ -47,3 +47,28 @@ export component ScrollThumb inherits TouchArea {
         border-radius: root.thumb-radius;
     }
 }
+
+// Wraps ScrollThumb in a single conditional component so PageScroll and other
+// scrolling views share one conditional subtree instead of duplicating it.
+export component ConditionalScrollThumb inherits Rectangle {
+    in property <bool> active: true;
+    in property <length> content-height;
+    in property <length> content-y;
+    in property <length> thumb-x: 2px;
+    in property <length> thumb-width: 4px;
+    in property <length> min-thumb: 16px;
+    in property <length> thumb-radius: 2px;
+    callback grabbed();
+    callback scrolled(length);
+    if root.active: ScrollThumb {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        content-height: root.content-height;
+        content-y: root.content-y;
+        thumb-x: root.thumb-x;
+        thumb-width: root.thumb-width;
+        min-thumb: root.min-thumb;
+        thumb-radius: root.thumb-radius;
+        grabbed => { root.grabbed(); }
+        scrolled(y) => { root.scrolled(y); }
+    }
+}

@@ -16,10 +16,8 @@ const WIRE: usize = 1000;
 const SLOT: f64 = 0.;
 const ID: f64 = 100_000.;
 
-/// When a publication's own datagram and its display reach him (none: lost).
-pub(super) type Arrivals<'a> = &'a dyn Fn(usize) -> (Option<usize>, Option<usize>);
 /// The server's correction bytes and combo at a tick.
-pub(super) type Sent<'a> = &'a dyn Fn(usize) -> (Vec<u8>, ComboState);
+pub(super) type Sent<'a> = &'a dyn Fn(usize) -> (&'a [u8], ComboState);
 
 pub(super) struct RecordWay {
     session: bfe_presentation::network::Session,
@@ -47,28 +45,36 @@ impl RecordWay {
         }
     }
 
+    pub(super) fn reset(&mut self, run: usize) {
+        self.session.reset(0.);
+        self.acks.clear();
+        self.acks.resize(run, None);
+        self.baselines.clear();
+        self.baselines.resize(run, None);
+        self.records.clear();
+        self.records.resize(run, None);
+        self.newest = None;
+        self.faults.clear();
+    }
+
     /// The record his session rebuilt from the own datagram of tick `a`, when it took that datagram as the newest.
     pub(super) fn record(&self, a: usize) -> Option<OwnMelee> {
         self.records.get(a).copied().flatten()
     }
 
-    /// Delivers every part that reaches him on tick `to`: by publication, its display then its own datagram.
-    /// `arrivals` gives when publication `p`'s own datagram and display arrive (none: lost); `delay` is how long his
-    /// acknowledgements take back to the server; `server` gives the server's correction bytes and combo at a tick.
-    pub(super) fn deliver(&mut self, to: usize, delay: usize, arrivals: Arrivals<'_>, server: Sent<'_>) {
-        for p in (0..=to).step_by(self.publish) {
-            let (own, shown) = arrivals(p);
-            if shown == Some(to) {
+    /// Delivers pre-sorted `(publication, is_own)` arrivals for tick `to`.
+    pub(super) fn deliver_events(&mut self, to: usize, delay: usize, arrivals: &[(usize, bool)], server: Sent<'_>) {
+        for &(p, is_own) in arrivals {
+            if !is_own {
                 let base = self.baseline(p, delay);
                 let snapshot = |tick: usize| WireSnapshot { tick: (tick + WIRE) as f64, epoch: 1., slots: vec![], world: vec![] };
-                let parts = self.encoder.encode(&snapshot(p), base.map(snapshot).as_ref(), self.publish as f64, PositionBounds::LEGACY.width()).unwrap().to_vec();
+                let parts = self.encoder.encode(&snapshot(p), base.map(snapshot).as_ref(), self.publish as f64, PositionBounds::LEGACY.width()).unwrap();
                 for part in parts {
-                    if let Err(e) = self.session.receive_with_bounds(&part, &PositionBounds::LEGACY) {
+                    if let Err(e) = self.session.receive_with_bounds(part, &PositionBounds::LEGACY) {
                         self.faults.push(format!("display of {p}: {e}"));
                     }
                 }
-            }
-            if own == Some(to) {
+            } else {
                 let base = self.baseline(p, delay);
                 let field = |tick: usize, combo: &ComboState| {
                     let mut payload = Vec::new();
@@ -80,8 +86,8 @@ impl RecordWay {
                 let datagram = own_datagram(&WireOwn {
                     epoch: 1., tick: (p + WIRE) as f64, interval: self.publish as f64, baseline_tick: base.map_or(0., |b| (b + WIRE) as f64),
                     ack_input: (p + WIRE) as f64, own_parts: 1.,
-                    correction: Some(WireField { id: SLOT, generation: 1., schema: 11., payload: bytes }),
-                    baseline_payload: based.as_ref().map(|(bytes, _)| bytes.clone()),
+                    correction: Some(WireField { id: SLOT, generation: 1., schema: 11., payload: bytes.to_vec() }),
+                    baseline_payload: based.as_ref().map(|(bytes, _)| bytes.to_vec()),
                     summaries: Some(vec![field(p, &combo)]),
                     baseline_summaries: base.zip(based.as_ref()).map(|(b, (_, combo))| vec![field(b, combo)]),
                     ..Default::default()

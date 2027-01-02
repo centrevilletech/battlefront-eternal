@@ -34,7 +34,6 @@ component Choice inherits Rectangle {
         x: 4px; width: parent.width - 8px; height: parent.height;
         text: root.label;
         color: root.current ? Theme.bfe-accent-ink : Theme.bfe-text;
-        font-family: Theme.font-family;
         font-size: min(root.footer ? 18px : 23px, max(14px, parent.height * 0.39));
         font-weight: root.current || root.footer ? 700 : 600;
         horizontal-alignment: center;
@@ -71,7 +70,6 @@ export component LanguageScreen inherits Rectangle {
         x: 0px; y: logo.y + logo.height + root.gap;
         width: root.width; height: root.title-h;
         text: LanguageModel.heading;
-        font-family: Theme.font-family;
         font-weight: 800;
         font-size: min(34px, max(18px, root.height * 0.04));
         color: Theme.bfe-text;

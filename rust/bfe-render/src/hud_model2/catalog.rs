@@ -427,8 +427,12 @@ mod tests {
                 .env("BFE_TEST_LANGUAGE_DIR", &dir)
                 .env("BFE_TEST_LANGUAGE_BEFORE", before)
                 .env("BFE_TEST_LANGUAGE_AFTER", after)
-                .status().unwrap();
-            assert!(result.success());
+                .output().unwrap();
+            let said = String::from_utf8_lossy(&result.stdout);
+            // The child's output is captured (it would land inside this program's own lines) and must
+            // show exactly its one test passing: a filter that matched nothing would pass as well.
+            assert!(result.status.success() && said.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+                    "{said}{}", String::from_utf8_lossy(&result.stderr));
         }
         std::fs::remove_file(dir.join("text-language")).unwrap();
         std::fs::remove_dir(dir).unwrap();
@@ -495,9 +499,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires BFE_CONTENT_DIR, a prepared 2005 game"]
+    #[ignore = "requires prepared Battlefront II content in BFE_SWBF2_PREPARED"]
     fn every_prepared_map_description_has_its_translations() {
-        let root = std::path::PathBuf::from(std::env::var_os("BFE_CONTENT_DIR").unwrap());
+        let root = std::path::PathBuf::from(
+            std::env::var_os("BFE_SWBF2_PREPARED").expect("set BFE_SWBF2_PREPARED to run this test"),
+        );
         let english = Catalog::open_languages(&root, "english").unwrap();
         let codes = ["de", "fr", "es", "it"];
         let tables = Catalog::menu_translations(&root, codes).unwrap();

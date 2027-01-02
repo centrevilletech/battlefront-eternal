@@ -64,7 +64,7 @@ including missions on the same map that set different counts.
 
 Some things data alone cannot give: how fast a soldier really runs once the
 movement code has applied every factor, how far a roll carries, how long a
-sprint's energy lasts. `rust/bfe-client/tests/swbf2_parity_behaviour.rs` sets
+sprint's energy lasts. `rust/bfe-client/tests/client_suite/swbf2_parity_behaviour.rs` sets
 up a 2005 battle headless, spawns a Republic clone rifleman and drives him with
 the same commands a player's keys send: run, back off, strafe, crouch, sprint,
 jump standing, running and sprinting, roll forward and sideways, and run the

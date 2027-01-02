@@ -350,20 +350,24 @@ def mission_root(mission, game=GAME):
     return None
 
 
-def localization(game=GAME, language=None, *, first=False):
+def localization(game=GAME, language=None, *, first=False, side_strings=None):
     """The game's text (core.lvl's Locl) with what each add-on's core.lvl
     adds: Jabba's Palace's command post names and objectives
     (level.tat3.*). A key the game's has keeps the game's text. In English
     where the game's core.lvl has it (tools/zero_language.py text), and
-    every archive in the same language."""
+    every archive in the same language. If requested, collect the side
+    owner's nonblank names separately, without replacing global keys."""
     table = {}
     stock = resolve(game, "core.lvl")
-    for path in [stock] + [child(add_on.root, "core.lvl") for add_on in add_ons(game)]:
+    owner = os.environ.get("BFE_MOD_SIDE_OWNER")
+    for name, path in [(None, stock)] + [(a.name, child(a.root, "core.lvl")) for a in add_ons(game)]:
         if path and path.exists() and (path == stock or readable_archive(path, game)):
             data = path.read_bytes()
             language = language or zero_language.text(data, game)
             for key, text in archive_localization(data, language, first=first).items():
                 table.setdefault(key, text)
+                if side_strings is not None and owner and name == owner and text.strip():
+                    side_strings[key] = text
     return table
 
 

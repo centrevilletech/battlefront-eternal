@@ -1,0 +1,67 @@
+# Time budget of each CI and Release job, in minutes from the job's start to its end (the wait
+# for a runner is not counted). The last job of each workflow (build/ci/job_times.py) warns for a
+# job over its budget, a job with no row here and a row whose job did not run. It never fails.
+#
+# A row: minutes, the events the job runs on (any, or a comma list of pull_request, push,
+# workflow_dispatch and packages, a CI run started with package_run_id), then the job's name as
+# GitHub shows it. A job that a run skips still counts as present.
+#
+# The goal is 10 minutes for every job. A row above it holds the slowest time measured on
+# hosted runners: lower it as the job gets faster, and once the job meets the
+# goal set it to 10. Never raise a row to quiet a warning: find out what got slower.
+goal 10
+
+[CI]
+# The test jobs take under 10 minutes with the compiled dependencies main saves. A run that has to
+# compile them itself (a changed lock file, compiler or build script) can go over.
+10  any                           Linux Native (x86_64, units 1/2)
+10  any                           Linux Native (x86_64, units 2/2)
+10  any                           Linux Native (x86_64, programs)
+10  pull_request                  Linux Native (arm64)
+# Above the goal, as measured on 1 January 2027 before the split: these run on main alone.
+50  push,workflow_dispatch        Linux Native (arm64, units)
+50  push,workflow_dispatch        Linux Native (arm64, programs)
+26  push,workflow_dispatch        Linux Native (arm64, app)
+10  any                           Windows Native (x86_64 MSVC, units 1/2)
+10  any                           Windows Native (x86_64 MSVC, units 2/2)
+10  any                           Windows Native (x86_64 MSVC, script)
+10  any                           Windows Native (x86_64 MSVC, programs)
+# Above the goal: 7.4 to 12.1 minutes with saved dependencies.
+13  any                           Windows App (x86_64 MSVC)
+10  any                           Native OpenGL and wgpu Renderer Smoke
+# Above the goal, as measured on 1 January 2027.
+34  any                           macOS Package (arm64)
+# It runs on pull requests from forks and by hand: one hosted run so far, which failed.
+49  any                           macOS Native (arm64)
+# At the goal.
+10  any                           Linux lint and clippy budget (x86_64)
+10  any                           Linux determinism budget, server start and Python tests (x86_64)
+10  any                           Formatting rehearsal (not required)
+10  any                           Windows Enhanced sound service smoke
+10  any                           Windows preparation tools (the installer's Python)
+10  any                           CI passed
+# Not measured on hosted runners yet. With no cache of their own they compile the outside crates
+# of a pull request's app build (6 to 8 minutes of the Windows app job's on 1 January 2027).
+10  push                          Windows App dependencies for pull requests
+10  push                          Linux ARM64 app dependencies for pull requests
+# The package smoke (a run by hand with package_run_id): skipped otherwise, under names GitHub
+# leaves unexpanded.
+10  pull_request,push,workflow_dispatch  Package smoke, Windows installer (${{ matrix.name }})
+10  pull_request,push,workflow_dispatch  Package smoke, macOS (${{ matrix.os }})
+10  any                           Package smoke, Linux ARM64 (Ubuntu 24.04)
+10  packages                      Package smoke, Windows installer (windows-2022)
+10  packages                      Package smoke, Windows installer (windows-2025)
+10  packages                      Package smoke, Windows installer (windows-2025-over-331)
+10  packages                      Package smoke, macOS (macos-15)
+10  packages                      Package smoke, macOS (macos-26)
+
+[Release]
+# Above the goal: the times measured on 1 January 2027.
+30  any                           Build & Package (Linux x86_64)
+28  any                           Build & Package (Linux ARM64)
+48  any                           Build & Package (Windows x64 MSVC)
+96  any                           Build & Package (macOS arm64)
+# At the goal.
+10  any                           Tested tree
+10  any                           release
+10  any                           release-macos

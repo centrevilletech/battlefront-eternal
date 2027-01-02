@@ -86,7 +86,7 @@ USAGE:
    with live options and player list, and `T`/`Y` chat).
 
 One `cpal` output stream stays open for the lifetime of the window.
-`SharedAudioRouter` (`rust/bfe-client/src/audio.rs`) switches between the front
+`SharedAudioRouter` (`rust/bfe-client-core/src/audio.rs`) switches between the front
 end's mixer (`bfe-shell`) and the battle's sound without recreating the OS
 audio stream; it reopens the device only when a battle's speaker layout needs
 more channels.
@@ -94,12 +94,12 @@ more channels.
 ## Local 60 Hz world thread (`InstantAction`)
 
 In `InstantAction`, `BattleController` spawns a dedicated 60 Hz simulation
-thread (`rust/bfe-client/src/local/thread.rs`, `WorldThread::spawn`, named
+thread (`rust/bfe-client-core/src/local/thread.rs`, `WorldThread::spawn`, named
 `"bfe-world-60hz"`) that owns the local battle authority behind the same command
 and publication boundary used by the online path:
 
 - **Exclusive `Context::world_admit` admission**: `Prepared::new`
-  (`rust/bfe-client/src/local/runtime.rs`) admits the mission world exclusively
+  (`rust/bfe-client-core/src/local/runtime.rs`) admits the mission world exclusively
   through `bfe_sim::abi::context::Context::world_admit(&files, &options.admit())`
   before any OpenGL scene or audio stream is created. No stand-in or fallback
   authority exists; if `Context::world_admit` fails, the error is surfaced
