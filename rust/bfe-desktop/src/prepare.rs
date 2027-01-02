@@ -2748,7 +2748,7 @@ mod tree_stop_tests {
                 let _ = fs::write(sleeper_file(&path, ".stopped"), "");
                 return;
             }
-            let _ = fs::write(&path, tick.to_string());
+            let _ = fs::write(&path, format!("{tick}\n"));
             thread::sleep(std::time::Duration::from_millis(100));
         }
     }
@@ -2773,7 +2773,7 @@ mod tree_stop_tests {
     /// The tick a sleeper last wrote, or None while the file is missing, empty or half written.
     #[cfg(windows)]
     fn sleeper_tick(marker: &std::path::Path) -> Option<u32> {
-        fs::read_to_string(marker).ok()?.trim().parse().ok()
+        fs::read_to_string(marker).ok()?.strip_suffix('\n')?.parse().ok()
     }
 
     /// The client ends a preparation with its whole tree on Windows: `cmd` stands for the tools'
@@ -2810,7 +2810,7 @@ mod tree_stop_tests {
     }
 
     /// The control: ending only the first process (what CANCEL did before) leaves the grandchild
-    /// running on Windows. The tree stop then ends it.
+    /// running on Windows. A stop file ends the writer afterwards.
     #[cfg(windows)]
     #[test]
     fn on_windows_ending_only_the_first_process_leaves_the_grandchild() {
@@ -2829,8 +2829,8 @@ mod tree_stop_tests {
         while sleeper_tick(&marker).is_none() && started.elapsed().as_secs() < 60 {
             thread::sleep(std::time::Duration::from_millis(100));
         }
-        let _ = child.kill();
-        let _ = child.wait();
+        let kill_result = child.kill();
+        let waited = child.wait();
         // The orphaned sleeper goes on counting: two readable ticks, the second after the first.
         let killed = std::time::Instant::now();
         let mut first = None;
@@ -2857,6 +2857,8 @@ mod tree_stop_tests {
                 let _ = fs::remove_file(file);
             }
         }
+        kill_result.expect("end the first process");
+        waited.expect("wait for the first process");
         assert!(counted, "ending the first process alone already ended the grandchild here");
         assert!(acknowledged, "the grandchild did not end when asked to");
     }
