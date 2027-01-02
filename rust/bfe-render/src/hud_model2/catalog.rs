@@ -499,9 +499,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires BFE_CONTENT_DIR, a prepared 2005 game"]
+    #[ignore = "requires prepared Battlefront II content in BFE_SWBF2_PREPARED"]
     fn every_prepared_map_description_has_its_translations() {
-        let root = std::path::PathBuf::from(std::env::var_os("BFE_CONTENT_DIR").unwrap());
+        let root = std::path::PathBuf::from(
+            std::env::var_os("BFE_SWBF2_PREPARED").expect("set BFE_SWBF2_PREPARED to run this test"),
+        );
         let english = Catalog::open_languages(&root, "english").unwrap();
         let codes = ["de", "fr", "es", "it"];
         let tables = Catalog::menu_translations(&root, codes).unwrap();
