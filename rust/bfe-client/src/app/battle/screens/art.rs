@@ -370,6 +370,14 @@ impl ScreenArt {
 
     /// Leave the bottom strip to the 2005 control hints. Keep the line
     /// between the two team counters, including longer diagnostic labels.
+    /// The flight mouse aim's cursor over the 2005 HUD (the 2004 HUD draws its own).
+    pub(in crate::app::battle) fn draw_mouse_aim(&self, batch: &mut Batch, size: [i32; 2], reticle: [f64; 2], cursor: [f64; 2]) {
+        let first = batch.count;
+        let aspect = f64::from(size[0]) / f64::from(size[1].max(1));
+        batch.mouse_aim(768., aspect, reticle, cursor, self.solid);
+        batch.mark(first, bfe_render::interface::Anchor::Aim(reticle));
+    }
+
     pub(in crate::app::battle) fn draw_stats(&self, batch: &mut Batch, text: &[u16]) {
         use bfe_render::interface::{Anchor, Instrument};
         let font = &self.fonts[0];

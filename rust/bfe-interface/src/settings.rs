@@ -525,7 +525,9 @@ pub fn vr_hud_scale(value: f64) -> f64 {
 
 /// Settings a complete record writes only when changed, so an untouched
 /// profile keeps the released build's bytes.
-pub const UNWRITTEN_AT_DEFAULT: [&str; 27] = [
+pub const UNWRITTEN_AT_DEFAULT: [&str; 29] = [
+    "flightMouseStyle",
+    "flightCursorBounds",
     "utilityBindings",
     "monitor",
     "enhanceModAudio",
@@ -597,7 +599,7 @@ pub const PRESET_FOLLOWERS: [&str; 2] = ["exhaustEffects", "rocketEffects"];
 /// The field of view settings, which a profile writes only once the player changes them.
 pub const FIELD_OF_VIEW_KEYS: [&str; 4] = ["fieldOfView", "vehicleFieldOfView", "flightFieldOfView", "weaponFieldOfView"];
 
-pub const DEFAULTS: [SettingDefault; 90] = [
+pub const DEFAULTS: [SettingDefault; 92] = [
     SettingDefault::b("enhanceModAudio", false),
     SettingDefault::s("serverBrowserPrivacy", "standard"),
     SettingDefault::b("alwaysUseRelay", false),
@@ -700,6 +702,8 @@ pub const DEFAULTS: [SettingDefault; 90] = [
     SettingDefault::n("flightSensitivity", 1.0),
     // 32. Starfighter vertical pitch axis inversion.
     SettingDefault::b("invertFlightY", false),
+    SettingDefault::s("flightMouseStyle", "classic"),
+    SettingDefault::n("flightCursorBounds", 1.0),
     // 33. Starfighter steering response curve exponent (`1.0..3.0`).
     SettingDefault::n("flightResponseCurve", 1.35),
     // 34. Starfighter cockpit first-person camera preference.
@@ -1233,6 +1237,11 @@ impl Settings {
         if let Some(duration) = settings.values.get_mut("chatDuration") {
             if !matches!(duration.as_str(), Some("standard" | "long")) {
                 *duration = SettingValue::from("standard");
+            }
+        }
+        if let Some(style) = settings.values.get_mut("flightMouseStyle") {
+            if !matches!(style.as_str(), Some("classic" | "modern")) {
+                *style = SettingValue::from("classic");
             }
         }
         // `physicsRate` is fixed at 60 Hz.
@@ -2017,7 +2026,7 @@ mod tests {
     // Verifies all 59 DEFAULTS keys, preset cascading, `physicsRate` lock, `mouseScale`, and `adoptHardwareDefaults`.
     #[test]
     fn settings_defaults_presets_and_hardware_rules_match_js() {
-        assert_eq!(DEFAULTS.len(), 90);
+        assert_eq!(DEFAULTS.len(), 92);
         let mut s = Settings::new();
         assert!(s.fresh);
         assert_eq!(s.get_string("physicsRate"), "60");

@@ -86,6 +86,18 @@ games, moving the mouse up raises the nose; STARFIGHTER INVERT Y turns that over
 menu rebinds flight keys, mouse buttons and seat-wheel directions. Pointer lock
 uses the game's existing play-session pointer capture.
 
+**STARFIGHTER > MOUSE CONTROL STYLE** (both games) chooses what the mouse does
+in a pilot's seat. CLASSIC, the default, is described above. MODERN moves a
+cursor held in a circle about the reticle, and the cursor stays where it is left.
+The craft turns and pitches toward it, faster the farther out it is, and the
+mouse never rolls. A ring marks the cursor, with dots leading to it. The cursor
+starts at the centre on entering a craft. It is sent as a gamepad stick on the
+same two axes, so the stick's dead zone applies, and a gamepad stick past it
+steers instead. In MODERN, CURSOR BOUNDS (100% to 300%) takes the place of
+STARFIGHTER RESPONSE: a wider circle needs more mouse travel to reach its edge.
+The cursor steers through the standard response curve. Hovers, walkers, turrets
+and gunners are unchanged.
+
 | Action | Default |
 | --- | --- |
 | Roll (Battlefront II) | A / D |

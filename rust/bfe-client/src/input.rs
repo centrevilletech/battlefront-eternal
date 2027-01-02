@@ -1132,6 +1132,7 @@ impl TurnAssist {
 }
 
 pub mod controller;
+pub mod mouse_aim;
 pub mod touch;
 mod battle;
 pub use battle::{BattleCommands, BattleInput, Swbf2Actions};

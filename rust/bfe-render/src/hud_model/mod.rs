@@ -231,6 +231,8 @@ pub struct HudModel {
     pub stats_line: Label,
     /// The Enhanced reticle: sharp pictures and state motion. Empty in Classic.
     pub reticle_look: ReticleLook,
+    /// The flight mouse aim's cursor, in radii of its standard circle. None: not shown.
+    pub mouse_cursor: Option<[f64; 2]>,
     pub input: Vec<f64>,
     pub batch: Batch,
     pub assets: Vec<Asset>,
@@ -351,6 +353,7 @@ impl HudModel {
             radar_icons: Vec::with_capacity(450),
             stats_line: Label::default(),
             reticle_look: ReticleLook::default(),
+            mouse_cursor: None,
         }
     }
     pub(super) fn friendly_color(&self) -> Color {
@@ -864,6 +867,11 @@ impl HudModel {
             let first = self.batch.count;
             self.reticle();
             self.hit_ring();
+            if let Some(cursor) = self.mouse_cursor {
+                let solid = self.texture(SOLID);
+                let reticle = [self.input[H::RETICLE_X], self.input[H::RETICLE_Y]];
+                self.batch.mouse_aim(self.input[H::HEIGHT], self.input[H::ASPECT], reticle, cursor, solid);
+            }
             self.batch.mark(first, Anchor::Aim([self.input[H::RETICLE_X], self.input[H::RETICLE_Y]]));
             let first = self.batch.count;
             self.lock_diamond();

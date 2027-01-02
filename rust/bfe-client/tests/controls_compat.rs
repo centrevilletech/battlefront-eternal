@@ -126,6 +126,12 @@ fn controls_page_matches_the_released_tabs_rows_and_conflicts() {
         ),
         1,
     );
+    // The mouse control style row came after the released page.
+    let expected = expected.replacen(
+        "invertFlightY\tSTARFIGHTER INVERT Y\tOFF\n",
+        "invertFlightY\tSTARFIGHTER INVERT Y\tOFF\nflightMouseStyle\tMOUSE CONTROL STYLE\tCLASSIC\n",
+        1,
+    );
     // macOS displays the physical Alt key as Option.
     assert_eq!(actual.replace("OPTION,", "ALT,").replace("OPTION\t", "ALT\t"), expected, "page.tsv");
 }

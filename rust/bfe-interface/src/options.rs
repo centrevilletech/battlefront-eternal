@@ -793,6 +793,12 @@ const CHOICES_KILL_FEED: [ChoiceItem; 2] = [
     ChoiceItem::s("own", "MY KILLS AND DEATHS"),
 ];
 
+/// The flying pilot's mouse styles (`flightMouseStyle`).
+const CHOICES_MOUSE_STYLE: [ChoiceItem; 2] = [
+    ChoiceItem::s("classic", "CLASSIC"),
+    ChoiceItem::s("modern", "MODERN"),
+];
+
 /// `CHAT_DURATION` (`[["standard", "STANDARD"], ["long", "30 SECONDS"]]`).
 const CHOICES_CHAT_DURATION: [ChoiceItem; 2] = [
     ChoiceItem::s("standard", "STANDARD"),
@@ -800,7 +806,7 @@ const CHOICES_CHAT_DURATION: [ChoiceItem; 2] = [
 ];
 
 /// Option specifications in menu order.
-pub static OPTIONS: [OptionSpec; 88] = [
+pub static OPTIONS: [OptionSpec; 90] = [
     // 1..6: Starfighter & key bindings
     // 1. `flightFirstPerson`: starfighter cockpit camera preference (`game` page, live toggle).
     // Default: `false` (3rd-person chase camera); toggles cockpit view in starfighters.
@@ -855,6 +861,33 @@ pub static OPTIONS: [OptionSpec; 88] = [
         None,
         ApplyMode::Live,
         None,
+    ),
+    // `flightMouseStyle`: what the mouse does in a flying pilot's seat. `"classic"` (default) turns
+    // the craft by the mouse's movement; `"modern"` moves a cursor held in a circle about the reticle,
+    // which the craft turns toward. Shown on the `STARFIGHTER` tab.
+    OptionSpec::choice(
+        "flightMouseStyle",
+        "controls",
+        "MOUSE CONTROL STYLE",
+        None,
+        ApplyMode::Live,
+        None,
+        &CHOICES_MOUSE_STYLE,
+    ),
+    // `flightCursorBounds`: the radius of the `"modern"` cursor's circle, as a multiple of the
+    // standard one. A wider circle takes more mouse travel to reach its edge. Default: `1.0`, range
+    // `1.0..3.0`. Takes the place of `flightResponseCurve` on the tab in that style.
+    OptionSpec::slider(
+        "flightCursorBounds",
+        "controls",
+        "CURSOR BOUNDS",
+        None,
+        ApplyMode::Live,
+        None,
+        1.0,
+        3.0,
+        0.1,
+        SliderFormat::Percent,
     ),
     // 6. `flightResponseCurve`: exponent shaping small vs. large starfighter steering inputs (`1.0..3.0`).
     // Default: `1.35`, range `1.0..3.0` in `0.1` steps (`SliderFormat::OneDecimal`).
@@ -1746,7 +1779,7 @@ pub static OPTIONS: [OptionSpec; 88] = [
 ];
 
 /// Keys in [`OPTIONS`] (`OPTION_KEYS`), in exact table order.
-pub const OPTION_KEYS: [&str; 88] = [
+pub const OPTION_KEYS: [&str; 90] = [
     // 1..6: Starfighter camera, key binding maps, and flight controls.
     "flightFirstPerson",
     "keyBindings",
@@ -1754,6 +1787,8 @@ pub const OPTION_KEYS: [&str; 88] = [
     "utilityBindings",
     "flightSensitivity",
     "invertFlightY",
+    "flightMouseStyle",
+    "flightCursorBounds",
     "flightResponseCurve",
     // 7..13: Game rules, Instant Action bots, battle size, stats line, and 60 Hz tick rate.
     "friendlyFire",
@@ -2143,7 +2178,7 @@ mod tests {
 
     #[test]
     fn every_settings_key_is_present_with_default_and_page() {
-        assert_eq!(DEFAULTS.len(), 90);
+        assert_eq!(DEFAULTS.len(), 92);
         for def in DEFAULTS {
             assert!(
                 default_for(def.key).is_some(),
