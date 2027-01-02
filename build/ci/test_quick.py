@@ -117,13 +117,15 @@ class SelectTest(unittest.TestCase):
         self.assertEqual(select("tools/anything.py")["test"], ["bfe-desktop"])
 
     def test_an_unknown_file_or_a_manifest_tests_every_crate_and_says_which(self):
-        for path in ("tests/fixtures/new/record.bin", "rust/bfe-wide/Cargo.toml", "rust/notes.txt", "art/x.png"):
+        for path in ("tests/fixtures/new/record.bin", "rust/bfe-wide/Cargo.toml", "rust/notes.txt", "art/x.png",
+                     "notes.bin", "docs/images/shot.png", "tests/data.json"):
             with self.subTest(path=path):
                 chosen = select("docs/development.md", path)
                 self.assertEqual(chosen["all"], ["1"])
                 self.assertEqual(chosen["whole"], [json.dumps(path)])
                 self.assertEqual(len(chosen["test"]), len(METADATA["packages"]))
-        for path in ("README.md", "tests/test_tool.py", "docs/new.md", ".github/workflows/x.yml"):
+        for path in ("README.md", "tests/test_tool.py", "docs/new.md", ".github/workflows/x.yml", "LICENSE",
+                     ".gitignore", "tests/check.mjs"):
             with self.subTest(path=path):
                 self.assertEqual((select(path)["all"], select(path)["test"]), (["0"], []))
 

@@ -50,8 +50,8 @@ def matches(path, key):
 
 
 # Outside the crates and read by none of them (the Python tests, the CI scripts, the documents).
-# A file at the top of the repository or of tests/ is one too.
-NO_CRATE = (".github/", "build/", "docs/", "licenses/", "tests/helpers/", "tests/fixtures/camera-motions/",
+# The Markdown documents at the top and under docs/, and the Python tests at the top of tests/, too.
+NO_CRATE = (".github/", "build/", ".gitattributes", ".gitignore", "LICENSE", "recomplauncher.json", "licenses/", "tests/helpers/", "tests/fixtures/camera-motions/",
             "rust/rustfmt.toml", "rust/.gitignore")
 # The client's tests that every text the menus and battles show is in each complete catalogue
 # (rust/bfe-client/src/app/text_language/coverage.rs): the files marked TRANSLATION are what they read.
@@ -225,8 +225,11 @@ def owners(path, crates):
                 return None
     if not known and not any(matches(path, key) for key in NO_CRATE):
         top, _, rest = path.partition("/")
-        # Files at the top of the repository or of tests/ (the Python tests): no crate reads them.
-        if rest and not (top == "tests" and "/" not in rest):
+        # The documents at the top and under docs/, and the Python and JavaScript tests at the top of
+        # tests/: no crate reads them. Any other file is unknown.
+        document = path.endswith(".md") and (not rest or top == "docs")
+        script = top == "tests" and "/" not in rest and rest.endswith((".py", ".mjs"))
+        if not (document or script):
             return None
     return own, found, translation
 
