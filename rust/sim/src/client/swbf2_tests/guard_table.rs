@@ -156,7 +156,7 @@ struct Cell {
 const PUBLISH: usize = 3;
 
 /// Which publications a way loses, by publication number (`tick / PUBLISH`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Loss {
     No,
     /// Every `n`th, from the `phase`th.
@@ -181,7 +181,7 @@ impl Loss {
 /// How his publications reach him: the own datagram `delay` ticks (the cell's) after its tick, 4 ticks later still
 /// for every fifth when `jitter` (so it arrives after the next one, which he takes instead), unless `own` loses it;
 /// the display `lag` ticks after the own datagram unless `display` loses it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Channel {
     own: Loss,
     display: Loss,
@@ -292,8 +292,11 @@ fn server_inputs(cell: &Cell, client: &[Controls]) -> Vec<Controls> {
 }
 
 struct Tick {
-    soldier: Soldier,
     bytes: Vec<u8>,
+    /// Pre-packed `Soldier` words followed by correction words and 5 weapon words, ready to copy into `ClientFrame` words.
+    packed: Vec<f64>,
+    correction_at: u32,
+    weapons_at: u32,
     pose: MeleePose,
     /// His whole combo, as the record carries it.
     combo: ComboState,
@@ -354,16 +357,39 @@ fn authority_in(
             swing_turn: res.swing_turn,
             reaction: None,
         };
-        out.push(Tick { bytes: own_bytes_with(own, &soldier, &state), soldier: soldier.clone(), pose, combo, energy: state.energy, sprinting: state.sprint_time.is_some() });
+        let bytes = own_bytes_with(own, &soldier, &state);
+        let correction_words = bytes.len().div_ceil(4);
+        let mut packed = vec![0.0; Soldier::WORDS + correction_words + 5];
+        let mut heap = Vec::new();
+        soldier.put(&mut packed[..Soldier::WORDS], &mut heap);
+        debug_assert!(heap.is_empty());
+        let correction_at = (ClientFrame::WORDS + Soldier::WORDS) as u32;
+        for (i, chunk) in bytes.chunks(4).enumerate() {
+            let mut padded = [0; 4];
+            padded[..chunk.len()].copy_from_slice(chunk);
+            packed[Soldier::WORDS + i] = u32::from_le_bytes(padded).into();
+        }
+        let weapons_at = correction_at + correction_words as u32;
+        out.push(Tick { bytes, packed, correction_at, weapons_at, pose, combo, energy: state.energy, sprinting: state.sprint_time.is_some() });
     }
     out
 }
 
-#[derive(Default)]
 struct FrameScratch {
     words: Vec<f64>,
     heap: Vec<f64>,
     controls: Vec<Controls>,
+    zero_look: [f64; ClientLook::WORDS],
+}
+
+impl Default for FrameScratch {
+    fn default() -> Self {
+        let mut zero_look = [0.0; ClientLook::WORDS];
+        let mut heap = Vec::new();
+        ClientLook { x: 0.0, y: 0.0 }.put(&mut zero_look, &mut heap);
+        debug_assert!(heap.is_empty());
+        Self { words: Vec::new(), heap, controls: Vec::new(), zero_look }
+    }
 }
 
 /// One frame of his prediction: the correction of tick `authority` with the commands the server had not applied
@@ -385,23 +411,13 @@ fn frame(
     let words = &mut scratch.words;
     let heap = &mut scratch.heap;
     words.clear();
-    words.resize(ClientFrame::WORDS + Soldier::WORDS, 0.);
-    heap.clear();
-    tick.soldier.put(&mut words[ClientFrame::WORDS..], heap);
-    let correction_at = words.len() as u32;
-    for chunk in tick.bytes.chunks(4) {
-        let mut padded = [0; 4];
-        padded[..chunk.len()].copy_from_slice(chunk);
-        words.push(u32::from_le_bytes(padded).into());
-    }
-    let weapons_at = words.len() as u32;
-    words.extend([0., 0., 0., 0., 0.]);
+    words.resize(ClientFrame::WORDS, 0.);
+    words.extend_from_slice(&tick.packed);
+    let correction_at = tick.correction_at;
+    let weapons_at = tick.weapons_at;
     let looks_at = words.len();
     for _ in pending {
-        let at = words.len();
-        words.resize(at + ClientLook::WORDS, 0.);
-        heap.clear();
-        ClientLook { x: 0.0, y: 0.0 }.put(&mut words[at..], heap);
+        words.extend_from_slice(&scratch.zero_look);
     }
     let commands_at = words.len() as u32;
     let running = |c: &Controls| if c.sprint { (1u32 << ClientHeld::Forward as u8) | (1u32 << ClientHeld::Sprint as u8) } else { 0 };
@@ -547,37 +563,14 @@ fn play(cell: &Cell, tuning: Tuning, m: &ComboMachine) -> Outcome {
     play_traced(cell, tuning, m, false)
 }
 
-/// [`play`], printing every frame when `trace` (a reading aid).
-fn play_traced(cell: &Cell, tuning: Tuning, m: &ComboMachine, trace: bool) -> Outcome {
-    let (world, mut collision) = floor();
-    let mut own = crate::wire::store_own::Capture::new(&crate::combat::defs::WeaponDefs::default());
-    let auth = build_authority(cell, world, &mut collision, &mut own, &tuning, m);
-    let mut way = RecordWay::new(cell.run, PUBLISH);
-    let mut scratch = FrameScratch::default();
-    let mut pending = Vec::new();
-    play_with(cell, &auth, tuning, m, world, &mut collision, &mut way, &mut scratch, &mut pending, trace)
+struct WayRun {
+    newest_own: Vec<Option<usize>>,
+    newest_display: Vec<Option<usize>>,
+    records: Vec<Option<crate::wire::own_melee::OwnMelee>>,
+    faults: Vec<String>,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn play_with(
-    cell: &Cell,
-    auth: &AuthorityRun,
-    tuning: Tuning,
-    m: &ComboMachine,
-    world: u32,
-    collision: &mut collision::State,
-    way: &mut RecordWay,
-    scratch: &mut FrameScratch,
-    pending: &mut Vec<(usize, Controls)>,
-    trace: bool,
-) -> Outcome {
-    let (client, inputs, history) = (&auth.client, &auth.inputs, &auth.history);
-    let mut outcome = Outcome { breaches: auth.breaches.clone(), ..Outcome::default() };
-    let mut pred = ClientPrediction::default();
-    pred.configure_actor_for_family(&[0.0], GameFamily::Swbf2).unwrap();
-    pred.configure_swbf2(tuning).unwrap();
-    pred.configure_swbf2_melee(Some(m.clone()));
-    // Precompute every arrival and newest own/display publication per tick in O(run).
+fn build_way(cell: &Cell, history: &[Tick], way: &mut RecordWay) -> WayRun {
     let mut events: Vec<(usize, usize, bool)> = Vec::with_capacity((cell.run / PUBLISH + 1) * 2);
     let mut newest_own = vec![None; cell.run];
     let mut newest_display = vec![None; cell.run];
@@ -597,11 +590,6 @@ fn play_with(
         newest_own[to] = newest_own[to].max(newest_own[to - 1]);
         newest_display[to] = newest_display[to].max(newest_display[to - 1]);
     }
-    // The newest tick whose server state his reconciled corrections have told him: the correction's own tick with the
-    // record, the display's (no later than the correction) without it. A late input's window lasts until it reaches
-    // the input's server tick.
-    let (mut authority_tick, mut known, mut corrected) = (None, 0, 0);
-    // His own datagrams through the codec and his session: the record his prediction gets is the one it rebuilds.
     way.reset(cell.run);
     let sent = |t: usize| (history[t].bytes.as_slice(), history[t].combo);
     let mut ev_cursor = 0;
@@ -613,17 +601,60 @@ fn play_with(
             ev_cursor += 1;
         }
         way.deliver_events(to, cell.delay, &tick_events, &sent);
-        let Some(a) = newest_own[to] else { continue };
-        let s = newest_display[to];
+    }
+    let records = (0..cell.run).map(|a| way.record(a)).collect();
+    WayRun { newest_own, newest_display, records, faults: way.faults.clone() }
+}
+
+/// [`play`], printing every frame when `trace` (a reading aid).
+fn play_traced(cell: &Cell, tuning: Tuning, m: &ComboMachine, trace: bool) -> Outcome {
+    let (world, mut collision) = floor();
+    let mut own = crate::wire::store_own::Capture::new(&crate::combat::defs::WeaponDefs::default());
+    let auth = build_authority(cell, world, &mut collision, &mut own, &tuning, m);
+    let mut way = RecordWay::new(cell.run, PUBLISH);
+    let way_run = build_way(cell, &auth.history, &mut way);
+    let mut scratch = FrameScratch::default();
+    let mut pending = Vec::new();
+    play_with(cell, &auth, &way_run, tuning, m, world, &mut collision, &mut scratch, &mut pending, trace)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn play_with(
+    cell: &Cell,
+    auth: &AuthorityRun,
+    way_run: &WayRun,
+    tuning: Tuning,
+    m: &ComboMachine,
+    world: u32,
+    collision: &mut collision::State,
+    scratch: &mut FrameScratch,
+    pending: &mut Vec<(usize, Controls)>,
+    trace: bool,
+) -> Outcome {
+    let (client, inputs, history) = (&auth.client, &auth.inputs, &auth.history);
+    let mut outcome = Outcome { breaches: auth.breaches.clone(), ..Outcome::default() };
+    let mut pred = ClientPrediction::default();
+    pred.configure_actor_for_family(&[0.0], GameFamily::Swbf2).unwrap();
+    pred.configure_swbf2(tuning).unwrap();
+    pred.configure_swbf2_melee(Some(m.clone()));
+    let max_burst = cell.bursts.iter().map(|&(from, end)| end.saturating_sub(from)).max().unwrap_or(0);
+    // The newest tick whose server state his reconciled corrections have told him: the correction's own tick with the
+    // record, the display's (no later than the correction) without it. A late input's window lasts until it reaches
+    // the input's server tick.
+    let (mut authority_tick, mut known, mut corrected) = (None, 0, 0);
+    for to in 0..cell.run {
+        let Some(a) = way_run.newest_own[to] else { continue };
+        let s = way_run.newest_display[to];
         if authority_tick != Some(a) {
             authority_tick = Some(a);
             known = known.max(if cell.record { a } else { s.map_or(0, |s| s.min(a)) });
             corrected = corrected.max(a);
         }
         pending.clear();
-        pending.extend((0..=to).filter(|&t| auth.applied[t] > a).map(|t| (t, client[t])));
+        let start = a.saturating_sub(max_burst);
+        pending.extend((start..=to).filter(|&t| auth.applied[t] > a).map(|t| (t, client[t])));
         let held = Controls { block: inputs[a].block, melee_held: inputs[a].melee_held, sprint: inputs[a].sprint, hold_to_block: cell.hold, ..Controls::default() };
-        let own = cell.record.then(|| way.record(a)).flatten().map(|record| (a as f64, record));
+        let own = cell.record.then(|| way_run.records[a]).flatten().map(|record| (a as f64, record));
         let melee = Swbf2MeleeAuthority { summary_tick: s.map_or(0.0, |s| s as f64), melee: s.map(|s| history[s].pose), own, choked: false, saber_locked: false };
         frame(scratch, &mut pred, collision, world, &history[a], a, to, held, pending, melee, cell.jumps);
         let drawn = pred.swbf2_melee().unwrap().state;
@@ -646,7 +677,7 @@ fn play_with(
                 pending.iter().map(|p| p.0).collect::<Vec<_>>());
         }
     }
-    outcome.breaches.extend(way.faults.iter().map(|f| format!("record: {f}")));
+    outcome.breaches.extend(way_run.faults.iter().map(|f| format!("record: {f}")));
     outcome
 }
 
@@ -1345,21 +1376,54 @@ fn play_all(cells: &[Cell], tuning: Tuning, m: &ComboMachine, threads: usize) ->
         parts.into_iter().flat_map(|part| part.join().unwrap()).collect()
     });
     let max_run = cells.iter().map(|c| c.run).max().unwrap_or(RUN);
+    // Cells with the same authority run, delay, channel and length share one wire delivery pass.
+    let mut way_by_key: std::collections::BTreeMap<(usize, usize, Channel, usize), usize> = std::collections::BTreeMap::new();
+    let mut unique_ways: Vec<(&Cell, usize)> = Vec::new();
+    let mut cell_way: Vec<usize> = Vec::with_capacity(cells.len());
+    for (cell, &aid) in cells.iter().zip(&cell_auth) {
+        let key = (aid, cell.delay, cell.channel, cell.run);
+        let idx = match way_by_key.get(&key) {
+            Some(&i) => i,
+            None => {
+                let i = unique_ways.len();
+                way_by_key.insert(key, i);
+                unique_ways.push((cell, aid));
+                i
+            }
+        };
+        cell_way.push(idx);
+    }
+    let way_chunk = unique_ways.len().div_ceil(nthreads).max(1);
+    let ways: Vec<WayRun> = std::thread::scope(|scope| {
+        let auths = &auths;
+        let parts: Vec<_> = unique_ways
+            .chunks(way_chunk)
+            .map(|part| {
+                scope.spawn(move || {
+                    let mut way = RecordWay::new(max_run, PUBLISH);
+                    part.iter().map(|&(cell, aid)| build_way(cell, &auths[aid].history, &mut way)).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        parts.into_iter().flat_map(|part| part.join().unwrap()).collect()
+    });
     let chunk = cells.len().div_ceil(nthreads).max(1);
     std::thread::scope(|scope| {
         let auths = &auths;
+        let ways = &ways;
         let parts: Vec<_> = cells
             .chunks(chunk)
             .zip(cell_auth.chunks(chunk))
-            .map(|(part, auth_ids)| {
+            .zip(cell_way.chunks(chunk))
+            .map(|((part, auth_ids), way_ids)| {
                 scope.spawn(move || {
                     let (world, mut collision) = floor();
-                    let mut way = RecordWay::new(max_run, PUBLISH);
                     let mut scratch = FrameScratch::default();
                     let mut pending = Vec::new();
                     part.iter()
                         .zip(auth_ids)
-                        .map(|(c, &aid)| play_with(c, &auths[aid], tuning, m, world, &mut collision, &mut way, &mut scratch, &mut pending, false))
+                        .zip(way_ids)
+                        .map(|((c, &aid), &wid)| play_with(c, &auths[aid], &ways[wid], tuning, m, world, &mut collision, &mut scratch, &mut pending, false))
                         .collect::<Vec<_>>()
                 })
             })
