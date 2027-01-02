@@ -35,7 +35,7 @@ failure or if no tests run for a selection.
 Use `bash build/ci/quick.sh` after an edit for the pre-push checks, a partial
 check of what the branch changes: it shares its build with `focus.py` and prints
 each step with its time. The full workspace suite is
-optional, as CI runs it: `cargo test --locked` from `rust/`. A test name alone still makes Cargo
+optional: code pull requests run it on Linux. To run it yourself, use `cargo test --locked` from `rust/`. A test name alone still makes Cargo
 build unrelated test binaries.
 
 To launch the game with an extracted map, run the following from the repository root.
