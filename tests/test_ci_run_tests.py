@@ -81,6 +81,8 @@ else:
 PROGRAM = r'''
 here = os.path.dirname(os.path.abspath(__file__))
 if "--list" in sys.argv:
+    if case == "no-list" and os.path.basename(__file__) == "b":
+        sys.exit(17)
     if "--ignored" in sys.argv:
         print("three: test" if case == "unlisted" else "two: test")
     else:
@@ -289,11 +291,23 @@ class RunnerTests(unittest.TestCase):
 
     def test_a_share_still_checks_the_whole_selection(self):
         for share in ("1/2", "2/2"):
-            for case, says in (("omit", "b"), ("parts-none", "1 in none ['m::more']")):
-                code, output, ran, _ = self.run_case(case, "--share", share, times=self.PARTS)
+            for case, says in (("omit", "b"), ("parts-none", "1 in none ['m::more']"),
+                               ("no-list", "p test b: could not list its tests (exit 17"),
+                               ("unlisted", "p test b: lists as ignored tests it does not list: ['three']")):
+                times = self.PARTS if case.startswith("parts") else None
+                code, output, ran, _ = self.run_case(case, "--share", share, times=times)
                 self.assertEqual(code, 1, output)
                 self.assertIn(says, output)
                 self.assertEqual(ran, [])
+
+    def test_a_share_needs_the_times_file_and_real_numbers_in_it(self):
+        for extra, times, says in ((("--times", "absent.json"), None, "which is not there"),
+                                   ((), {"seconds": {"p test a": float("nan")}}, "no usable seconds for p test a"),
+                                   ((), {"seconds": {"p test a": -1}}, "no usable seconds for p test a"),
+                                   ((), {"seconds": {"p test a": "9"}}, "no usable seconds for p test a")):
+            code, output, ran, _ = self.run_case("good", "--share", "1/2", *extra, times=times)
+            self.assertEqual((code, ran), (1, []), output)
+            self.assertIn(says, output)
 
     def test_a_share_that_is_none_or_holds_nothing_fails(self):
         for share in ("0/2", "3/2", "1", "a/b"):

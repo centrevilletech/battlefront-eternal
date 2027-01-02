@@ -45,6 +45,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import fnmatch
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -296,6 +297,11 @@ class Program:
             self.problem(f"could not list its tests: {error}")
             return
         if self.everything is not None and self.ignored is not None:
+            everything, ignored = set(self.everything), set(self.ignored)
+            if len(everything) != len(self.everything) or len(ignored) != len(self.ignored):
+                self.problem("lists a test twice")
+            if not ignored <= everything:
+                self.problem(f"lists as ignored tests it does not list: {sorted(ignored - everything)[:5]}")
             runnable = len(set(self.everything) - set(self.ignored))
             self.threads = max(1, min(test_threads, runnable))
 
@@ -371,10 +377,6 @@ class Program:
                 self.problem("its tests were not listed")
             return
         self.tests = [(name, name in set(ignored)) for name in everything]
-        if len(set(everything)) != len(everything) or len(set(ignored)) != len(ignored):
-            self.problem("lists a test twice")
-        if not set(ignored) <= set(everything):
-            self.problem(f"lists as ignored tests it does not list: {sorted(set(ignored) - set(everything))[:5]}")
         ran = self.counts["passed"] + self.counts["failed"] + self.counts["ignored"]
         filtered = len(self.whole) - len(everything) if self.whole is not None else 0
         if (ran != len(everything) or self.counts["ignored"] != len(ignored) or self.counts["filtered"] != filtered
@@ -770,6 +772,17 @@ def share_of(text):
     return int(match[1]), int(match[2])
 
 
+def check_times(path, seconds):
+    """Every share must divide alike, so a division needs the times file itself and real numbers in it:
+    a file missing on one machine, or a number that has no order, would divide otherwise unnoticed."""
+    if not path.is_file():
+        raise Failure(f"the shares are divided by {path}, which is not there")
+    wrong = sorted(label for label, value in seconds.items()
+                   if type(value) not in (int, float) or not math.isfinite(value) or value < 0)
+    if wrong:
+        raise Failure(f"{path.name} gives no usable seconds for {', '.join(wrong[:5])}")
+
+
 def divide(programs, count, seconds, timed):
     """The programs in `count` shares of about the same work: the most work first, each to the share
     with the least so far. Only names and the times file decide, so each job divides them alike. A
@@ -838,6 +851,8 @@ def main():
     signal.signal(signal.SIGTERM, stop)
 
     try:
+        if options.share:
+            check_times(options.times, seconds)
         metadata = cargo_metadata(cargo_args)
         expected, doc_libraries = expected_programs(metadata, cargo_args)
         _, targets = without_targets(cargo_args)
@@ -878,6 +893,9 @@ def main():
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         list(pool.map(lambda program: program.prepare(threads_of.get(program.label, test_threads)), programs))
     problems = check_parts(programs)
+    if options.share:
+        # Another share's program is not run here, so what is wrong with its list is told now.
+        problems += [f"{program.label}: {problem}" for program in programs for problem in program.problems]
     if problems:
         for problem in problems:
             print(f"error: {problem}")

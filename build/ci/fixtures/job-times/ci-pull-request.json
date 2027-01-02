@@ -516,9 +516,9 @@
     {
      "name": "Restore compiled dependencies",
      "status": "completed",
-     "conclusion": "success",
+     "conclusion": "skipped",
      "started_at": "2027-01-01T15:01:48Z",
-     "completed_at": "2027-01-01T15:02:05Z"
+     "completed_at": "2027-01-01T15:01:48Z"
     },
     {
      "name": "Build and test Windows native crates",
