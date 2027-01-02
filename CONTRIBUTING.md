@@ -44,8 +44,7 @@ Commands below match `.github/workflows/ci.yml` and [docs/development.md](docs/d
     python3-numpy python3-fonttools python3-pil
   ```
   The packages after `build-essential pkg-config` are the list CI's Linux job installs; those two are what a minimal Ubuntu needs beyond the hosted runner's image. For software-OpenGL renderer smoke checks (`tools/renderer-smoke-native.py`), also install the Mesa, X11/Wayland and `xvfb` packages listed in the `renderer-smoke-native` job of `.github/workflows/ci.yml`. Controllers need no extra library: the client finds them through `/dev/input` (the workspace patches out `libudev`, see `rust/libudev-none`), so your user must be able to read the pad's `/dev/input/event*` device, as on any desktop distribution.
-- **Windows (x86_64 MSVC):**
-  Install Visual Studio Build Tools with the "Desktop development with C++" workload (for the `x86_64-pc-windows-msvc` target), Git for Windows (which provides Git Bash for running `build/ci/windows.sh`), `rustup` and Python 3.
+- **Windows:** use **WSL2** with Ubuntu and follow the Linux steps above: the quick check and the policy checks' own tests need a Linux shell, and are not yet known to work in Git Bash or PowerShell. To build and run the Windows game itself, install Visual Studio Build Tools with the "Desktop development with C++" workload (for the `x86_64-pc-windows-msvc` target), Git for Windows (its Git Bash runs `build/ci/windows.sh`), `rustup` and Python 3.
 - **macOS (Apple silicon, `aarch64-apple-darwin`):**
   Install Xcode Command Line Tools (`xcode-select --install`), `rustup` and Python 3. The window uses the system OpenGL 4.1 core profile and sound uses CoreAudio; no extra system libraries are required.
 
@@ -54,9 +53,6 @@ Commands below match `.github/workflows/ci.yml` and [docs/development.md](docs/d
 ```bash
 git clone https://github.com/centrevilletech/battlefront-eternal.git
 cd battlefront-eternal
-
-# The one check to run before you push (see the fast loop below)
-bash build/ci/quick.sh
 
 # Optional: the client and the dedicated server as the release workflow builds them
 cargo build --manifest-path rust/Cargo.toml --release --locked --bin bfe-client --bin bfeserver
@@ -71,18 +67,28 @@ cargo build --manifest-path rust/Cargo.toml --release --locked --bin bfe-client 
 
 ### The fast loop while you work
 
+The quick check tests what your branch changes, so on a fresh clone it has nothing to do and says so. Make your edit first, then run it.
+
 1. **While editing:** run the one test you care about with `build/ci/focus.py` ([docs/development.md](docs/development.md)).
    ```bash
    python3 build/ci/focus.py --lib sim configured_limits_override_provisional_defaults
    ```
-2. **Before pushing:** `bash build/ci/quick.sh`. It runs, one after another, the checks CI runs first: the repository policy, the generated files, Clippy and the two budgets over the crates your change can affect, the tests of the crates you changed, and the Python tests when a Python file changed. Each step prints its time as it runs. It shares its build with `focus.py` and plain `cargo`, so the second run is fast. On a machine with many cores and plenty of memory, `bash build/ci/quick.sh --parallel` builds the budgets beside the tests in a target folder of their own.
+2. **Before pushing:** `bash build/ci/quick.sh`. It runs, one after another, the checks CI runs first: the repository policy, the generated files, Clippy and the two budgets over the crates your change can affect, the tests of the crates you changed and of the crates that read a file you changed, and the Python tests when a Python file changed. A change to the menus or a language also runs the layout and translation tests. A file it cannot place (or a `Cargo.toml`) makes it test every crate, and it says which file. Each step prints its time as it runs. It shares its build with `focus.py` and plain `cargo`, so the second run is fast. It is a partial check: passing it means the first checks passed, and CI runs the rest. On a machine with many cores and plenty of memory, `bash build/ci/quick.sh --parallel` builds the budgets beside the tests in a target folder of their own.
 3. **Optional, the full suite:** the same tests as `cargo test --workspace`, several programs at a time. CI runs it for you.
    ```bash
    python3 build/ci/run-tests.py --doc -- --workspace --locked --manifest-path rust/Cargo.toml
    ```
 4. **Optional, release builds:** only when you need the release program itself, for example to measure speed.
 
-**What CI runs on a pull request.** Linux x86_64 and Windows x86_64 run the full test suite, and Linux also the lint, budget and determinism checks. Linux ARM64 runs the cross-architecture determinism gate and starts a release build of the client; its full suite runs after a merge to `main`. macOS runs the full suite on pull requests from forks; the project's own branches are checked on a project Mac. You do not need to run the full suite yourself or repeat it each time `main` moves.
+**What CI runs on a pull request.** You do not need to run the full suite yourself or repeat it each time `main` moves.
+
+| Where | On a pull request |
+| --- | --- |
+| Linux x86_64 | The tests of every crate, Clippy, the budgets and the determinism checks |
+| Windows x86_64 | The tests of 26 of the 42 crates (the simulation's run on Linux) |
+| macOS (Apple silicon) | The tests of 39 of the 42 crates, on pull requests from forks; the project's own branches are checked on a project Mac |
+| Linux ARM64 | The cross-architecture determinism gate and a start of the client; the full suite after a merge to `main` |
+| A change of documentation only | The repository policy only |
 
 Update your branch from `main` when there is a conflict or a reviewer asks, not each time `main` moves.
 

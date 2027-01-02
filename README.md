@@ -530,8 +530,9 @@ cargo run --release --locked -p bfe-client # builds and starts the game
 cargo build --release --locked -p bfe-server  # the dedicated server, bfeserver
 ```
 
-To change the code, start with [CONTRIBUTING.md](CONTRIBUTING.md): its quick
-check (`bash build/ci/quick.sh`) tests what a change affects in minutes, where
+To change the code, start with [CONTRIBUTING.md](CONTRIBUTING.md): after an
+edit, its quick check (`bash build/ci/quick.sh`) tests the crates the change
+touches in minutes, a partial check before CI runs the rest, where
 `cargo test --locked` runs every test and takes much longer.
 
 On first launch a source build finds the games as the packaged app does and

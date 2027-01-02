@@ -32,8 +32,9 @@ order, for example `python3 build/ci/focus.py --lib sim wire:: --test bfe-client
 The command reports build and test times separately and stops on the first
 failure or if no tests run for a selection.
 
-Use `bash build/ci/quick.sh` for the pre-push checks: it shares its build with
-`focus.py` and prints each step with its time. The full workspace suite is
+Use `bash build/ci/quick.sh` after an edit for the pre-push checks, a partial
+check of what the branch changes: it shares its build with `focus.py` and prints
+each step with its time. The full workspace suite is
 optional, as CI runs it: `cargo test --locked` from `rust/`. A test name alone still makes Cargo
 build unrelated test binaries.
 
