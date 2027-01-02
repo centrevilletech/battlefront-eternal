@@ -496,31 +496,6 @@ jobs:
           cargo build --release --locked --target x86_64-pc-windows-msvc --bin bfe-client --bin bfeserver
           echo "has_server=true" >> "$GITHUB_OUTPUT"
 
-      - name: Install pinned NSIS (3.11)
-        id: nsis
-        shell: bash
-        run: |
-          NSIS_VERSION="3.11"
-          choco install nsis.install --version="${NSIS_VERSION}" -y --no-progress || choco install nsis -y --no-progress || true
-          MAKENSIS_PATH=""
-          for dir in "C:/Program Files (x86)/NSIS" "C:/Program Files/NSIS" "C:/ProgramData/chocolatey/lib/nsis.install/tools" "C:/ProgramData/chocolatey/bin"; do
-            if [ -f "$dir/makensis.exe" ]; then
-              echo "$dir" >> "$GITHUB_PATH"
-              MAKENSIS_PATH="$dir/makensis.exe"
-              break
-            fi
-          done
-          if [ -z "$MAKENSIS_PATH" ]; then
-            curl -fsSL "https://downloads.sourceforge.net/project/nsis/NSIS%203/${NSIS_VERSION}/nsis-${NSIS_VERSION}.zip" -o nsis.zip
-            7z x -y -o"C:/nsis" nsis.zip >/dev/null
-            NSIS_DIR="C:/nsis/nsis-${NSIS_VERSION}"
-            echo "$NSIS_DIR" >> "$GITHUB_PATH"
-            MAKENSIS_PATH="$NSIS_DIR/makensis.exe"
-          fi
-          [ -f "$MAKENSIS_PATH" ] || { echo "Failed to install makensis.exe"; exit 1; }
-          echo "makensis=${MAKENSIS_PATH}" >> "$GITHUB_OUTPUT"
-          echo "Using makensis at ${MAKENSIS_PATH}"
-
       - name: Cache toolchain downloads (win-x64)
         uses: actions/cache@v6
         with:
@@ -529,6 +504,10 @@ jobs:
 
       - name: Fetch pinned content preparation toolchain (win-x64)
         run: python build/native/fetch-toolchain.py win x64
+
+      - name: Fetch the pinned NSIS, checked against its digest
+        id: nsis
+        run: python build/native/fetch-toolchain.py nsis
 
       - name: Stage unpacked tree, NSIS installer, and update payload
         shell: bash

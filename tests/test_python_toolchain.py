@@ -1,5 +1,6 @@
 """What gets shipped from the standalone interpreter, on fresh and cached builds."""
 import importlib.util
+import io
 from pathlib import Path
 import tempfile
 import unittest
@@ -30,6 +31,16 @@ class PythonToolchainTests(unittest.TestCase):
                 self.assertEqual(command, str(Path('host/python')))
                 self.assertEqual(args[:3], ['-m', 'pip', 'install'])
                 self.assertTrue(Path(args[args.index('--target') + 1]).is_relative_to('target/python'))
+
+    def test_an_nsis_that_is_not_the_pinned_file_is_never_unpacked(self):
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(fetch, 'ROOT', Path(temporary)), \
+                mock.patch.object(fetch, 'CACHE', Path(temporary) / 'cache'), \
+                mock.patch.object(fetch, 'unpack') as unpack, \
+                mock.patch.object(fetch.urllib.request, 'urlopen', return_value=io.BytesIO(b'something else')):
+            with self.assertRaises(fetch.DigestMismatch):
+                fetch.fetch_nsis()
+            unpack.assert_not_called()
+            self.assertEqual(list((Path(temporary) / 'cache').iterdir()), [])
 
     def test_pruning_and_staging_preserve_runtime_files(self):
         for windows in (True, False):

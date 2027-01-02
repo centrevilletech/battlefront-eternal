@@ -559,6 +559,16 @@ jobs:
           export PATH="$PWD/toolchain/win-x64/bin:$PATH"
           toolchain/win-x64/python/python.exe -B build/ci/python-tests.py
 
+      - name: An installer of a stand-in tree, built by the pinned NSIS a release uses
+        shell: bash
+        run: |
+          python build/native/fetch-toolchain.py nsis
+          mkdir -p "$RUNNER_TEMP/tree/resources"
+          echo stand-in > "$RUNNER_TEMP/tree/bfe-client.exe"
+          echo '{}' > "$RUNNER_TEMP/tree/resources/bfe-tree.json"
+          python build/native/package-windows.py --staged-dir "$RUNNER_TEMP/tree" --version 0.0.0-check \
+            --out-dir "$RUNNER_TEMP/installer" --makensis "$(ls toolchain/nsis/*/makensis.exe)"
+
   # A mark that every job above passed for this tree (the files, not the commit): an artifact named
   # ci-pass-<tree>. The release workflow looks for it and skips its own run of the same tests when a
   # run of this workflow from a branch of this repository left it (release.yml, job tested). It

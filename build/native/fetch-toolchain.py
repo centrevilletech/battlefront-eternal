@@ -6,6 +6,7 @@ Used by the release workflow to populate `toolchain/<os>-<arch>` before
 
 Usage:
   python3 build/native/fetch-toolchain.py [linux|mac|win] [x64|arm64] ...
+  python3 build/native/fetch-toolchain.py nsis    (the program that builds the Windows installer)
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ CACHE = ROOT / "toolchain" / ".downloads"
 
 PYTHON = {"version": "3.13.16", "release": "20261009"}
 KTX = "4.4.2"
+NSIS = "3.11"
 # FFmpeg is the project's own build (build/toolchain/ffmpeg.py: LGPL, libopus and libsoxr only),
 # published by .github/workflows/toolchain.yml as the release ffmpeg.json names, one archive per
 # target, whose checksums `ffmpeg.py pin` writes into ffmpeg.json once the release exists.
@@ -93,7 +95,8 @@ TARGETS = {
 
 # Every download is checked against a digest written here, as its publisher states it
 # (python-build-standalone's SHA256SUMS, the digest GitHub lists for each KTX-Software file,
-# the toolchain release's SHA256SUMS through ffmpeg.json), and the Python packages against
+# the toolchain release's SHA256SUMS through ffmpeg.json, Chocolatey's verification record for
+# the NSIS archive, which SourceForge lists without one), and the Python packages against
 # the hashes in toolchain-requirements.txt (Linux, Windows) and
 # macos/toolchain-requirements.txt, so a build ships the same files until someone changes a
 # pin on purpose; a Mac build's files are also signed with the developer's certificate. A new
@@ -103,7 +106,9 @@ MAC_REQUIREMENTS = Path(__file__).resolve().parent / "macos" / "toolchain-requir
 PYTHON_ARCHIVE = "https://github.com/astral-sh/python-build-standalone/releases/download/20261009/cpython-3.13.16%2B20261009-{}-install_only_stripped.tar.gz"
 MAC_PYTHON_ARCHIVE = PYTHON_ARCHIVE.replace("{}", "{}-apple-darwin")
 KTX_FILE = f"https://github.com/KhronosGroup/KTX-Software/releases/download/v{KTX}/KTX-Software-{KTX}-{{}}"
+NSIS_FILE = f"https://downloads.sourceforge.net/project/nsis/NSIS%203/{NSIS}/nsis-{NSIS}.zip"
 SHA256 = {
+    NSIS_FILE: "c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1",
     MAC_PYTHON_ARCHIVE.format("aarch64"): "11785155d0f70e634178219c20925d8f20be00a3da4684fc4f5019dd15602ef7",
     MAC_PYTHON_ARCHIVE.format("x86_64"): "bd085c51e960f00ee33b630e2b13ac90fe90cdc3da25a0f0bc0719b1294920bf",
     PYTHON_ARCHIVE.format("x86_64-unknown-linux-gnu"): "24801ea31c7d406d559a17e2226325c723d50c56900b9c0da7b62adaae2affc9",
@@ -401,7 +406,26 @@ def fetch_target(key: str) -> None:
     print(f"toolchain {key} ready in {out.relative_to(ROOT)}")
 
 
+def fetch_nsis() -> Path:
+    """Unpack the pinned NSIS into toolchain/nsis and return its makensis.exe."""
+    out = ROOT / "toolchain" / "nsis"
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir(parents=True)
+    unpack(download(NSIS_FILE, require_digest=True), out)
+    makensis = out / f"nsis-{NSIS}" / "makensis.exe"
+    if not makensis.is_file():
+        raise RuntimeError(f"NSIS {NSIS} unpacked without {makensis}")
+    print(f"NSIS {NSIS} ready in {makensis.parent.relative_to(ROOT)}")
+    return makensis
+
+
 def main() -> None:
+    if sys.argv[1:] == ["nsis"]:
+        makensis = fetch_nsis()
+        if os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                output.write(f"makensis={makensis.as_posix()}\n")
+        return
     default_os, default_arch = host_key()
     args = list(sys.argv[1:])
     os_name = args.pop(0) if (args and args[0] in ("linux", "mac", "win")) else default_os
