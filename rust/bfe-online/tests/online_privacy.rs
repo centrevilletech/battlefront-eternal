@@ -8,17 +8,23 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, UdpSocket};
 use std::time::Duration;
 
+/// One port held for both UDP and TCP. Windows reserves ports in blocks of a hundred or so, other
+/// blocks for each protocol, and hands out free ones in order: every port asked for in a row can lie
+/// in one such block, so the ports tried are far apart.
+fn port_for_both() -> (UdpSocket, TcpListener) {
+    (0..200)
+        .find_map(|i| {
+            let port = 20_000 + ((std::process::id() % 40_000 + i * 977) % 40_000) as u16;
+            let udp = UdpSocket::bind(("127.0.0.1", port)).ok()?;
+            let tcp = TcpListener::bind(("127.0.0.1", port)).ok()?;
+            Some((udp, tcp))
+        })
+        .expect("a port free for both TCP and UDP")
+}
+
 #[test]
 fn live_privacy_changes_clear_old_readings_and_gate_directory_connections() {
-    // Windows can reserve a port for one protocol and hand it out for the
-    // other, so take the first port that is free for both.
-    let (backend, udp) = (0..50)
-        .find_map(|_| {
-            let backend = TcpListener::bind("127.0.0.1:0").ok()?;
-            let udp = UdpSocket::bind(backend.local_addr().ok()?).ok()?;
-            Some((backend, udp))
-        })
-        .expect("a port free for both TCP and UDP");
+    let (udp, backend) = port_for_both();
     backend.set_nonblocking(true).unwrap();
     let directory = TcpListener::bind("127.0.0.1:0").unwrap();
     let client = MasterClient::new(

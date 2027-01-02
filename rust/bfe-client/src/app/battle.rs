@@ -6422,6 +6422,20 @@ mod tests {
         }
     }
 
+    /// One port held for both UDP and TCP. Windows reserves ports in blocks of a hundred or so, other
+    /// blocks for each protocol, and hands out free ones in order: every port asked for in a row can lie
+    /// in one such block, so the ports tried are far apart.
+    pub(super) fn port_for_both() -> (std::net::UdpSocket, std::net::TcpListener) {
+        (0..200)
+            .find_map(|i| {
+                let port = 20_000 + ((std::process::id() % 40_000 + i * 977) % 40_000) as u16;
+                let udp = std::net::UdpSocket::bind(("127.0.0.1", port)).ok()?;
+                let tcp = std::net::TcpListener::bind(("127.0.0.1", port)).ok()?;
+                Some((udp, tcp))
+            })
+            .expect("a port free for both TCP and UDP")
+    }
+
     #[test]
     #[ignore = "run in its own process by a_direct_only_server_behind_a_closed_port_is_joined_through_the_directory"]
     fn closed_port_join() {
@@ -6433,12 +6447,7 @@ mod tests {
             "content".into(), "fingerprint".into()).unwrap();
         let port = game.port();
         // The router takes TCP connections only in the second case.
-        // Windows reserves some TCP ports, so look for a port that is free for both.
-        let (shut, tcp) = (0..50).find_map(|_| {
-            let udp = std::net::UdpSocket::bind("127.0.0.1:0").ok()?;
-            let tcp = std::net::TcpListener::bind(udp.local_addr().ok()?).ok()?;
-            Some((udp, tcp))
-        }).unwrap();
+        let (shut, tcp) = port_for_both();
         let row = serde_json::json!({"id": id, "name": "Behind a router", "relayPolicy": "never",
             "endpoints": [{"address": "127.0.0.1", "port": shut.local_addr().unwrap().port(), "transport": "udp"}],
             "protocol": contract::PROTOCOL, "simulation": contract::SIMULATION, "content": "content",
@@ -7276,8 +7285,12 @@ mod family_tests {
 
     // Serves one body to every connection and counts the connections.
     fn info_server(body: String) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        info_server_on(std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap(), body)
+    }
+
+    fn info_server_on(listener: std::net::TcpListener, body: String)
+        -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let count = asked.clone();
@@ -7329,15 +7342,16 @@ mod family_tests {
             (r#","rotation":[{"family":"swbf1","map":"swbf2/tat2"}]"#, false)] {
             // The accepted reply has a working game port too. A TCP-only
             // fixture would correctly fall through to the next address.
-            // Windows can reserve the UDP port of a free TCP one: take another.
-            let (first, game) = (0..20).find_map(|_| {
-                let (first, _) = info_server(reply(refusing));
-                if !sits_out { return Some((first, None)); }
-                let (host, port) = first.rsplit_once(':')?;
-                let game = bfe_server::udp_server::UdpGameServer::bind(port.parse().ok()?, Some(host),
-                    identity.clone(), 8, 8, 100_000, "c".into(), String::new()).ok()?;
-                Some((first, Some(game)))
-            }).expect("a port free for both TCP and UDP");
+            let (first, game) = if sits_out {
+                let (udp, tcp) = super::tests::port_for_both();
+                let port = udp.local_addr().unwrap().port();
+                drop(udp);
+                let game = bfe_server::udp_server::UdpGameServer::bind(port, Some("127.0.0.1"),
+                    identity.clone(), 8, 8, 100_000, "c".into(), String::new()).unwrap();
+                (info_server_on(tcp, reply(refusing)).0, Some(game))
+            } else {
+                (info_server(reply(refusing)).0, None)
+            };
             let (second, asked) = info_server(reply(""));
             let (host, port) = first.rsplit_once(':').unwrap();
             let responder = game.map(|mut game| {
