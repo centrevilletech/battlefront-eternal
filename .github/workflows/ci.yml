@@ -43,7 +43,7 @@ env:
 
 jobs:
   # The workspace tests, in two parts side by side that select the same crates (build/ci/linux.sh):
-  # the libraries' unit tests and doc tests, and the programs' and integration tests. The lint and
+  # the libraries' unit tests, and the programs', integration and doc tests. The lint and
   # policy steps of the same script run beside them in linux-lint and linux-determinism: together
   # they were a 30 minute job.
   linux:

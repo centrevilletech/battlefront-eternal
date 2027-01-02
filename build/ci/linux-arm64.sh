@@ -9,9 +9,9 @@
 #
 # gate runs the determinism gate alone (pull requests); all (the default) runs everything. On main
 # the workspace tests run as two jobs side by side, as build/ci/linux.sh does (the same crates in
-# both, so every crate is built with the same features): units is the gate, the libraries' unit
-# tests and doc tests; programs the programs' unit tests, the integration tests, the examples'
-# build and the script runtime's tests in release.
+# both, so every crate is built with the same features): units is the gate and the libraries'
+# unit tests; programs the programs' unit tests, the integration tests, the doc tests, the
+# examples' build and the script runtime's tests in release.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -49,14 +49,14 @@ fi
 # (build/ci/run-tests.py).
 tests_status=0
 if wants units; then
-  echo "==> Running workspace library unit tests and doc tests on $(uname -m) (RUST_BACKTRACE=1, --nocapture)"
-  RUST_BACKTRACE=1 python3 build/ci/run-tests.py --doc -- --manifest-path "${manifest}" --locked \
+  echo "==> Running workspace library unit tests on $(uname -m) (RUST_BACKTRACE=1, --nocapture)"
+  RUST_BACKTRACE=1 python3 build/ci/run-tests.py -- --manifest-path "${manifest}" --locked \
     --workspace --lib -- --nocapture || tests_status=$?
 fi
 
 if wants programs; then
-  echo "==> Running workspace program and integration tests on $(uname -m) (RUST_BACKTRACE=1, --nocapture)"
-  RUST_BACKTRACE=1 python3 build/ci/run-tests.py -- --manifest-path "${manifest}" --locked \
+  echo "==> Running workspace program, integration and doc tests on $(uname -m) (RUST_BACKTRACE=1, --nocapture)"
+  RUST_BACKTRACE=1 python3 build/ci/run-tests.py --doc -- --manifest-path "${manifest}" --locked \
     --workspace --bins --test '*' -- --nocapture || tests_status=$?
   # Built as cargo test builds them (it runs none), with the test profile.
   cargo build --manifest-path "${manifest}" --locked --workspace --profile test --examples || tests_status=$?

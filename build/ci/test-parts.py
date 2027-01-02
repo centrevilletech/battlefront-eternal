@@ -10,11 +10,11 @@ same packages, so cargo resolves the same features for every crate in both (spli
 resolves features over the crates it is given, and about 40 dependencies, sim among them, would be
 built with other features than before).
 
-  units      the libraries' unit tests (--lib) and the doc tests (--doc)
-             (windows.sh runs the doc tests in its other part, where the libraries are built)
-  programs   the programs' unit tests (--bins) and the integration tests (--test '*'), and the
-             examples built as cargo test builds them (cargo build --profile test --examples,
-             which cargo test's own example builds are)
+  units      the libraries' unit tests (--lib)
+  programs   the programs' unit tests (--bins), the integration tests (--test '*') and the doc tests
+             (--doc), which link the libraries as they are built for the programs, and the examples
+             built as cargo test builds them (cargo build --profile test --examples, which cargo
+             test's own example builds are)
 
 The check reads the targets of the workspace's packages (cargo metadata; it builds nothing) and fails
 unless every target that a plain cargo test tests or builds is in exactly one part: a test target,
@@ -49,7 +49,7 @@ def covered(target):
     if kinds & {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}:
         if not tested:
             return None, "is a library with test = false"
-        return ["units"] + (["units:doc"] if target.get("doctest", True) else []), ""
+        return ["units"] + (["programs:doc"] if target.get("doctest", True) else []), ""
     if "bin" in kinds:
         return (["programs"], "") if tested else (None, "is a program with test = false")
     if "test" in kinds:

@@ -9,9 +9,10 @@
 #   clippy          formatting, repository policy, clippy and its budget
 #   determinism     the determinism budget, the script runtime's tests in release, the server's start
 #                   and test gate, and the Python tests (beside the cargo steps, in the background)
-#   tests-units     the workspace crates' library unit tests and doc tests
-#   tests-programs  their programs' unit tests, integration tests and examples, and the audio
-#                   null-device test
+#   tests-units     the workspace crates' library unit tests
+#   tests-programs  their programs' unit tests, integration tests, doc tests (they link the
+#                   libraries as the programs do, which the other part would build for them
+#                   alone) and examples, and the audio null-device test
 # The two test parts select the same crates, so cargo builds every crate with the same features in
 # both; build/ci/test-parts.py checks that they are together the whole cargo test. tests runs both
 # in one. lint is clippy then determinism. With no argument (or all) every part runs, one after the
@@ -215,15 +216,15 @@ run_tests=(env "BFE_FAIR_PLAY_CASES=${BFE_FAIR_PLAY_CASES:-1000000}" "BFE_INPUT_
 if wants tests-units; then
   echo "==> Step 3a: the two test parts are together the whole cargo test"
   python3 build/ci/test-parts.py check
-  echo "==> Step 3b: library unit tests and doc tests across native workspace crates"
-  "${run_tests[@]}" --doc -- --manifest-path "${manifest}" --locked "${test_pkg_args[@]}" --lib
+  echo "==> Step 3b: library unit tests across native workspace crates"
+  "${run_tests[@]}" -- --manifest-path "${manifest}" --locked "${test_pkg_args[@]}" --lib
 fi
 
 if wants tests-programs; then
-  echo "==> Step 3c: program unit tests, integration tests and examples across native workspace crates"
+  echo "==> Step 3c: program unit tests, integration tests, doc tests and examples across native workspace crates"
   # The examples are built as cargo test builds them (it runs none), even after a failed test.
   tests_status=0
-  "${run_tests[@]}" -- --manifest-path "${manifest}" --locked "${test_pkg_args[@]}" --bins --test '*' ||
+  "${run_tests[@]}" --doc -- --manifest-path "${manifest}" --locked "${test_pkg_args[@]}" --bins --test '*' ||
     tests_status=$?
   cargo build --manifest-path "${manifest}" --locked "${test_pkg_args[@]}" --profile test --examples
   if [[ "${tests_status}" -ne 0 ]]; then
