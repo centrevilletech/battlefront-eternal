@@ -4,12 +4,14 @@
 # startup smoke, and the Python tests of the preparation and packaging tools.
 #
 #   bash build/ci/linux.sh [all|lint|clippy|determinism|tests|tests-units|tests-programs]
+#   bash build/ci/linux.sh tests-units I/N
 #
 # CI runs the parts as jobs side by side (together they were a 30 minute job):
 #   clippy          formatting, repository policy, clippy and its budget
 #   determinism     the determinism budget, the script runtime's tests in release, the server's start
 #                   and test gate, and the Python tests (beside the cargo steps, in the background)
-#   tests-units     the workspace crates' library unit tests
+#   tests-units     the workspace crates' library unit tests; I/N builds them all and runs one of
+#                   N shares of them (build/ci/run-tests.py --share), which CI runs side by side
 #   tests-programs  their programs' unit tests, integration tests, doc tests (they link the
 #                   libraries as the programs do, which the other part would build for them
 #                   alone) and examples, and the audio null-device test
@@ -29,6 +31,11 @@ case "${part}" in
   all | lint | clippy | determinism | tests | tests-units | tests-programs) ;;
   *) echo "usage: build/ci/linux.sh [all|lint|clippy|determinism|tests|tests-units|tests-programs]" >&2; exit 2 ;;
 esac
+share=()
+if [[ $# -gt 1 ]]; then
+  [[ "${part}" == tests-units ]] || { echo "error: only tests-units runs in shares" >&2; exit 2; }
+  share=(--share "$2")
+fi
 wants() {
   case "${part}" in
     all) return 0 ;;
@@ -217,7 +224,7 @@ if wants tests-units; then
   echo "==> Step 3a: the two test parts are together the whole cargo test"
   python3 build/ci/test-parts.py check
   echo "==> Step 3b: library unit tests across native workspace crates"
-  "${run_tests[@]}" -- --manifest-path "${manifest}" --locked "${test_pkg_args[@]}" --lib
+  "${run_tests[@]}" "${share[@]}" -- --manifest-path "${manifest}" --locked "${test_pkg_args[@]}" --lib
 fi
 
 if wants tests-programs; then

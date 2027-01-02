@@ -1,5 +1,5 @@
 {
- "total_count": 21,
+ "total_count": 24,
  "jobs": [
   {
    "name": "Linux Native (arm64, units)",
@@ -402,7 +402,125 @@
    ]
   },
   {
-   "name": "Windows Native (x86_64 MSVC, units)",
+   "name": "Windows Native (x86_64 MSVC, units 1/2)",
+   "status": "in_progress",
+   "conclusion": null,
+   "created_at": "2027-01-01T17:02:12Z",
+   "started_at": "2027-01-01T17:02:36Z",
+   "completed_at": null,
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:02:37Z",
+     "completed_at": "2027-01-01T17:02:37Z"
+    },
+    {
+     "name": "Run actions/checkout@v7",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:02:37Z",
+     "completed_at": "2027-01-01T17:02:51Z"
+    },
+    {
+     "name": "Install Rust toolchain",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:02:51Z",
+     "completed_at": "2027-01-01T17:03:08Z"
+    },
+    {
+     "name": "Restore compiled dependencies",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:03:08Z",
+     "completed_at": "2027-01-01T17:03:25Z"
+    },
+    {
+     "name": "Build and test Windows native crates",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2027-01-01T17:03:25Z",
+     "completed_at": null
+    },
+    {
+     "name": "Save compiled dependencies",
+     "status": "pending",
+     "conclusion": null,
+     "started_at": null,
+     "completed_at": null
+    },
+    {
+     "name": "Post Run actions/checkout@v7",
+     "status": "pending",
+     "conclusion": null,
+     "started_at": null,
+     "completed_at": null
+    }
+   ]
+  },
+  {
+   "name": "Windows Native (x86_64 MSVC, units 2/2)",
+   "status": "in_progress",
+   "conclusion": null,
+   "created_at": "2027-01-01T17:02:12Z",
+   "started_at": "2027-01-01T17:02:36Z",
+   "completed_at": null,
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:02:37Z",
+     "completed_at": "2027-01-01T17:02:37Z"
+    },
+    {
+     "name": "Run actions/checkout@v7",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:02:37Z",
+     "completed_at": "2027-01-01T17:02:51Z"
+    },
+    {
+     "name": "Install Rust toolchain",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:02:51Z",
+     "completed_at": "2027-01-01T17:03:08Z"
+    },
+    {
+     "name": "Restore compiled dependencies",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T17:03:08Z",
+     "completed_at": "2027-01-01T17:03:25Z"
+    },
+    {
+     "name": "Build and test Windows native crates",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2027-01-01T17:03:25Z",
+     "completed_at": null
+    },
+    {
+     "name": "Save compiled dependencies",
+     "status": "pending",
+     "conclusion": null,
+     "started_at": null,
+     "completed_at": null
+    },
+    {
+     "name": "Post Run actions/checkout@v7",
+     "status": "pending",
+     "conclusion": null,
+     "started_at": null,
+     "completed_at": null
+    }
+   ]
+  },
+  {
+   "name": "Windows Native (x86_64 MSVC, script)",
    "status": "in_progress",
    "conclusion": null,
    "created_at": "2027-01-01T17:02:12Z",
@@ -818,7 +936,16 @@
    "steps": []
   },
   {
-   "name": "Linux Native (x86_64, units)",
+   "name": "Linux Native (x86_64, units 1/2)",
+   "status": "queued",
+   "conclusion": null,
+   "created_at": "2027-01-01T17:02:12Z",
+   "started_at": "2027-01-01T17:02:12Z",
+   "completed_at": null,
+   "steps": []
+  },
+  {
+   "name": "Linux Native (x86_64, units 2/2)",
    "status": "queued",
    "conclusion": null,
    "created_at": "2027-01-01T17:02:12Z",

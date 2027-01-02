@@ -10,7 +10,8 @@ same packages, so cargo resolves the same features for every crate in both (spli
 resolves features over the crates it is given, and about 40 dependencies, sim among them, would be
 built with other features than before).
 
-  units      the libraries' unit tests (--lib)
+  units      the libraries' unit tests (--lib); CI runs them in shares side by side, each of which
+             builds and checks them all (build/ci/run-tests.py --share)
   programs   the programs' unit tests (--bins), the integration tests (--test '*') and the doc tests
              (--doc), which link the libraries as they are built for the programs, and the examples
              built as cargo test builds them (cargo build --profile test --examples, which cargo

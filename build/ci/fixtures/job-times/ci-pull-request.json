@@ -1,8 +1,81 @@
 {
- "total_count": 18,
+ "total_count": 21,
  "jobs": [
   {
-   "name": "Linux Native (x86_64, units)",
+   "name": "Linux Native (x86_64, units 1/2)",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2027-01-01T15:00:31Z",
+   "started_at": "2027-01-01T15:00:34Z",
+   "completed_at": "2027-01-01T15:23:51Z",
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T15:00:35Z",
+     "completed_at": "2027-01-01T15:00:36Z"
+    },
+    {
+     "name": "Run actions/checkout@v7",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T15:00:36Z",
+     "completed_at": "2027-01-01T15:00:42Z"
+    },
+    {
+     "name": "Install Linux audio headers",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T15:00:42Z",
+     "completed_at": "2027-01-01T15:01:06Z"
+    },
+    {
+     "name": "Install Rust toolchain",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T15:01:06Z",
+     "completed_at": "2027-01-01T15:01:14Z"
+    },
+    {
+     "name": "Restore compiled dependencies",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T15:01:14Z",
+     "completed_at": "2027-01-01T15:01:36Z"
+    },
+    {
+     "name": "Run Linux native tests",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T15:01:36Z",
+     "completed_at": "2027-01-01T15:23:46Z"
+    },
+    {
+     "name": "Save compiled dependencies",
+     "status": "completed",
+     "conclusion": "skipped",
+     "started_at": "2027-01-01T15:23:47Z",
+     "completed_at": "2027-01-01T15:23:47Z"
+    },
+    {
+     "name": "Post Run actions/checkout@v7",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T15:23:47Z",
+     "completed_at": "2027-01-01T15:23:47Z"
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T15:23:47Z",
+     "completed_at": "2027-01-01T15:23:47Z"
+    }
+   ]
+  },
+  {
+   "name": "Linux Native (x86_64, units 2/2)",
    "status": "completed",
    "conclusion": "success",
    "created_at": "2027-01-01T15:00:31Z",
@@ -280,7 +353,139 @@
    ]
   },
   {
-   "name": "Windows Native (x86_64 MSVC, units)",
+   "name": "Windows Native (x86_64 MSVC, units 1/2)",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2027-01-01T15:00:31Z",
+   "started_at": "2027-01-01T15:01:20Z",
+   "completed_at": "2027-01-01T15:32:32Z",
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T15:01:20Z",
+     "completed_at": "2027-01-01T15:01:21Z"
+    },
+    {
+     "name": "Run actions/checkout@v7",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T15:01:21Z",
+     "completed_at": "2027-01-01T15:01:34Z"
+    },
+    {
+     "name": "Install Rust toolchain",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T15:01:34Z",
+     "completed_at": "2027-01-01T15:01:48Z"
+    },
+    {
+     "name": "Restore compiled dependencies",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T15:01:48Z",
+     "completed_at": "2027-01-01T15:02:05Z"
+    },
+    {
+     "name": "Build and test Windows native crates",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T15:02:05Z",
+     "completed_at": "2027-01-01T15:32:28Z"
+    },
+    {
+     "name": "Save compiled dependencies",
+     "status": "completed",
+     "conclusion": "skipped",
+     "started_at": "2027-01-01T15:32:28Z",
+     "completed_at": "2027-01-01T15:32:28Z"
+    },
+    {
+     "name": "Post Run actions/checkout@v7",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T15:32:28Z",
+     "completed_at": "2027-01-01T15:32:31Z"
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T15:32:31Z",
+     "completed_at": "2027-01-01T15:32:31Z"
+    }
+   ]
+  },
+  {
+   "name": "Windows Native (x86_64 MSVC, units 2/2)",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2027-01-01T15:00:31Z",
+   "started_at": "2027-01-01T15:01:20Z",
+   "completed_at": "2027-01-01T15:32:32Z",
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T15:01:20Z",
+     "completed_at": "2027-01-01T15:01:21Z"
+    },
+    {
+     "name": "Run actions/checkout@v7",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T15:01:21Z",
+     "completed_at": "2027-01-01T15:01:34Z"
+    },
+    {
+     "name": "Install Rust toolchain",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T15:01:34Z",
+     "completed_at": "2027-01-01T15:01:48Z"
+    },
+    {
+     "name": "Restore compiled dependencies",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T15:01:48Z",
+     "completed_at": "2027-01-01T15:02:05Z"
+    },
+    {
+     "name": "Build and test Windows native crates",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T15:02:05Z",
+     "completed_at": "2027-01-01T15:32:28Z"
+    },
+    {
+     "name": "Save compiled dependencies",
+     "status": "completed",
+     "conclusion": "skipped",
+     "started_at": "2027-01-01T15:32:28Z",
+     "completed_at": "2027-01-01T15:32:28Z"
+    },
+    {
+     "name": "Post Run actions/checkout@v7",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T15:32:28Z",
+     "completed_at": "2027-01-01T15:32:31Z"
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2027-01-01T15:32:31Z",
+     "completed_at": "2027-01-01T15:32:31Z"
+    }
+   ]
+  },
+  {
+   "name": "Windows Native (x86_64 MSVC, script)",
    "status": "completed",
    "conclusion": "success",
    "created_at": "2027-01-01T15:00:31Z",

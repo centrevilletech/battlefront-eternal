@@ -276,6 +276,56 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("::played:: --skip ::played::x", " ".join(ran))
         self.assertIn("--skip ::played::x --skip ::played::", " ".join(ran))
 
+    def test_the_shares_together_run_every_program_and_part_once(self):
+        times = dict(self.PARTS, seconds={"p test b [played]": 50, "p test a": 30, "doc tests": 15})
+        whole = self.run_case("parts", times=times)[3].splitlines()
+        rows = []
+        for share, held in (("1/2", "p test b [played]"), ("2/2", "p test a, p test b [rest], doc tests")):
+            code, output, _, listed = self.run_case("parts", "--share", share, times=times)
+            self.assertEqual(code, 0, output)
+            self.assertIn(f"Share {share[0]} of 2 (this run): {held}", output)
+            rows += listed.splitlines()
+        self.assertEqual(sorted(rows), whole)
+
+    def test_a_share_still_checks_the_whole_selection(self):
+        for share in ("1/2", "2/2"):
+            for case, says in (("omit", "b"), ("parts-none", "1 in none ['m::more']")):
+                code, output, ran, _ = self.run_case(case, "--share", share, times=self.PARTS)
+                self.assertEqual(code, 1, output)
+                self.assertIn(says, output)
+                self.assertEqual(ran, [])
+
+    def test_a_share_that_is_none_or_holds_nothing_fails(self):
+        for share in ("0/2", "3/2", "1", "a/b"):
+            code, output, ran, _ = self.run_case("good", "--share", share)
+            self.assertEqual((code, ran), (2, []), output)
+        code, output, ran, _ = self.run_case("good", "--share", "9/9")
+        self.assertEqual((code, ran), (1, []), output)
+        self.assertIn("share 9 of 9 holds no program", output)
+
+    def test_the_division_reads_no_machine_and_keeps_the_order_out(self):
+        module = runner_module()
+        programs = [module.Program(f"crate{n} lib x", [], ".", {}) for n in range(40)]
+        seconds = {f"crate{n} lib x": n * n % 17 for n in range(30)}
+        timed = {"crate3 lib x": "", "crate35 lib x": ""}
+        divided = module.divide(programs, 3, seconds, timed)
+        for n, program in enumerate(programs):
+            program.threads, program.peak_mb = n + 1, n
+        self.assertEqual(divided, module.divide(programs[::-1], 3, seconds, timed))
+        self.assertEqual(sorted(p.key for share in divided for p in share), sorted(p.key for p in programs))
+
+    def test_ci_runs_every_share_it_divides_into(self):
+        workflow = (RUNNER.parents[2] / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        rows = [line.split("[", 1)[1].rstrip("]").split(", ") for line in workflow.splitlines()
+                if line.strip().startswith("part: [")]
+        self.assertEqual(len(rows), 2, "the Linux and Windows test jobs")
+        for row in rows:
+            self.assertIn("programs", row)
+            units = [part for part in row if part.startswith("units")]
+            count = len(units)
+            self.assertEqual(units, [f"units {n}/{count}" for n in range(1, count + 1)])
+        self.assertIn("script", rows[1])
+
     def test_a_test_in_two_parts_fails_before_any_test_runs(self):
         code, output, ran, _ = self.run_case("parts-both", times=self.PARTS)
         self.assertEqual(code, 1, output)

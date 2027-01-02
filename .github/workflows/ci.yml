@@ -42,8 +42,8 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  # The workspace tests, in two parts side by side that select the same crates (build/ci/linux.sh):
-  # the libraries' unit tests, and the programs', integration and doc tests. The lint and
+  # The workspace tests, in parts side by side that select the same crates (build/ci/linux.sh): the
+  # libraries' unit tests in two shares, and the programs', integration and doc tests. The lint and
   # policy steps of the same script run beside them in linux-lint and linux-determinism: together
   # they were a 30 minute job.
   linux:
@@ -54,7 +54,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [units, programs]
+        part: [units 1/2, units 2/2, programs]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -77,9 +77,9 @@ jobs:
       - name: Run Linux native tests
         run: bash build/ci/linux.sh tests-${{ matrix.part }}
 
-      # Both parts build the dependencies alike (the same crates, the same features): one saves them.
+      # All parts build the dependencies alike (the same crates, the same features): one saves them.
       - name: Save compiled dependencies
-        if: matrix.part == 'units' && github.ref == 'refs/heads/main' && steps.deps.outputs.hit != 'true'
+        if: matrix.part == 'units 1/2' && github.ref == 'refs/heads/main' && steps.deps.outputs.hit != 'true'
         uses: ./.github/actions/save-cargo-deps
         with:
           key: ${{ steps.deps.outputs.key }}
@@ -249,7 +249,8 @@ jobs:
           path: platform-smoke-linux-arm64/
           if-no-files-found: error
 
-  # The crate tests in two parts side by side that select the same crates (build/ci/windows.sh).
+  # The crate tests in parts side by side that select the same crates, and the script runtime's tests
+  # in release, which need none of them (build/ci/windows.sh).
   windows:
     name: Windows Native (x86_64 MSVC, ${{ matrix.part }})
     if: ${{ inputs.package_run_id == '' }}
@@ -258,7 +259,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [units, programs]
+        part: [units 1/2, units 2/2, programs, script]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -271,6 +272,7 @@ jobs:
         run: bash build/ci/install-rust.sh --minimal
 
       - name: Restore compiled dependencies
+        if: matrix.part != 'script'
         id: deps
         uses: ./.github/actions/restore-cargo-deps
         with:
@@ -282,9 +284,9 @@ jobs:
           CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
         run: bash build/ci/windows.sh ${{ matrix.part }}
 
-      # Both parts build the dependencies alike (the same crates, the same features): one saves them.
+      # These parts build the dependencies alike (the same crates, the same features): one saves them.
       - name: Save compiled dependencies
-        if: matrix.part == 'units' && github.ref == 'refs/heads/main' && steps.deps.outputs.hit != 'true'
+        if: matrix.part == 'units 1/2' && github.ref == 'refs/heads/main' && steps.deps.outputs.hit != 'true'
         uses: ./.github/actions/save-cargo-deps
         with:
           key: ${{ steps.deps.outputs.key }}

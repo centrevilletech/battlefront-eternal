@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a cargo test selection, then run its test programs side by side.
 
-    python3 build/ci/run-tests.py [--jobs N] [--doc] -- <cargo test arguments> [-- <harness arguments>]
+    python3 build/ci/run-tests.py [--jobs N] [--doc] [--share I/N] -- <cargo test arguments> [-- <harness arguments>]
 
 cargo test builds everything, then runs its test programs one after another, and most of them
 use one core for most of their time. This runs the same programs, several at a time:
@@ -26,6 +26,12 @@ otherwise), and counts for as many threads as it has tests to run, up to that; t
 within the cores. On Linux the peaks of the programs running (measured, in test-times.json, or a
 default) stay within the memory available at the start less a reserve, and nothing new starts
 while less than the reserve is left; if memory stays short with nothing running, the run fails.
+
+--share I/N runs one share of the selection, for CI jobs side by side: each builds the same selection
+and checks it whole, then divides its programs (and parts) among the N shares by the times in
+test-times.json alone, never by anything of its own machine. So every job makes the same division,
+and the N shares together run each program once. With fewer programs to run side by side, each gets a
+test thread for every core.
 
 The run fails unless the programs cargo built, the programs cargo runs and the test targets the
 selection names (cargo metadata) are the same, each once; every program exits 0 with its own last
@@ -756,6 +762,29 @@ def check_parts(programs):
     return problems
 
 
+def share_of(text):
+    """I and N of --share I/N."""
+    match = re.fullmatch(r"([1-9][0-9]?)/([1-9][0-9]?)", text)
+    if not match or int(match[1]) > int(match[2]):
+        raise argparse.ArgumentTypeError(f"{text!r} is not I/N with I from 1 to N")
+    return int(match[1]), int(match[2])
+
+
+def divide(programs, count, seconds, timed):
+    """The programs in `count` shares of about the same work: the most work first, each to the share
+    with the least so far. Only names and the times file decide, so each job divides them alike. A
+    timed program holds every core while it runs, the others two test threads (as they were measured)."""
+    def work(program):
+        return seconds.get(program.label, UNKNOWN_SECONDS) * (2 if program.label in timed else 1)
+    shares = [[] for _ in range(count)]
+    held = [0.0] * count
+    for program in sorted(programs, key=lambda program: (-work(program), program.label)):
+        at = held.index(min(held))
+        shares[at].append(program)
+        held[at] += work(program)
+    return shares
+
+
 def doc_program(cargo_args, harness_args, libraries):
     rest, _ = without_targets(cargo_args)
     # Cargo's headers plain, whatever colour the job asks for (CI asks for colour).
@@ -782,6 +811,8 @@ def main():
     parser.add_argument("--doc", action="store_true",
                         help="run the doc tests of every selected library too (as cargo test --doc does, doctest = false"
                              " or not)")
+    parser.add_argument("--share", type=share_of, metavar="I/N",
+                        help="run only share I of the N the programs are divided into (the times file decides)")
     parser.add_argument("--write-list", type=Path,
                         help="write every test of every program (program, test, ignored or run) here, sorted")
     parser.add_argument("rest", nargs=argparse.REMAINDER)
@@ -824,7 +855,8 @@ def main():
     # RUST_TEST_THREADS (half the cores, at least 2: a test that names its thread needs one of its
     # own) unless it is set, and counts as no more threads than it has tests to run.
     # A timed program that mostly waits can be given more threads for each core (threads_per_core).
-    test_threads = max(2, jobs // 2)
+    # In a share the long programs are too few to fill the cores two threads each.
+    test_threads = jobs if options.share and options.share[1] > 1 else max(2, jobs // 2)
     if not isinstance(per_core, dict):
         print("error: threads_per_core must map timed program names to positive integers")
         return 1
@@ -850,6 +882,16 @@ def main():
         for problem in problems:
             print(f"error: {problem}")
         return 1
+    if options.share:
+        index, count = options.share
+        shares = divide(programs, count, seconds, timed)
+        for number, share in enumerate(shares, 1):
+            print(f"==> Share {number} of {count}{' (this run)' if number == index else ''}: "
+                  + (", ".join(program.label for program in share) or "no program"), flush=True)
+        programs = shares[index - 1]
+        if not programs:
+            print(f"error: share {index} of {count} holds no program")
+            return 1
 
     built_at = time.monotonic()
     scheduler = Scheduler(programs, jobs, seconds, timed, peaks)

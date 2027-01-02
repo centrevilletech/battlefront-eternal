@@ -27,7 +27,7 @@ def run(argv):
 
 BUDGET = """goal 10
 [CI]
-12 any Linux Native (x86_64, units)
+12 any Linux Native (x86_64, units 1/2)
 12 any Linux Native (x86_64, programs)
 14 any Linux lint and clippy budget (x86_64)
 10 any Native OpenGL and wgpu Renderer Smoke
@@ -54,10 +54,10 @@ class JobTimesTest(unittest.TestCase):
         goal, workflows = job_times.read_budget(BUDGET)
         table, warnings = job_times.report(recorded("ci-pull-request.json"), workflows["CI"], goal, "pull_request")
         over = [w for w in warnings if "over its budget" in w]
-        # Both Linux x86_64 parts took 23m17s (budget 12); the lint job 14m40s after 4m39s in the queue
+        # The Linux x86_64 parts took 23m17s (budget 12); the lint job 14m40s after 4m39s in the queue
         # (budget 14); the renderer smoke 7m15s is within 10.
         self.assertEqual(len(over), 3, warnings)
-        for part in ("units", "programs"):
+        for part in ("units 1/2", "programs"):
             self.assertIn(f"Linux Native (x86_64, {part}) took 23m17s, over its budget of 12 min; slowest step: "
                           "Run Linux native tests (22m10s)", over)
         self.assertTrue(any(w.startswith("Linux lint and clippy budget (x86_64) took 14m40s") for w in over))
@@ -95,7 +95,7 @@ class JobTimesTest(unittest.TestCase):
             code, out = run(["--workflow", "CI", "--event", "pull_request", "--budget", str(budget), "--summary",
                              str(summary), "--jobs", str(FIXTURES / "ci-pull-request.json")])
             self.assertEqual(code, 0)
-            self.assertIn("::warning title=Job time::Linux Native (x86_64, units) took 23m17s", out)
+            self.assertIn("::warning title=Job time::Linux Native (x86_64, units 1/2) took 23m17s", out)
             self.assertIn("## Job times", summary.read_text(encoding="utf-8"))
             # An unreadable answer or budget is a warning too, never a failure.
             budget.write_text("[CI]\nnot a row\n", encoding="utf-8")

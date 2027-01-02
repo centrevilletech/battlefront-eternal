@@ -2,20 +2,27 @@
 # Native Windows (x86_64-pc-windows-msvc) CI gate: run device-independent crate
 # tests and verify CLI startup.
 #
-#   bash build/ci/windows.sh [all|units|programs]
+#   bash build/ci/windows.sh [all|units|programs|script]
+#   bash build/ci/windows.sh units I/N
 #
-# CI runs the two parts as jobs side by side, as build/ci/linux.sh does (the same crates in both,
-# so every crate is built with the same features): units runs the libraries' unit tests, programs
-# the programs' unit tests, the integration tests, the doc tests (they link the libraries as the
-# programs do, which units does not build), the examples' build and the CLI startup smoke. With no
-# argument (or all) both run.
+# CI runs the parts as jobs side by side, as build/ci/linux.sh does (units and programs take the
+# same crates, so every crate is built with the same features): units runs the libraries' unit
+# tests (I/N builds them all and runs one of N shares of them, build/ci/run-tests.py --share),
+# programs the programs' unit tests, the integration tests, the doc tests (they link the libraries
+# as the programs do, which units does not build), the examples' build and the CLI startup smoke,
+# script the script runtime's tests in release. With no argument (or all) every part runs.
 set -euo pipefail
 
 part="${1:-all}"
 case "${part}" in
-  all | units | programs) ;;
-  *) echo "usage: build/ci/windows.sh [all|units|programs]" >&2; exit 2 ;;
+  all | units | programs | script) ;;
+  *) echo "usage: build/ci/windows.sh [all|units|programs|script]" >&2; exit 2 ;;
 esac
+share=()
+if [[ $# -gt 1 ]]; then
+  [[ "${part}" == units ]] || { echo "error: only units runs in shares" >&2; exit 2; }
+  share=(--share "$2")
+fi
 wants() { [[ "${part}" == all || "${part}" == "$1" ]]; }
 # The hosted runner's Python is python; python3 there may be the store's placeholder.
 python="${BFE_CI_PYTHON:-python}"
@@ -121,7 +128,7 @@ done
 
 # The test programs run side by side once they are built (build/ci/run-tests.py).
 if wants units; then
-  "${python}" build/ci/run-tests.py -- --manifest-path "${manifest}" --locked --target "${target}" \
+  "${python}" build/ci/run-tests.py "${share[@]}" -- --manifest-path "${manifest}" --locked --target "${target}" \
     "${test_pkg_args[@]}" --lib
 fi
 if wants programs; then
@@ -138,9 +145,9 @@ if wants programs; then
 fi
 
 # The script runtime must give the same bits with the optimizer on: its tests run in
-# release as well (exceptional arithmetic, the differential corpus, hostile bounds), in the units
-# part (BFE_CI_SCRIPT_RELEASE=0 leaves them out).
-if [[ -f "rust/bfe-script/Cargo.toml" && "${BFE_CI_SCRIPT_RELEASE:-1}" != 0 ]] && wants units; then
+# release as well (exceptional arithmetic, the differential corpus, hostile bounds), in a part of
+# their own: they share nothing with the other builds (BFE_CI_SCRIPT_RELEASE=0 leaves them out).
+if [[ -f "rust/bfe-script/Cargo.toml" && "${BFE_CI_SCRIPT_RELEASE:-1}" != 0 ]] && wants script; then
   echo "==> Step 1b: bfe-script tests in release"
   cargo test --manifest-path "${manifest}" --locked --target "${target}" --release -p bfe-script
 fi
