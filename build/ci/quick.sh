@@ -160,8 +160,16 @@ fi
 echo "crates to test: ${test_crates[*]:-none}${features[*]:+ (features ${features[*]})}"
 
 step "Repository policy"
+# The policy's checks read Git's index: a copy of it with every change of the working tree, added or
+# not, lets them see what the commit will hold. The real index is left as it is.
+policy_index="$(mktemp "${TMPDIR:-/tmp}/bfe-quick-index.XXXXXX")"
+cp "$(git rev-parse --git-path index)" "${policy_index}" 2>/dev/null || true
+GIT_INDEX_FILE="${policy_index}" git add -A
 # The policy's own tests check the CI scripts: they run when a file they read changed.
-BFE_POLICY_TOOL_TESTS="${policy_tests}" bash build/ci/policy.sh
+policy_status=0
+BFE_POLICY_INDEX="${policy_index}" BFE_POLICY_TOOL_TESTS="${policy_tests}" bash build/ci/policy.sh || policy_status=$?
+rm -f "${policy_index}"
+if [[ "${policy_status}" != 0 ]]; then exit "${policy_status}"; fi
 
 step "Generated Rust files"
 bash build/ci/check-generated.sh

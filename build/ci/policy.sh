@@ -16,8 +16,13 @@ else
   python3 -m unittest discover --start-directory build/ci --pattern 'test_*.py'
 fi
 
+# The two checks read Git's index. build/ci/quick.sh names in BFE_POLICY_INDEX a copy of it that
+# holds every change of the working tree, added or not, as the commit will.
+index=()
+if [[ -n "${BFE_POLICY_INDEX:-}" ]]; then index=(env "GIT_INDEX_FILE=${BFE_POLICY_INDEX}"); fi
+
 echo "==> Unsafe and 64-bit integer budget (build/ci/source-budget.json)"
-python3 build/ci/source-policy.py --base "${base}"
+${index[@]+"${index[@]}"} python3 build/ci/source-policy.py --base "${base}"
 
 echo "==> No game files; released battle digests move only with a simulation revision"
-python3 build/ci/repository_policy.py --base "${base}"
+${index[@]+"${index[@]}"} python3 build/ci/repository_policy.py --base "${base}"

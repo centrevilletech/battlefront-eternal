@@ -197,6 +197,9 @@ class QuickShTest(unittest.TestCase):
         for script in ("policy.sh", "check-generated.sh"):
             write_executable(tree / "build/ci" / script,
                              f"echo {script} ${{BFE_POLICY_TOOL_TESTS:-unset}} >> \"$QUICK_LOG\"\n")
+        # The files in the index the policy is given, one line each.
+        with open(tree / "build/ci/policy.sh", "a") as script:
+            script.write('GIT_INDEX_FILE="$BFE_POLICY_INDEX" git ls-files | sed "s/^/policy sees /" >> "$QUICK_LOG"\n')
         for script, body in (("clippy_budget.py", "log()"), ("python-tests.py", "log()"),
                              ("run-tests.py", RUN_TESTS)):
             write_executable(tree / "build/ci" / script, LOGGER.format(name=script, body=body))
@@ -243,7 +246,8 @@ class QuickShTest(unittest.TestCase):
     def test_a_small_crate_runs_in_series_with_the_pin_and_no_debug_override(self):
         result, calls = self.run_quick()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        order = [call.split()[0] for call in calls if not call.startswith("cargo clippy --version")]
+        order = [call.split()[0] for call in calls
+                 if not call.startswith(("cargo clippy --version", "policy sees "))]
         self.assertEqual(order[:2], ["policy.sh", "check-generated.sh"])
         # bfe-wide is in no Clippy budget: the crates built with it are left to CI, and named.
         self.assertNotIn("clippy_budget.py", order)
@@ -269,6 +273,16 @@ class QuickShTest(unittest.TestCase):
         clippy = [c for c in calls if c.startswith("clippy_budget.py")][0]
         self.assertIn("--only bfe-client --only bfe-render --only sim", clippy)
         self.assertNotIn("Left to CI", result.stdout)
+
+    def test_the_policy_sees_files_not_yet_added_and_the_index_is_left_alone(self):
+        (self.tree / "rust/content/lib.rs").write_text("// edited, not added\n")
+        result, calls = self.run_quick(change="rust/bfe-wide/new.rs")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("policy sees rust/bfe-wide/new.rs", calls)
+        status = subprocess.run(["git", "status", "--porcelain"], cwd=self.tree, capture_output=True,
+                                text=True, check=True).stdout
+        self.assertIn("?? rust/bfe-wide/new.rs", status)
+        self.assertIn(" M rust/content/lib.rs", status)
 
     def test_a_change_to_the_ci_scripts_runs_the_policy_checks_own_tests(self):
         result, calls = self.run_quick(change="build/ci/notes.txt")
