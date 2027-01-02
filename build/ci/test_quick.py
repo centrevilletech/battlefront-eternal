@@ -175,7 +175,10 @@ class QuickShTest(unittest.TestCase):
         environment = dict(os.environ, PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}",
                            QUICK_LOG=str(self.log), QUICK_METADATA=str(self.tmp / "metadata.json"),
                            QUICK_LAYOUT_RAN="1" if layout_ran else "0")
-        environment.pop("RUSTUP_TOOLCHAIN", None)
+        # The caller's own build settings are not what is under test.
+        for name in ("RUSTUP_TOOLCHAIN", "CARGO_TARGET_DIR", "CARGO_INCREMENTAL", "CARGO_PROFILE_DEV_DEBUG",
+                     "CARGO_PROFILE_TEST_DEBUG"):
+            environment.pop(name, None)
         result = subprocess.run([shell, "build/ci/quick.sh", *arguments, "HEAD"], cwd=self.tree,
                                 env=environment, capture_output=True, text=True)
         calls = self.log.read_text().splitlines() if self.log.exists() else []
