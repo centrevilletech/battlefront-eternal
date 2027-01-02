@@ -1222,6 +1222,7 @@ fn threaded_world_steps_at_60hz_without_blocking_or_allocating_on_render_thread(
 }
 
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 /// End-to-end integration test for cold admission (`Prepared::new`) and `Runtime::new`
 /// across `nab2`, `tat1`, and `hot1`:
 /// - Verifies `Admitted.publication` is non-empty and `Publication::from_welcome`
@@ -1229,9 +1230,9 @@ fn threaded_world_steps_at_60hz_without_blocking_or_allocating_on_render_thread(
 /// - Steps 120 ticks via `Context::world_tick` without poisoning `Context` and confirms
 ///   `world_host_journal` records are emitted (`counters.journal_seq > 0`).
 fn cold_admission_delivers_welcome_publication_and_steps_three_maps() {
-    let Some(root) = std::env::var_os("BFE_CONTENT_DIR").map(std::path::PathBuf::from) else {
-        return;
-    };
+    let root = std::env::var_os("BFE_CONTENT_DIR")
+        .map(std::path::PathBuf::from)
+        .expect("set BFE_CONTENT_DIR to run this test");
     for (map, side) in [("nab2", "rep"), ("tat1", "imp"), ("hot1", "all")] {
         let opts = options::Options {
             root: root.clone(),
