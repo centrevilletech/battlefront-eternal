@@ -63,9 +63,8 @@ def main(argv=None):
     parser.add_argument("--package", action="append", default=[], help="only this package's tests (repeatable)")
     options = parser.parse_args(argv)
     tests = found()
-    selected, given = chosen(tests, os.environ)
     everything = sorted({v for _, _, variables in tests for v in variables})
-    if not given:
+    if not any(os.environ.get(v) for v in everything):
         print("error: set one of " + ", ".join(everything), file=sys.stderr)
         return 2
     metadata = json.loads(subprocess.check_output(
@@ -73,10 +72,20 @@ def main(argv=None):
         cwd=ROOT))
     packages = {Path(p["manifest_path"]).resolve().parent.relative_to(ROOT).as_posix(): p["name"]
                 for p in metadata["packages"]}
+    if options.package:
+        for name in options.package:
+            if name not in packages.values():
+                parser.error(f"unknown package: {name}")
+        tests = [t for t in tests if packages[t[0]] in options.package]
+    selected, given = chosen(tests, os.environ)
     by_package = defaultdict(list)
     for folder, function, variables in selected:
-        if not options.package or packages[folder] in options.package:
-            by_package[packages[folder]].append((function, variables))
+        by_package[packages[folder]].append((function, variables))
+    for name in options.package:
+        if not by_package.get(name):
+            parser.error(f"no eligible data tests for {name}")
+    if not selected:
+        parser.error("no data tests match the supplied variables")
     if options.list:
         for package, functions in sorted(by_package.items()):
             for function, variables in functions:
@@ -92,6 +101,10 @@ def main(argv=None):
         wanted = Counter(function for function, _ in functions)
         exact = sorted(n for n in names if n.rsplit("::", 1)[-1] in wanted)
         listed = Counter(n.rsplit("::", 1)[-1] for n in exact)
+        ambiguous = sorted(f for f, count in wanted.items() if count != 1)
+        if ambiguous:
+            failed.append(f"{package}: ambiguous source test names: {', '.join(ambiguous)}")
+            continue
         missing = sorted(f for f in wanted if f not in listed)
         if missing:
             failed.append(f"{package}: not built here: {', '.join(missing)}")
@@ -119,9 +132,6 @@ def main(argv=None):
             if outcomes.get(name):
                 for variable in variables_of[name.rsplit("::", 1)[-1]]:
                     ran[variable] += 1
-    # With --package, the variables of the tests of those packages.
-    if options.package:
-        given &= {v for functions in by_package.values() for _, variables in functions for v in variables}
     for variable in sorted(given):
         print(f"{variable}: {ran[variable]} tests ran")
         if ran[variable] == 0:
