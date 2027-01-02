@@ -266,14 +266,15 @@ def select(paths, crates, strict, budgeted, all_budgets=False):
     # A change the translation test reads runs it: with the client's tests, or on its own.
     require = ((["generator"] if generator else []) + (["layout"] if ui else [])
                + (["translation"] if translation or "bfe-client" in tests else []))
-    tools = everything or any(starts(path, BUDGET_INPUTS) for path in paths)
+    budget_edit = any(starts(path, BUDGET_INPUTS) for path in paths)
+    tools = everything or budget_edit
     clippy_owners = budgeted if tools else [c for c in budgeted if c in builds_with(crates, changed, dev=True)]
     lib_owners = DETERMINISM if tools else [c for c in DETERMINISM if c in builds_with(crates, changed, dev=False)]
     # Nothing to measure without a Rust change.
     if not changed and not tools:
         clippy_owners, lib_owners = [], []
     # By default only the edited crates, unless the budgets themselves changed: CI measures the rest.
-    measured = set(clippy_owners + lib_owners) if all_budgets or (tools and not everything) else changed
+    measured = set(clippy_owners + lib_owners) if all_budgets or budget_edit else changed
     return {
         "all": ["1" if everything else "0"],
         "whole": [shown(whole)] if everything else [],

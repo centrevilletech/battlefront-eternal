@@ -156,6 +156,13 @@ class SelectTest(unittest.TestCase):
         self.assertEqual(chosen["clippy-budget"], sorted(BUDGETED))
         self.assertEqual(chosen["determinism"], sorted(quick_select.DETERMINISM))
 
+    def test_a_budget_is_measured_beside_a_change_that_tests_every_crate(self):
+        for other in ("rust/Cargo.lock", "unknown.bin"):
+            chosen = select("build/ci/determinism/clippy.toml", other, all_budgets=False)
+            self.assertEqual(chosen["all"], ["1"], other)
+            self.assertEqual(chosen["clippy-budget"], sorted(BUDGETED), other)
+            self.assertEqual(chosen["determinism"], sorted(quick_select.DETERMINISM), other)
+
     def test_documents_measure_nothing(self):
         chosen = select("docs/development.md")
         self.assertEqual((chosen["test"], chosen["clippy-budget"], chosen["determinism"]), ([], [], []))
@@ -267,6 +274,7 @@ class QuickShTest(unittest.TestCase):
         self.assertLess(order.index("determinism.py"), order.index("run-tests.py"))
         self.assertIn("Clippy budget: bfe-client bfe-render sim; determinism budget: sim", result.stdout)
         self.assertIn("(Clippy budget: bfe-client bfe-render sim)", result.stdout)
+        self.assertIn("==> Budgets not measured here", result.stdout)
         self.assertIn("cargo clippy --manifest-path rust/Cargo.toml --locked --all-targets --no-deps -p bfe-wide",
                       "\n".join(calls))
         tests = [c for c in calls if c.startswith("run-tests.py")][0]
@@ -289,7 +297,7 @@ class QuickShTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         clippy = [c for c in calls if c.startswith("clippy_budget.py")][0]
         self.assertIn("--only bfe-client --only bfe-render --only sim", clippy)
-        self.assertNotIn("Left to CI", result.stdout)
+        self.assertNotIn("Budgets not measured here", result.stdout)
 
     def test_the_policy_sees_files_not_yet_added_and_the_index_is_left_alone(self):
         (self.tree / "rust/content/lib.rs").write_text("// edited, not added\n")
@@ -389,6 +397,8 @@ class QuickShTest(unittest.TestCase):
         self.assertEqual(len(tests), 1)
         self.assertIn("-p sim ", tests[0])
         self.assertNotIn("sim-gen", tests[0])
+        # Its own tests run apart: beside sim, cargo would build sim's programs twice.
+        self.assertTrue([c for c in calls if c.startswith("cargo test ") and "-p sim-gen" in c], calls)
 
     def test_a_crate_whose_tests_did_not_run_fails(self):
         (self.tree / "rust/v8math/lib.rs").write_text("// changed\n")

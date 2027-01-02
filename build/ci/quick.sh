@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A short, partial check before pushing a branch: the checks that need no full build, and the tests
-# of the crates the branch changes. Pull request CI then runs the rest.
+# of the crates the branch changes. A code pull request gets the rest in CI.
 #
 #   bash build/ci/quick.sh [--parallel] [--all-budgets] [BASE]
 #
@@ -219,7 +219,7 @@ budgets() {
     echo "==> Determinism budget: no edited crate is in it"
   fi
   if [[ "${#budget_ci[@]}" -gt 0 || "${#determinism_ci[@]}" -gt 0 ]]; then
-    echo "==> Left to CI, which measures every crate that builds with a changed one (or run with --all-budgets):"
+    echo "==> Budgets not measured here; CI measures all of them on a code change (--all-budgets measures them now):"
     echo "    Clippy budget: ${budget_ci[*]:-none}; determinism budget: ${determinism_ci[*]:-none}"
   fi
 }
@@ -281,6 +281,11 @@ tests() {
     echo "==> bfe-script tests in release"
     cargo test --manifest-path "${manifest}" --locked --release -p bfe-script || status=$?
   fi
+  # The build dependency must run separately from sim. Include tests added to
+  # the generator crate itself as well as sim's required gen_tests:: cases.
+  if [[ "${status}" == 0 ]] && printf '%s\n' ${required[@]+"${required[@]}"} | grep -qx generator; then
+    cargo test --manifest-path "${manifest}" --locked -p sim-gen || status=$?
+  fi
   return "${status}"
 }
 
@@ -317,9 +322,8 @@ fi
 end_step
 
 cat <<EOF
-==> The quick check's steps passed in $((SECONDS - started)) s. It is a partial check; pull request CI
-runs the rest:
-  - ignored tests, among them the ones that need game data (build/ci/data-tests.py runs those)
+==> The quick check's steps passed in $((SECONDS - started)) s. It is a partial check. It leaves out:
+  - ignored tests, including private game data tests (run build/ci/data-tests.py separately)
   - what a crate reads through a path worked out at run time, which the selection cannot see
   - the tests of the crates this branch does not change (a change can break a crate that uses it)
   - Clippy -D warnings on unchanged strict crates, and the budgets of the crates not measured here${budget_ci[*]:+
