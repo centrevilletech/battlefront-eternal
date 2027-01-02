@@ -7,26 +7,29 @@
 # GitHub shows it. A job that a run skips still counts as present.
 #
 # The goal is 10 minutes for every job. A row above it holds the slowest time measured on
-# hosted runners on 1 January 2027: lower it as the job gets faster, and once the job meets the
+# hosted runners: lower it as the job gets faster, and once the job meets the
 # goal set it to 10. Never raise a row to quiet a warning: find out what got slower.
 goal 10
 
 [CI]
-# Above the goal: the times measured on 1 January 2027 (a job split in two since then: the time of
-# the whole job, for each part).
+# The test jobs take under 10 minutes with the compiled dependencies main saves. A run that has to
+# compile them itself (a changed lock file, compiler or build script) can go over.
 10  any                           Linux Native (x86_64, units 1/2)
 10  any                           Linux Native (x86_64, units 2/2)
-33  any                           Linux Native (x86_64, programs)
-12  pull_request                  Linux Native (arm64)
+10  any                           Linux Native (x86_64, programs)
+10  pull_request                  Linux Native (arm64)
+# Above the goal, as measured on 1 January 2027 before the split: these run on main alone.
 50  push,workflow_dispatch        Linux Native (arm64, units)
 50  push,workflow_dispatch        Linux Native (arm64, programs)
 26  push,workflow_dispatch        Linux Native (arm64, app)
 10  any                           Windows Native (x86_64 MSVC, units 1/2)
 10  any                           Windows Native (x86_64 MSVC, units 2/2)
 10  any                           Windows Native (x86_64 MSVC, script)
-34  any                           Windows Native (x86_64 MSVC, programs)
-35  any                           Windows App (x86_64 MSVC)
-12  any                           Native OpenGL and wgpu Renderer Smoke
+10  any                           Windows Native (x86_64 MSVC, programs)
+# Above the goal: 7.4 to 12.1 minutes with saved dependencies.
+13  any                           Windows App (x86_64 MSVC)
+10  any                           Native OpenGL and wgpu Renderer Smoke
+# Above the goal, as measured on 1 January 2027.
 34  any                           macOS Package (arm64)
 # It runs on pull requests from forks and by hand: one hosted run so far, which failed.
 49  any                           macOS Native (arm64)
