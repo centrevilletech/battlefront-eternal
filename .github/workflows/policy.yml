@@ -22,7 +22,7 @@ jobs:
   policy:
     name: Repository policy
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
@@ -34,3 +34,8 @@ jobs:
 
       - name: Repository policy (budgets, game files, released battle table)
         run: bash build/ci/policy.sh
+
+      # ci.yml skips a change of documentation only; two tests read docs/MODS.md and
+      # docs/parity.md, so such a change that edits either runs them here (about 2 minutes).
+      - name: Tests that read docs/MODS.md and docs/parity.md (documentation-only changes)
+        run: bash build/ci/page-tests.sh
