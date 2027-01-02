@@ -295,7 +295,7 @@ Every one of these is enforced by CI or review (see [docs/invariants.md](docs/in
 
 1. **Open an issue before starting large work.** Bug fixes, small cleanups, documentation fixes and standalone tests can go straight to a pull request. New subsystems, wire/schema changes, content-generation bumps or anything touching an invariant in [docs/invariants.md](docs/invariants.md) should start as an issue so the design is agreed before you invest hours.
 2. **Keep pull requests small and focused.** One logical change per PR. Do not mix mechanical formatting changes into functional PRs (see `rust/rustfmt.toml` and `build/ci/format.sh`).
-3. **Write tests on invented synthetic data.** Any new behaviour or bug fix should come with a unit or integration test that runs in CI without game files. Tests that must read prepared game data belong behind `#[ignore]` and read `BFE_CONTENT_DIR` or `BFE_SWBF2_PREPARED`.
+3. **Write tests on invented synthetic data.** Any new behaviour or bug fix should come with a unit or integration test that runs in CI without game files. Tests that must read prepared game data belong behind `#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]` (name the variable) and stop with `.expect("set BFE_CONTENT_DIR to run this test")` when it is missing. `python3 build/ci/data-tests.py` runs every such test whose variables you have set, and fails if one that was selected did not run.
 4. **Write a clear PR description.** State:
    - what changed and why;
    - at the top, whether any invariant in [docs/invariants.md](docs/invariants.md) or any 2004 digest is affected;

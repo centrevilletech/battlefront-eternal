@@ -150,7 +150,7 @@ impl Battle {
 }
 
 fn dead_soldiers_stop_counting(enhanced: bool) {
-    let Some(content) = std::env::var_os("BFE_CONTENT_DIR") else { return };
+    let content = std::env::var_os("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let mut battle = Battle::new(std::path::Path::new(&content), enhanced);
     // The bots come in after ten seconds; wait for one standing in a post.
     let mut victim = None;
@@ -184,11 +184,13 @@ fn dead_soldiers_stop_counting(enhanced: bool) {
 }
 
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn dead_soldiers_stop_counting_toward_posts_classic() {
     dead_soldiers_stop_counting(false);
 }
 
 #[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn dead_soldiers_stop_counting_toward_posts_enhanced() {
     dead_soldiers_stop_counting(true);
 }
@@ -255,9 +257,9 @@ fn bleed_and_the_no_post_countdown_follow_the_posts_held() {
 /// inside it (dying bodies, corpses, riders and gunners never count).
 /// BFE_CAPTURE_MAPS (MAP:SIDE:SEED,...) and BFE_CAPTURE_TICKS choose them.
 #[test]
-#[ignore]
+#[ignore = "whole battles of many minutes, with prepared 2004 content in BFE_CONTENT_DIR"]
 fn posts_count_only_the_living_on_foot_all_battle() {
-    let Some(content) = std::env::var_os("BFE_CONTENT_DIR") else { return };
+    let content = std::env::var_os("BFE_CONTENT_DIR").expect("set BFE_CONTENT_DIR to run this test");
     let maps = std::env::var("BFE_CAPTURE_MAPS").unwrap_or_else(|_| "nab2:rep:1,geo1:rep:1,kas2:cis:1,hot1:imp:1".into());
     let ticks: u32 = std::env::var("BFE_CAPTURE_TICKS").ok().and_then(|t| t.parse().ok()).unwrap_or(60 * 900);
     for spec in maps.split(',') {

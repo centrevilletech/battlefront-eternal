@@ -771,7 +771,7 @@ fn swbf1_six_map_audio_unchanged() {
 }
 
 #[test]
-#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR and map:side pairs in BFE_AUDIO_MAPS"]
 fn swbf1_missing_sounds_census() {
     use audio_control::engine::NONE;
     use std::io::Write as _;

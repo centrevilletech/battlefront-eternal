@@ -726,9 +726,9 @@ fn prepared_2005_regions_resolve_by_name() {
     let root = std::env::var("BFE_SWBF2_CONTENT").expect("set BFE_SWBF2_CONTENT to run this test");
     for map in ["tat2", "spa6"] {
         let path = std::path::Path::new(&root).join("maps").join(map).join("map.json");
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         let json = bfe_content::json::parse(&text).expect("prepared map");
-        let Some(records) = json.get("regions").and_then(|r| r.as_array()) else { continue };
+        let records = json.get("regions").and_then(|r| r.as_array()).unwrap_or_else(|| panic!("{map} has no regions"));
         let regions = GoalRegions::read(json.get("regions").unwrap());
         let mut found = 0;
         for record in records {
