@@ -52,6 +52,8 @@ record = {{
     "rustflags": os.environ.get("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"),
     "dev_debug": os.environ.get("CARGO_PROFILE_DEV_DEBUG"),
     "test_debug": os.environ.get("CARGO_PROFILE_TEST_DEBUG"),
+    "temp": os.environ.get("TEMP"),
+    "tmp": os.environ.get("TMP"),
 }}
 with open({str(log_path)!r}, "a", encoding="utf-8") as fh:
     fh.write(json.dumps(record) + "\\n")
@@ -66,6 +68,8 @@ with open({str(log_path)!r}, "a", encoding="utf-8") as fh:
             env.pop("CARGO_PROFILE_DEV_DEBUG", None)
             env.pop("CARGO_PROFILE_TEST_DEBUG", None)
             env.pop("BFE_CI_WINDOWS_PDB", None)
+            for name in ("RUNNER_TEMP", "BFE_CI_WINDOWS_TEMP", "TEMP", "TMP"):
+                env.pop(name, None)
 
             # Stands in for python: the test runner's call is noted like cargo's.
             fake_py = tmp_path / "fake_python.sh"
@@ -105,6 +109,23 @@ exit 99
             runner = calls[0]["argv"]
             self.assertEqual(runner[0], "build/ci/run-tests.py")
             self.assertEqual([flag for flag in runner if flag in ("--doc", "--lib", "--bins", "--test")], expected)
+
+    def test_temporary_files_go_to_the_runners_work_area_when_there_is_one(self):
+        with tempfile.TemporaryDirectory() as work:
+            proc, calls, _ = self.run_windows_sh("units", extra_env={"RUNNER_TEMP": work})
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            folder = Path(work) / "bfe-ci"
+            self.assertTrue(folder.is_dir())
+            self.assertEqual([Path(calls[0]["temp"]), Path(calls[0]["tmp"])], [folder, folder])
+
+            proc, calls, _ = self.run_windows_sh("units", extra_env={"RUNNER_TEMP": work, "BFE_CI_WINDOWS_TEMP": "0",
+                                                                      "TEMP": "kept"})
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual([calls[0]["temp"], calls[0]["tmp"]], ["kept", None])
+
+        proc, calls, _ = self.run_windows_sh("units", extra_env={"TMP": "kept"})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual([calls[0]["temp"], calls[0]["tmp"]], [None, "kept"])
 
     def test_uses_bundled_rust_lld_and_debug_none_by_default(self):
         proc, calls, lld_exe = self.run_windows_sh("units", with_lld=True)

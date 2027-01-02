@@ -58,6 +58,23 @@ if [[ "${target}" == x86_64-pc-windows-msvc && "${CARGO_PROFILE_DEV_DEBUG}" == "
   esac
 fi
 
+# The hosted runner's temporary folder is on its system disk, which is several times slower than
+# the disk the job works on: the desktop library's unit tests alone took 92 to 103 seconds with it
+# and 42 to 46 with a folder on the work disk. The build and the tests get a folder in the
+# runner's own work area (RUNNER_TEMP, which the runner empties for each job). Off a runner, or
+# with BFE_CI_WINDOWS_TEMP=0, the system's folder stays.
+if [[ -n "${RUNNER_TEMP:-}" && "${BFE_CI_WINDOWS_TEMP:-1}" != 0 ]]; then
+  if command -v cygpath >/dev/null 2>&1; then
+    work_temp="$(cygpath -u "${RUNNER_TEMP}")/bfe-ci"
+    mkdir -p "${work_temp}"
+    work_temp="$(cygpath -w "${work_temp}")"
+  else
+    work_temp="${RUNNER_TEMP}/bfe-ci"
+    mkdir -p "${work_temp}"
+  fi
+  export TEMP="${work_temp}" TMP="${work_temp}"
+fi
+
 # The programs without any test dependency's features are built by the app's own CI job.
 echo "==> Step 1: Running device-independent Windows crate tests (${target})"
 test_crates=(
