@@ -29,7 +29,8 @@ def package(name, *dependencies, folder=None):
 
 
 # A small workspace with the real shape: sim builds with the generator and the wide integers,
-# the renderer with sim, the client with both and bfe-ui; bfe-ui's tests use its test support.
+# the renderer with sim, the client with both and bfe-ui; bfe-ui's tests use its test support;
+# the desktop crate builds with content.
 METADATA = {"packages": [
     package("bfe-wide"), package("sim-gen"), package("v8math"),
     package("sim", "bfe-wide", "v8math", "sim-gen:build"),
@@ -37,6 +38,7 @@ METADATA = {"packages": [
     package("bfe-ui-test-support"),
     package("bfe-ui", "bfe-ui-test-support:dev"),
     package("bfe-client", "sim", "bfe-render", "bfe-ui", "bfe-wide:dev"),
+    package("content"), package("bfe-desktop", "content"),
 ]}
 METADATA["workspace_members"] = [p["id"] for p in METADATA["packages"]]
 
@@ -59,30 +61,60 @@ class SelectTest(unittest.TestCase):
         chosen = select("rust/bfe-ui-test-support/src/lib.rs")
         self.assertEqual(chosen["clippy-budget"], [])
         self.assertEqual(chosen["determinism"], [])
-        self.assertEqual(chosen["test"], ["bfe-ui-test-support"])
+        # The layout tests use it.
+        self.assertEqual(chosen["test"], ["bfe-ui", "bfe-ui-test-support"])
 
     def test_the_renderer_budgets_itself_and_the_client(self):
         chosen = select("rust/bfe-render/src/lib.rs")
         self.assertEqual(chosen["clippy-budget"], ["bfe-client", "bfe-render"])
         self.assertEqual(chosen["determinism"], [])
 
-    def test_either_ui_tree_runs_the_layout_tests(self):
-        for path in ("rust/bfe-ui/ui/gallery.slint", "rust/bfe-client/ui/overlay.slint"):
+    def test_the_menus_and_languages_run_the_layout_and_translation_tests(self):
+        for path in ("rust/bfe-ui/ui/gallery.slint", "rust/bfe-ui/src/lib.rs", "rust/bfe-client/ui/overlay.slint",
+                     "rust/bfe-client/src/app/catalogue-fr.json"):
             with self.subTest(path=path):
                 chosen = select(path)
                 self.assertIn("bfe-ui", chosen["test"])
                 self.assertEqual(chosen["features"], ["bfe-ui/game"])
-                self.assertEqual(chosen["require"], ["bfe-ui test menu_layout"])
-        self.assertEqual(select("rust/bfe-ui/src/lib.rs")["features"], ["bfe-ui/game"])
+                self.assertEqual(chosen["require"], ["layout", "translation"])
+        self.assertEqual(select("rust/bfe-ui-test-support/src/lib.rs")["require"], ["layout"])
         self.assertEqual(select("rust/bfe-wide/src/lib.rs")["features"], [])
+        self.assertEqual(select("rust/bfe-wide/src/lib.rs")["require"], [])
 
-    def test_the_generator_runs_its_tests_in_sim(self):
+    def test_a_language_runs_its_readers_and_the_translation_test_alone(self):
+        chosen = select("rust/bfe-client/src/app/catalogue-fr.json")
+        # The client and the layout tests read it, and the renderer's build script.
+        self.assertEqual(chosen["test"], ["bfe-client", "bfe-render", "bfe-ui"])
+        self.assertEqual(chosen["translation"], ["0"])
+        # A source the translation test reads, outside the client: the test runs on its own.
+        chosen = select("rust/bfe-desktop/src/menu.rs")
+        self.assertEqual((chosen["test"], chosen["require"], chosen["translation"]),
+                         (["bfe-desktop"], ["translation"], ["1"]))
+
+    def test_a_file_outside_the_crates_tests_its_readers(self):
+        # content includes it, and the desktop crate's tests run the tools.
+        self.assertEqual(select("tools/swbf2-property-names.txt")["test"], ["bfe-desktop", "content"])
+        chosen = select("docs/MODS.md")
+        self.assertEqual(chosen["test"], ["bfe-desktop"])
+        # No crate's sources changed: nothing for Clippy or the budgets.
+        self.assertEqual((chosen["strict"], chosen["clippy-budget"], chosen["determinism"]), ([], [], []))
+        self.assertEqual(select("tools/anything.py")["test"], ["bfe-desktop"])
+
+    def test_an_unknown_file_or_a_manifest_tests_every_crate_and_says_which(self):
+        for path in ("tests/fixtures/new/record.bin", "rust/bfe-wide/Cargo.toml", "rust/notes.txt", "art/x.png"):
+            with self.subTest(path=path):
+                chosen = select("docs/development.md", path)
+                self.assertEqual(chosen["all"], ["1"])
+                self.assertEqual(chosen["whole"], [json.dumps(path)])
+                self.assertEqual(len(chosen["test"]), len(METADATA["packages"]))
+        for path in ("README.md", "tests/test_tool.py", "docs/new.md", ".github/workflows/x.yml"):
+            with self.subTest(path=path):
+                self.assertEqual((select(path)["all"], select(path)["test"]), (["0"], []))
+
+    def test_the_generator_runs_with_the_simulation(self):
         chosen = select("rust/sim-gen/src/lib.rs")
-        self.assertEqual(chosen["test"], [])
-        self.assertEqual(chosen["extra"], ["-p", "sim", "--lib", "--", "gen_tests"])
+        self.assertEqual(chosen["test"], ["sim", "sim-gen"])
         self.assertEqual(chosen["strict"], ["sim-gen"])
-        both = select("rust/sim-gen/src/lib.rs", "rust/sim/src/lib.rs")
-        self.assertEqual((both["test"], both["extra"]), (["sim"], []))
 
     def test_the_manifest_or_a_patched_crate_tests_and_budgets_everything(self):
         for path in ("rust/Cargo.lock", "rust/wgpu-stencil/src/lib.rs", "rust/.cargo/config.toml"):
@@ -170,11 +202,15 @@ class QuickShTest(unittest.TestCase):
     def git(self, *arguments):
         subprocess.run(["git", *arguments], cwd=self.tree, check=True)
 
-    def run_quick(self, *arguments, change="rust/bfe-wide/lib.rs", layout_ran=True, shell="bash"):
-        (self.tree / change).write_text("// two\n")
+    def run_quick(self, *arguments, change="rust/bfe-wide/lib.rs", layout_ran=True, translation_ran=True,
+                  shell="bash"):
+        if change:
+            (self.tree / change).parent.mkdir(parents=True, exist_ok=True)
+            (self.tree / change).write_text("// two\n")
         environment = dict(os.environ, PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}",
                            QUICK_LOG=str(self.log), QUICK_METADATA=str(self.tmp / "metadata.json"),
-                           QUICK_LAYOUT_RAN="1" if layout_ran else "0")
+                           QUICK_LAYOUT_RAN="1" if layout_ran else "0",
+                           QUICK_TRANSLATION_RAN="1" if translation_ran else "0")
         # The caller's own build settings are not what is under test.
         for name in ("RUSTUP_TOOLCHAIN", "CARGO_TARGET_DIR", "CARGO_INCREMENTAL", "CARGO_PROFILE_DEV_DEBUG",
                      "CARGO_PROFILE_TEST_DEBUG"):
@@ -218,21 +254,96 @@ class QuickShTest(unittest.TestCase):
         tests = [c for c in calls if c.startswith("run-tests.py")][0]
         self.assertTrue(tests.endswith(" target="), tests)
 
-    def test_a_ui_change_needs_the_layout_tests(self):
+    def test_a_ui_change_needs_the_layout_and_translation_tests(self):
         result, calls = self.run_quick(change="rust/bfe-ui/lib.rs")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        tests = [c for c in calls if c.startswith("run-tests.py")][0]
-        self.assertIn("-p bfe-ui --features bfe-ui/game", tests)
+        tests = [c for c in calls if c.startswith("run-tests.py")]
+        self.assertIn("-p bfe-ui --features bfe-ui/game", tests[0])
+        self.assertIn("-p bfe-client --lib -- app::text_language::coverage::", tests[1])
         result, _ = self.run_quick(change="rust/bfe-ui/lib.rs", layout_ran=False)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("bfe-ui test menu_layout ran no test", result.stderr)
+        self.assertIn("no menu_layout:: test of bfe-ui test ui_suite ran", result.stderr)
+        result, _ = self.run_quick(change="rust/bfe-ui/lib.rs", translation_ran=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("the translation tests were not built or were skipped", result.stderr)
 
-    def test_the_generator_runs_the_simulations_generator_tests(self):
+    def test_an_overlay_edit_runs_the_client_and_both_required_tests(self):
+        result, calls = self.run_quick(change="rust/bfe-client/ui/overlay.slint")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        tests = [c for c in calls if c.startswith("run-tests.py")]
+        self.assertEqual(len(tests), 1)
+        self.assertIn("-p bfe-client -p bfe-ui --features bfe-ui/game", tests[0])
+        self.assertNotEqual(self.run_quick(change="rust/bfe-client/ui/overlay.slint", translation_ran=False)[0]
+                            .returncode, 0)
+
+    def test_a_catalogue_runs_the_client_and_both_required_tests(self):
+        result, calls = self.run_quick(change="rust/bfe-client/src/app/catalogue-fr.json")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        tests = [c for c in calls if c.startswith("run-tests.py")]
+        self.assertIn("-p bfe-client -p bfe-render -p bfe-ui --features bfe-ui/game", tests[0])
+        self.assertNotEqual(self.run_quick(change="rust/bfe-client/src/app/catalogue-fr.json",
+                                           layout_ran=False)[0].returncode, 0)
+
+    def test_files_outside_the_crates_test_their_readers(self):
+        for change, crate in (("tools/swbf2-property-names.txt", "content"), ("docs/MODS.md", "bfe-desktop")):
+            with self.subTest(change=change):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.run_quick(change=change)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                tests = [c for c in calls if c.startswith("run-tests.py")]
+                self.assertIn(f"-p {crate} ", tests[0])
+
+    def test_an_unknown_file_tests_every_crate_and_says_so(self):
+        result, calls = self.run_quick(change="tests/fixtures/new/record.bin")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('every crate is tested: "tests/fixtures/new/record.bin"', result.stdout)
+        tests = [c for c in calls if c.startswith("run-tests.py")][0]
+        for entry in METADATA["packages"]:
+            self.assertIn(f"-p {entry['name']}", tests)
+
+    def test_the_result_is_called_partial(self):
+        result, _ = self.run_quick()
+        self.assertIn("It is a partial check", result.stdout)
+        self.assertNotIn("all good", result.stdout.lower())
+
+    def test_an_unchanged_tree_says_what_to_do(self):
+        result, calls = self.run_quick(change=None)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("run it after an edit", result.stdout)
+        self.assertFalse([c for c in calls if c.startswith("run-tests.py")])
+
+    def test_the_generator_runs_with_the_simulation(self):
         result, calls = self.run_quick(change="rust/sim-gen/lib.rs")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         tests = [c for c in calls if c.startswith("run-tests.py")]
         self.assertEqual(len(tests), 1)
-        self.assertIn("-p sim --lib -- gen_tests", tests[0])
+        self.assertIn("-p sim -p sim-gen", tests[0])
+
+    def test_failed_metadata_stops_the_check(self):
+        (self.tmp / "metadata.json").write_text("broken")
+        result, _ = self.run_quick()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("steps passed", result.stdout)
+
+    def test_a_quoted_path_still_selects_the_crate(self):
+        result, calls = self.run_quick(change="rust/bfe-wide/\u00e9t\u00e9.rs")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(any(c.startswith("run-tests.py") and "-p bfe-wide" in c for c in calls))
+
+    def test_moving_a_file_out_of_a_crate_tests_its_old_owner(self):
+        self.git("mv", "rust/bfe-wide/lib.rs", "README.md")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "move")
+        result, calls = self.run_quick("HEAD^", change="NOTES.md")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(any(c.startswith("run-tests.py") and "-p bfe-wide" in c for c in calls))
+
+    def test_renaming_a_file_inside_a_crate_tests_the_crate(self):
+        self.git("mv", "rust/content/lib.rs", "rust/content/main.rs")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "rename")
+        result, calls = self.run_quick("HEAD^", change=None)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        tests = [c for c in calls if c.startswith("run-tests.py")]
+        self.assertIn("-p content ", tests[0])
 
     @unittest.skipUnless(Path("/bin/bash").exists() and subprocess.run(
         ["/bin/bash", "-c", "[[ ${BASH_VERSINFO[0]} -lt 4 ]]"]).returncode == 0, "no bash 3 here")
@@ -251,13 +362,17 @@ if arguments[0] == "metadata":
 log()
 """
 
-# run-tests.py: writes the list quick.sh reads, with the layout program when asked to.
+# run-tests.py: writes the list quick.sh reads, with the layout and translation tests of the
+# crates it tests unless told they did not run.
 RUN_TESTS = """
 log()
 if "--write-list" in arguments:
-    rows = ["bfe-wide lib bfe_wide\\tsome_test\\trun"]
-    if os.environ.get("QUICK_LAYOUT_RAN") == "1":
-        rows.append("bfe-ui test menu_layout\\tlayout_test\\trun")
+    crates = [arguments[i + 1] for i, a in enumerate(arguments) if a == "-p"]
+    rows = ["%s lib %s\\tsome_test\\trun" % (c, c.replace("-", "_")) for c in crates]
+    if "bfe-ui" in crates and os.environ.get("QUICK_LAYOUT_RAN") == "1":
+        rows.append("bfe-ui test ui_suite\\tmenu_layout::a_test\\trun")
+    if "bfe-client" in crates and os.environ.get("QUICK_TRANSLATION_RAN") == "1":
+        rows.append("bfe-client lib bfe_client\\tapp::text_language::coverage::a_test\\trun")
     open(arguments[arguments.index("--write-list") + 1], "w").write("\\n".join(rows) + "\\n")
 """
 

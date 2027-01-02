@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# A short check before pushing a branch: the checks that need no full build, and the tests of the
-# crates the branch changes. Pull request CI then runs the rest.
+# A short, partial check before pushing a branch: the checks that need no full build, and the tests
+# of the crates the branch changes. Pull request CI then runs the rest.
 #
 #   bash build/ci/quick.sh [--parallel] [BASE]
 #
@@ -12,15 +12,17 @@
 #     the simulation's floating-point lint when sim changed
 #   - the Clippy budget and the determinism budget, over the crates that build with a changed
 #     crate (build/ci/quick_select.py), or all of theirs when a budget or its tools changed
-#   - the tests of the changed crates (the layout tests too when either UI source tree changed),
-#     and the release tests of bfe-script
+#   - the tests of the changed crates and of the crates that read a changed file
+#     (build/ci/quick_select.py INPUTS), and the release tests of bfe-script; a change to the menus
+#     or a language runs the layout tests and the client's translation tests, and fails if they
+#     did not run. A file it cannot place tests every crate, and says which file it was.
 #   - the Python tests when a Python file changed
 # It builds with the pinned compiler (rust/rust-toolchain.toml) and the workspace's own profiles,
 # as plain cargo and build/ci/focus.py do, in one target folder, one step after another. On a
 # machine with many cores and much memory, --parallel builds the budgets in a folder of their
 # own beside the tests. What it leaves to CI is printed at the end. A change of rust/Cargo.toml,
-# rust/Cargo.lock, the toolchain or a patched crate tests every crate: that is the whole of CI's
-# Linux tests, not a quick check.
+# a crate's Cargo.toml, rust/Cargo.lock, the toolchain or a patched crate tests every crate: that is
+# the whole of CI's Linux tests, not a quick check.
 set -euo pipefail
 
 parallel=0
@@ -68,38 +70,50 @@ end_step() {
   step_name=""
 }
 
-changed="$(git diff --name-only "${base}" HEAD; git diff --name-only HEAD; git ls-files --others --exclude-standard)"
-changed="$(printf '%s\n' "${changed}" | sed '/^$/d' | sort -u)"
-if [[ -z "${changed}" ]]; then
-  echo "nothing changed against ${base}"
-  exit 0
-fi
-
 # The strict list and the budgeted crates, read from the CI script so the two never differ.
 strict="$(sed -n '/^strict_clippy_crates=(/,/^)/p;/^wave_crates=(/,/^)/p' build/ci/linux.sh | grep -E '^  [a-z0-9-]+$' | tr -d ' ')"
 pre_hygiene="$(sed -n '/^pre_hygiene_crates=(/,/^)/p' build/ci/linux.sh | grep -E '^  [a-z0-9-]+$' | tr -d ' ')"
 
-test_crates=() features=() required=() extra=() strict_crates=() budget_crates=() determinism_crates=()
-all_crates=0 python_changed=0 policy_tests=1
+# Git paths can contain newlines. Keep them NUL-delimited until Python reads them.
+# A failed pipeline in process substitution would otherwise look like an empty selection.
+selection="$(
+  {
+    git diff --no-renames --name-only -z "${base}" HEAD &&
+    git diff --no-renames --name-only -z HEAD &&
+    git ls-files -z --others --exclude-standard
+  } | python3 build/ci/quick_select.py --null --strict "$(echo ${strict})" --budgeted "$(echo ${pre_hygiene})"
+)"
+if [[ "${selection}" == unchanged ]]; then
+  echo "nothing changed against ${base}: the quick check tests what a branch changes, so run it after an edit"
+  exit 0
+fi
+if [[ -z "${selection}" ]]; then
+  echo "error: no answer from quick_select.py" >&2
+  exit 1
+fi
+
+test_crates=() features=() required=() strict_crates=() budget_crates=() determinism_crates=()
+all_crates=0 whole="" translation_alone=0 python_changed=0 policy_tests=1
 while read -r key values; do
   words=()
   if [[ -n "${values}" ]]; then read -r -a words <<<"${values}"; fi
   case "${key}" in
     all) all_crates="${values}" ;;
+    whole) whole="${values}" ;;
     test) test_crates=(${words[@]+"${words[@]}"}) ;;
     features) features=(${words[@]+"${words[@]}"}) ;;
     require) required=(${words[@]+"${words[@]}"}) ;;
-    extra) extra=(${words[@]+"${words[@]}"}) ;;
+    translation) translation_alone="${values}" ;;
     strict) strict_crates=(${words[@]+"${words[@]}"}) ;;
     clippy-budget) budget_crates=(${words[@]+"${words[@]}"}) ;;
     determinism) determinism_crates=(${words[@]+"${words[@]}"}) ;;
     python) python_changed="${values}" ;;
     policy-tests) policy_tests="${values}" ;;
   esac
-done < <(printf '%s\n' "${changed}" |
-  python3 build/ci/quick_select.py --strict "$(echo ${strict})" --budgeted "$(echo ${pre_hygiene})")
+done <<<"${selection}"
 if [[ "${all_crates}" == 1 ]]; then
-  echo "the workspace's manifest, lock file, toolchain or a patched crate changed: every crate is tested"
+  echo "every crate is tested: ${whole} is the workspace's configuration or a manifest, or no crate" \
+    "owns it (build/ci/quick_select.py)"
 fi
 echo "crates to test: ${test_crates[*]:-none}${features[*]:+ (features ${features[*]})}"
 
@@ -142,8 +156,18 @@ budgets() {
   fi
 }
 
+# Whether a test list (run-tests.py --write-list) holds a test of PROGRAM whose name starts NAME.
+ran() {
+  awk -F '\t' -v program="$2" -v name="$3" \
+    '$1 == program && index($2, name) == 1 && $3 == "run" { found = 1 } END { exit !found }' "$1"
+}
+
+# The required tests and the program and name they must show in the list.
+layout_program="bfe-ui test ui_suite" layout_name="menu_layout::"
+translation_program="bfe-client lib bfe_client" translation_name="app::text_language::coverage::"
+
 tests() {
-  if [[ "${#test_crates[@]}" -eq 0 && "${#extra[@]}" -eq 0 ]]; then
+  if [[ "${#test_crates[@]}" -eq 0 && "${translation_alone}" != 1 ]]; then
     echo "no crate to test"
     return 0
   fi
@@ -155,20 +179,27 @@ tests() {
     if [[ "${#features[@]}" -gt 0 ]]; then test_args+=(--features "${features[*]}"); fi
     python3 build/ci/run-tests.py --write-list "${list}" -- --manifest-path "${manifest}" --locked \
       "${test_args[@]}" || status=$?
-    if [[ "${status}" == 0 && "${#required[@]}" -gt 0 ]]; then
-      program="${required[*]}"
-      tab=$'\t'
-      if ! grep -q "^${program}${tab}.*${tab}run\$" "${list}"; then
-        echo "error: ${program} ran no test: the layout tests were not built" >&2
+  fi
+  if [[ "${status}" == 0 && "${translation_alone}" == 1 ]]; then
+    echo "==> The client's translation tests"
+    python3 build/ci/run-tests.py --write-list "${list}.translation" -- --manifest-path "${manifest}" --locked \
+      -p bfe-client --lib -- "${translation_name}" || status=$?
+    cat "${list}.translation" >>"${list}" 2>/dev/null || true
+  fi
+  if [[ "${status}" == 0 ]]; then
+    for name in ${required[@]+"${required[@]}"}; do
+      case "${name}" in
+        layout) program="${layout_program}" test_name="${layout_name}" ;;
+        translation) program="${translation_program}" test_name="${translation_name}" ;;
+        *) echo "error: unknown required test ${name}" >&2; status=1; continue ;;
+      esac
+      if ! ran "${list}" "${program}" "${test_name}"; then
+        echo "error: no ${test_name} test of ${program} ran: the ${name} tests were not built or were skipped" >&2
         status=1
       fi
-    fi
+    done
   fi
-  if [[ "${status}" == 0 && "${#extra[@]}" -gt 0 ]]; then
-    echo "==> Tests of the changed generator: ${extra[*]}"
-    python3 build/ci/run-tests.py -- --manifest-path "${manifest}" --locked "${extra[@]}" || status=$?
-  fi
-  rm -f "${list}"
+  rm -f "${list}" "${list}.translation"
   if [[ "${status}" == 0 ]] && printf '%s\n' ${test_crates[@]+"${test_crates[@]}"} | grep -qx bfe-script; then
     echo "==> bfe-script tests in release"
     cargo test --manifest-path "${manifest}" --locked --release -p bfe-script || status=$?
@@ -209,7 +240,8 @@ fi
 end_step
 
 cat <<EOF
-==> Quick check passed in $((SECONDS - started)) s. Left to pull request CI:
+==> The quick check's steps passed in $((SECONDS - started)) s. It is a partial check; pull request CI
+runs the rest:
   - the tests of the crates this branch does not change (a change can break a crate that uses it)
   - Clippy -D warnings on unchanged strict crates, and the budgets of the crates no change builds with
   - the audio null-device test, the server's start and the test gate check (build/ci/linux.sh)
