@@ -39,6 +39,39 @@ manifest="rust/Cargo.toml"
 # rust/rust-toolchain.toml only inside rust/, and this script runs cargo from the root.
 pin="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust/rust-toolchain.toml | head -n 1)"
 export RUSTUP_TOOLCHAIN="${pin}"
+# What the build needs beyond Rust, checked before anything compiles: each missing tool by name,
+# and how to install it.
+missing=() install=""
+command -v git >/dev/null 2>&1 || missing+=("git")
+command -v python3 >/dev/null 2>&1 || missing+=("python3")
+case "$(uname -s)" in
+  Linux)
+    command -v cc >/dev/null 2>&1 || missing+=("a C compiler (cc)")
+    if ! command -v pkg-config >/dev/null 2>&1; then
+      missing+=("pkg-config")
+    else
+      for library in fontconfig alsa; do
+        pkg-config --exists "${library}" || missing+=("the ${library} development files")
+      done
+    fi
+    install="on Debian, Ubuntu or WSL2: sudo apt-get install build-essential pkg-config libfontconfig1-dev libasound2-dev"
+    ;;
+  Darwin)
+    command -v cc >/dev/null 2>&1 || missing+=("a C compiler (cc)")
+    install="xcode-select --install"
+    ;;
+  MINGW* | MSYS* | CYGWIN*)
+    command -v cmake >/dev/null 2>&1 || missing+=("cmake")
+    install="cmake comes with the Visual Studio Build Tools' C++ workload but is not on PATH: add its"
+    install+=" Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin folder to PATH, or run"
+    install+=" winget install Kitware.CMake. The quick check itself is meant for WSL2 (CONTRIBUTING.md)"
+    ;;
+esac
+if [[ "${#missing[@]}" -gt 0 ]]; then
+  printf 'error: the build needs %s\n' "${missing[@]}" >&2
+  if [[ -n "${install}" ]]; then echo "install: ${install}" >&2; fi
+  exit 1
+fi
 if ! cargo clippy --version >/dev/null 2>&1; then
   echo "error: Rust ${pin} with Clippy is needed: rustup toolchain install ${pin} --profile minimal" \
     "--component clippy --component rustfmt" >&2

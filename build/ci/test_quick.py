@@ -193,6 +193,11 @@ class QuickShTest(unittest.TestCase):
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
         write_executable(self.bin / "cargo", LOGGER.format(name="cargo", body=CARGO))
+        # The system tools the build needs: a C compiler, and pkg-config with the libraries,
+        # but for the one QUICK_MISSING_LIBRARY names.
+        write_executable(self.bin / "cc", "#!/bin/sh\nexit 0\n")
+        write_executable(self.bin / "pkg-config",
+                         '#!/bin/sh\n[ "$1" = --exists ] && [ "$2" = "${QUICK_MISSING_LIBRARY:-}" ] && exit 1\nexit 0\n')
         self.tree = tree
         self.git("init", "-q")
         self.git("add", "-A")
@@ -300,6 +305,16 @@ class QuickShTest(unittest.TestCase):
         tests = [c for c in calls if c.startswith("run-tests.py")][0]
         for entry in METADATA["packages"]:
             self.assertIn(f"-p {entry['name']}", tests)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the Linux libraries")
+    def test_a_missing_library_is_named_before_anything_builds(self):
+        os.environ["QUICK_MISSING_LIBRARY"] = "alsa"
+        self.addCleanup(os.environ.pop, "QUICK_MISSING_LIBRARY")
+        result, calls = self.run_quick()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("error: the build needs the alsa development files", result.stderr)
+        self.assertIn("libasound2-dev", result.stderr)
+        self.assertEqual(calls, [])
 
     def test_the_result_is_called_partial(self):
         result, _ = self.run_quick()
