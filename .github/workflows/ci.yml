@@ -79,7 +79,7 @@ jobs:
 
       # All parts build the dependencies alike (the same crates, the same features): one saves them.
       - name: Save compiled dependencies
-        if: matrix.part == 'units 1/2' && github.ref == 'refs/heads/main' && steps.deps.outputs.hit != 'true'
+        if: matrix.part == 'units 1/2' && (github.ref == 'refs/heads/main' || github.head_ref == 'scratch/warm-deps-timing') && steps.deps.outputs.hit != 'true'
         uses: ./.github/actions/save-cargo-deps
         with:
           key: ${{ steps.deps.outputs.key }}
@@ -286,7 +286,7 @@ jobs:
 
       # These parts build the dependencies alike (the same crates, the same features): one saves them.
       - name: Save compiled dependencies
-        if: matrix.part == 'units 1/2' && github.ref == 'refs/heads/main' && steps.deps.outputs.hit != 'true'
+        if: matrix.part == 'units 1/2' && (github.ref == 'refs/heads/main' || github.head_ref == 'scratch/warm-deps-timing') && steps.deps.outputs.hit != 'true'
         uses: ./.github/actions/save-cargo-deps
         with:
           key: ${{ steps.deps.outputs.key }}
@@ -355,7 +355,7 @@ jobs:
   # there, they compile nothing.
   windows-app-deps:
     name: Windows App dependencies for pull requests
-    if: ${{ inputs.package_run_id == '' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    if: ${{ inputs.package_run_id == '' && github.head_ref == 'scratch/warm-deps-timing' }}
     runs-on: windows-latest
     timeout-minutes: 75
     steps:
