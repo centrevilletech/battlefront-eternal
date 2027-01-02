@@ -260,9 +260,13 @@ class QuickShTest(unittest.TestCase):
         self.assertIn("-p bfe-wide", tests)
         self.assertNotIn("--features", tests)
         pin = quick_select.ROOT.joinpath("rust/rust-toolchain.toml").read_text().split('channel = "')[1].split('"')[0]
+        # The budgets each build in a folder of their own, everything else in cargo's own.
         for call in calls:
             if " | " in call:
-                self.assertTrue(call.endswith(f" | toolchain={pin} debug= target="), call)
+                settings, _, folder = call.rpartition(" target=")
+                self.assertTrue(settings.endswith(f" | toolchain={pin} debug="), call)
+                expected = "/rust/target/quick-determinism" if call.startswith("determinism.py") else ""
+                self.assertTrue(folder.endswith(expected) if expected else folder == "", call)
         self.assertIn("<== Tests:", result.stdout)
         self.assertIn("==> Budgets (at ", result.stdout)
         self.assertIn("policy.sh 0", calls)
@@ -293,7 +297,7 @@ class QuickShTest(unittest.TestCase):
         result, calls = self.run_quick("--parallel", "--all-budgets")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         budget = [c for c in calls if c.startswith("clippy_budget.py")][0]
-        self.assertTrue(budget.endswith("/rust/target/quick-budgets"), budget)
+        self.assertTrue(budget.endswith("/rust/target/quick-budgets/quick-clippy-budget"), budget)
         tests = [c for c in calls if c.startswith("run-tests.py")][0]
         self.assertTrue(tests.endswith(" target="), tests)
 

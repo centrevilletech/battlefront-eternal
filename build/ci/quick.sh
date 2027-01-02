@@ -186,13 +186,17 @@ if printf '%s\n' ${test_crates[@]+"${test_crates[@]}"} | grep -qx sim; then
     -- -D warnings -A clippy::all -A unused -A private_interfaces
 fi
 
+# Each budget builds in a folder of its own: run on the same crates with other lint settings, the
+# two budgets and the lints above would each re-check every workspace crate the last one checked.
+budget_target="${CARGO_TARGET_DIR:-${repo_root}/rust/target}"
 budgets() {
   if [[ "${#budget_crates[@]}" -gt 0 ]]; then
     echo "==> Clippy budget (build/ci/clippy-budget.json): ${budget_crates[*]}"
     only=()
     for crate in "${budget_crates[@]}"; do only+=(--only "${crate}"); done
     # shellcheck disable=SC2086
-    python3 build/ci/clippy_budget.py --base "${base}" --strict "$(echo ${strict})" "${only[@]}" ${pre_hygiene}
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${budget_target}}/quick-clippy-budget" \
+      python3 build/ci/clippy_budget.py --base "${base}" --strict "$(echo ${strict})" "${only[@]}" ${pre_hygiene}
   else
     echo "==> Clippy budget: no edited crate is in it"
   fi
@@ -200,7 +204,8 @@ budgets() {
     echo "==> Determinism budget (build/ci/determinism-budget.json): ${determinism_crates[*]}"
     only=()
     for crate in "${determinism_crates[@]}"; do only+=(--only "${crate}"); done
-    python3 build/ci/determinism.py --base "${base}" "${only[@]}"
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${budget_target}}/quick-determinism" \
+      python3 build/ci/determinism.py --base "${base}" "${only[@]}"
   else
     echo "==> Determinism budget: no edited crate is in it"
   fi
