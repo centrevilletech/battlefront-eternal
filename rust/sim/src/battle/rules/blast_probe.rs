@@ -20,6 +20,15 @@ pub struct Victim {
     pub weapons: Vec<String>,
 }
 
+/// Living soldier truth for test harnesses without exporting the full unit table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoldierTruth {
+    pub life: u32,
+    pub position: [f64; 3],
+    pub rounds: Vec<i32>,
+    pub pack: bool,
+}
+
 impl World {
     /// Every soldier on foot in the battle (not a droideka, not a rider), living or not.
     pub fn probe_victims(&mut self) -> Vec<Victim> {
@@ -77,6 +86,22 @@ impl World {
         let r = self.sim.store.unit.reference(slot)?;
         let u = self.sim.store.unit.get(r)?;
         Some((u.combat.health, u.alive && !u.combat.dead))
+    }
+
+    /// Living soldier truth in `slot` without exporting the full unit table.
+    pub fn probe_soldier_truth(&self, slot: u32) -> Option<SoldierTruth> {
+        let r = self.sim.store.unit.reference(slot)?;
+        let unit = self.sim.store.unit.get(r)?;
+        if !unit.alive { return None; }
+        let UnitBody::Soldier(soldier) = &unit.soldier else { return None };
+        let rounds = unit.combat.weapons.iter()
+            .map(|w| if w.per_shot > 0. {
+                let n = w.clip / w.per_shot;
+                if n < 0. { (-jsrt::js_round(-n)) as i32 } else { jsrt::js_round(n) as i32 }
+            } else { 0 })
+            .collect();
+        let pack = unit.combat.weapons.iter().any(|w| w.deployed);
+        Some(SoldierTruth { life: unit.generation as u32, position: soldier.position, rounds, pack })
     }
 
     /// The ordnance of the weapon of class `weapon` the soldier in `owner` carries, as his: with `fuse`, a

@@ -187,32 +187,10 @@ impl Link {
     }
 }
 
-/// The soldier in the server's own world after its newest tick.
-struct Truth {
-    life: u32,
-    position: [f64; 3],
-    /// The rounds left in each magazine.
-    rounds: Vec<i32>,
-    /// Whether one of his packs lies on the ground.
-    pack: bool,
-}
+use bfe_sim::battle::rules::blast_probe::SoldierTruth as Truth;
 
 fn truth(host: &bfe_server::world_worker::NativeWorldHost, id: u32) -> Option<Truth> {
-    use bfe_sim::gen::BlockHeader as B;
-    let block = host.context.export(u32::from(bfe_sim::gen::KIND_UNIT), 1).ok()?;
-    let (stride, rows, heap_at) = (block[B::STRIDE] as usize, block[B::ROWS] as usize, block[B::HEAP] as usize);
-    let heap = &block[heap_at..heap_at + block[B::HEAP_WORDS] as usize];
-    (0..rows).find_map(|i| {
-        let row = &block[B::WORDS + i * stride..B::WORDS + (i + 1) * stride];
-        if row[0] as u32 != id { return None; }
-        let mut unit = bfe_sim::gen::Unit::default();
-        unit.take_full(row, heap);
-        let bfe_sim::gen::UnitBody::Soldier(soldier) = &unit.soldier else { return None };
-        let rounds = unit.combat.weapons.iter()
-            .map(|w| if w.per_shot > 0. { (w.clip / w.per_shot).round() as i32 } else { 0 }).collect();
-        let pack = unit.combat.weapons.iter().any(|w| w.deployed);
-        unit.alive.then_some(Truth { life: unit.generation as u32, position: soldier.position, rounds, pack })
-    })
+    host.context.owned(|w| w.probe_soldier_truth(id)).ok().flatten()
 }
 
 /// Turns the shared 2004 fixture into a battle he can walk and fight in: 2 km of flat ground with one small block far
@@ -1236,3 +1214,61 @@ fn stands_still(family: GameFamily) {
 fn a_2004_player_is_shown_his_rounds_after_the_server_stood_still() { stands_still(GameFamily::Swbf1); }
 #[test]
 fn a_2005_player_is_shown_his_rounds_after_the_server_stood_still() { stands_still(GameFamily::Swbf2); }
+
+/// Compares `probe_soldier_truth` against legacy `export(KIND_UNIT, 1)` across movement,
+/// shooting, pack deployment, death, and respawn in both 2004 and 2005 battles.
+pub(super) fn verify_probe_soldier_truth_matches_full_export() {
+    fn legacy_truth(host: &bfe_server::world_worker::NativeWorldHost, id: u32) -> Option<Truth> {
+        use bfe_sim::gen::BlockHeader as B;
+        let block = host.context.export(u32::from(bfe_sim::gen::KIND_UNIT), 1).ok()?;
+        let (stride, rows, heap_at) = (block[B::STRIDE] as usize, block[B::ROWS] as usize, block[B::HEAP] as usize);
+        let heap = &block[heap_at..heap_at + block[B::HEAP_WORDS] as usize];
+        (0..rows).find_map(|i| {
+            let row = &block[B::WORDS + i * stride..B::WORDS + (i + 1) * stride];
+            if row[0] as u32 != id { return None; }
+            let mut unit = bfe_sim::gen::Unit::default();
+            unit.take_full(row, heap);
+            let bfe_sim::gen::UnitBody::Soldier(soldier) = &unit.soldier else { return None };
+            let rounds = unit.combat.weapons.iter()
+                .map(|w| if w.per_shot > 0. { (w.clip / w.per_shot).round() as i32 } else { 0 }).collect();
+            let pack = unit.combat.weapons.iter().any(|w| w.deployed);
+            unit.alive.then_some(Truth { life: unit.generation as u32, position: soldier.position, rounds, pack })
+        })
+    }
+    for (family, weapon) in [(GameFamily::Swbf1, Arm::Automatic), (GameFamily::Swbf2, Arm::Pack)] {
+        let mut battle = begin(family, weapon);
+        let mut saw_alive = false;
+        let mut saw_dead = false;
+        let mut saw_fire_or_pack = false;
+        for step in 0..320u32 {
+            let mut cmd = ClientCommand::default();
+            if (60..140).contains(&step) {
+                cmd.held = 1 << ClientHeld::Forward as u8;
+                if weapon == Arm::Pack {
+                    cmd.held |= 1 << ClientHeld::Secondary as u8;
+                    if step == 80 { cmd.actions = 1 << ClientAction::FireSecondary as u8; cmd.secondary_count = 1; }
+                } else {
+                    cmd.held |= 1 << ClientHeld::Primary as u8;
+                    if step == 80 { cmd.actions = 1 << ClientAction::FirePrimary as u8; cmd.primary_count = 1; }
+                }
+            }
+            if step == 180 {
+                let p = &mut battle.clients[0];
+                p.sender.request_suicide(&p.receiver);
+            }
+            battle.step_with_rtt(Some(2. * WAY * TICK_MS), |_, _| (cmd.clone(), ClientLook::default()));
+            let id = battle.clients[0].receiver.own.id as u32;
+            let expected = legacy_truth(&battle.host, id);
+            let actual = truth(&battle.host, id);
+            assert_eq!(actual, expected, "{family:?} step {step} mismatch");
+            if let Some(t) = &actual {
+                saw_alive = true;
+                if t.pack || t.rounds.iter().any(|&r| r > 0) { saw_fire_or_pack = true; }
+            } else if saw_alive {
+                saw_dead = true;
+            }
+            battle.clients[0].receiver.publications.clear();
+        }
+        assert!(saw_alive && saw_dead && saw_fire_or_pack, "{family:?} did not cover alive/dead/weapons");
+    }
+}

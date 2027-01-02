@@ -4531,6 +4531,11 @@ mod flight;
 mod herospawn;
 mod modded;
 mod poor_link;
+
+#[test]
+fn probe_soldier_truth_matches_full_unit_export_in_2004_and_2005() {
+    poor_link::verify_probe_soldier_truth_matches_full_export();
+}
 mod poses;
 mod repair;
 mod saber_trail;
