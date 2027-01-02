@@ -42,6 +42,8 @@ METADATA = {"packages": [
     package("content"), package("bfe-desktop", "content"),
 ]}
 METADATA["workspace_members"] = [p["id"] for p in METADATA["packages"]]
+# Every crate is tested but the generator, whose tests are in sim.
+EVERY = sorted(p["name"] for p in METADATA["packages"] if p["name"] != "sim-gen")
 
 
 def select(*paths, all_budgets=True):
@@ -123,7 +125,7 @@ class SelectTest(unittest.TestCase):
                 chosen = select("docs/development.md", path)
                 self.assertEqual(chosen["all"], ["1"])
                 self.assertEqual(chosen["whole"], [json.dumps(path)])
-                self.assertEqual(len(chosen["test"]), len(METADATA["packages"]))
+                self.assertEqual(chosen["test"], EVERY)
         for path in ("README.md", "tests/test_tool.py", "docs/new.md", ".github/workflows/x.yml", "LICENSE",
                      ".gitignore", "tests/check.mjs"):
             with self.subTest(path=path):
@@ -131,15 +133,20 @@ class SelectTest(unittest.TestCase):
 
     def test_the_generator_runs_with_the_simulation(self):
         chosen = select("rust/sim-gen/src/lib.rs")
-        self.assertEqual(chosen["test"], ["sim", "sim-gen"])
+        self.assertEqual(chosen["test"], ["sim"])
+        self.assertEqual(chosen["require"], ["generator"])
         self.assertEqual(chosen["strict"], ["sim-gen"])
+        # Every crate, as for a manifest: still not sim-gen beside sim.
+        chosen = select("rust/Cargo.lock")
+        self.assertNotIn("sim-gen", chosen["test"])
+        self.assertEqual(chosen["require"], ["generator", "layout", "translation"])
 
     def test_the_manifest_or_a_patched_crate_tests_and_budgets_everything(self):
         for path in ("rust/Cargo.lock", "rust/wgpu-stencil/src/lib.rs", "rust/.cargo/config.toml"):
             with self.subTest(path=path):
                 chosen = select(path)
                 self.assertEqual(chosen["all"], ["1"])
-                self.assertEqual(len(chosen["test"]), len(METADATA["packages"]))
+                self.assertEqual(chosen["test"], EVERY)
                 self.assertEqual(chosen["clippy-budget"], sorted(BUDGETED))
                 self.assertEqual(chosen["determinism"], sorted(quick_select.DETERMINISM))
 
@@ -351,8 +358,8 @@ class QuickShTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('every crate is tested: "tests/fixtures/new/record.bin"', result.stdout)
         tests = [c for c in calls if c.startswith("run-tests.py")][0]
-        for entry in METADATA["packages"]:
-            self.assertIn(f"-p {entry['name']}", tests)
+        for name in EVERY:
+            self.assertIn(f"-p {name} ", tests + " ")
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "the Linux libraries")
     def test_a_missing_library_is_named_before_anything_builds(self):
@@ -380,7 +387,8 @@ class QuickShTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         tests = [c for c in calls if c.startswith("run-tests.py")]
         self.assertEqual(len(tests), 1)
-        self.assertIn("-p sim -p sim-gen", tests[0])
+        self.assertIn("-p sim ", tests[0])
+        self.assertNotIn("sim-gen", tests[0])
 
     def test_a_crate_whose_tests_did_not_run_fails(self):
         (self.tree / "rust/v8math/lib.rs").write_text("// changed\n")
@@ -395,7 +403,7 @@ class QuickShTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"QUICK_GEN": "ignored"}):
             result, _ = self.run_quick(change="rust/sim-gen/lib.rs")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("no generator test (gen_tests::) of sim ran", result.stderr)
+        self.assertIn("no gen_tests:: test of sim lib bfe_sim ran", result.stderr)
 
     def test_an_edited_rust_file_that_reads_an_unlisted_file_stops_the_check(self):
         (self.tree / "docs").mkdir()
@@ -455,8 +463,8 @@ class QuickShTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('every crate is tested: "rust/Cargo.lock"', result.stdout)
         tests = [c for c in calls if c.startswith("run-tests.py")][0]
-        for entry in METADATA["packages"]:
-            self.assertIn(f"-p {entry['name']}", tests)
+        for name in EVERY:
+            self.assertIn(f"-p {name} ", tests + " ")
 
     def test_deleting_a_file_tests_its_crate(self):
         self.git("rm", "-q", "rust/content/lib.rs")

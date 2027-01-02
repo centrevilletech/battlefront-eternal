@@ -17,7 +17,7 @@ Prints one line per item, the key first:
   whole PATH       the first file that made it so
   test CRATES      the crates whose tests run (cargo test -p ...)
   features LIST    features the test run needs (bfe-ui/game when bfe-ui is tested)
-  require NAMES    tests that must have run: layout, translation
+  require NAMES    tests that must have run: generator, layout, translation
   translation 0|1  run the client's translation test on its own (bfe-client is not tested)
   strict CRATES    the changed crates of the strict Clippy list
   clippy-budget CRATES   the budgeted crates to measure: the edited ones, or with --all-budgets
@@ -255,12 +255,17 @@ def select(paths, crates, strict, budgeted, all_budgets=False):
         translation |= owned[2]
     everything = whole is not None
     tests = set(crates) if everything else changed | readers
-    # The generator's tests are in sim: both run, as in CI.
-    if "sim-gen" in tests:
+    # The generator has no tests of its own: they are in sim's library, under gen_tests::. It is
+    # not named to cargo beside sim, which then builds sim's test programs twice over (and
+    # run-tests.py rightly refuses programs its build did not report).
+    generator = "sim-gen" in tests
+    if generator:
+        tests.discard("sim-gen")
         tests.add("sim")
     ui = "bfe-ui" in tests
     # A change the translation test reads runs it: with the client's tests, or on its own.
-    require = (["layout"] if ui else []) + (["translation"] if translation or "bfe-client" in tests else [])
+    require = ((["generator"] if generator else []) + (["layout"] if ui else [])
+               + (["translation"] if translation or "bfe-client" in tests else []))
     tools = everything or any(starts(path, BUDGET_INPUTS) for path in paths)
     clippy_owners = budgeted if tools else [c for c in budgeted if c in builds_with(crates, changed, dev=True)]
     lib_owners = DETERMINISM if tools else [c for c in DETERMINISM if c in builds_with(crates, changed, dev=False)]

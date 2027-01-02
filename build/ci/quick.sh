@@ -255,15 +255,9 @@ tests() {
     cat "${list}.translation" >>"${list}" 2>/dev/null || true
   fi
   if [[ "${status}" == 0 ]]; then
-    # Each tested crate ran at least one test that is not ignored. sim-gen has none of its own:
-    # its tests are in sim's library.
+    # Each tested crate ran at least one test that is not ignored.
     for crate in ${test_crates[@]+"${test_crates[@]}"}; do
-      if [[ "${crate}" == sim-gen ]]; then
-        if ! ran "${list}" "sim lib bfe_sim" "gen_tests::"; then
-          echo "error: no generator test (gen_tests::) of sim ran" >&2
-          status=1
-        fi
-      elif ! awk -F '\t' -v crate="${crate} " '$3 == "run" && index($1, crate) == 1 { found = 1 }
+      if ! awk -F '\t' -v crate="${crate} " '$3 == "run" && index($1, crate) == 1 { found = 1 }
           END { exit !found }' "${list}"; then
         echo "error: no test of ${crate} ran that is not ignored" >&2
         status=1
@@ -271,6 +265,7 @@ tests() {
     done
     for name in ${required[@]+"${required[@]}"}; do
       case "${name}" in
+        generator) program="sim lib bfe_sim" test_name="gen_tests::" ;;
         layout) program="${layout_program}" test_name="${layout_name}" ;;
         translation) program="${translation_program}" test_name="${translation_name}" ;;
         *) echo "error: unknown required test ${name}" >&2; status=1; continue ;;
