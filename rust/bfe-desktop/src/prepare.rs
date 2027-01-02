@@ -2733,16 +2733,19 @@ mod tree_stop_tests {
     }
 
     /// Not a test by itself: with `BFE_TREE_SLEEPER` set it is the grandchild of
-    /// [`stopping_on_windows_ends_the_grandchildren_too`], writing the time to that file until it is
-    /// ended, until the file beside it named by [`sleeper_stop`] exists, or at most a minute.
+    /// [`stopping_on_windows_ends_the_grandchildren_too`], writing its tick count to that file until
+    /// it is ended, or at most a minute. When the file beside it named by [`sleeper_file`] ".stop"
+    /// exists it writes ".stopped" and ends.
     #[test]
     fn tree_sleeper() {
         let Some(path) = std::env::var_os("BFE_TREE_SLEEPER") else {
             return;
         };
-        let stop = sleeper_stop(path.as_ref());
+        let path = std::path::PathBuf::from(path);
+        let stop = sleeper_file(&path, ".stop");
         for tick in 0..600 {
             if stop.exists() {
+                let _ = fs::write(sleeper_file(&path, ".stopped"), "");
                 return;
             }
             let _ = fs::write(&path, tick.to_string());
@@ -2750,11 +2753,27 @@ mod tree_stop_tests {
         }
     }
 
-    /// The file that ends a sleeper writing to `marker`.
-    fn sleeper_stop(marker: &std::path::Path) -> std::path::PathBuf {
-        let mut stop = marker.as_os_str().to_owned();
-        stop.push(".stop");
-        stop.into()
+    /// The file beside a sleeper's `marker` with `suffix` added to its name.
+    fn sleeper_file(marker: &std::path::Path, suffix: &str) -> std::path::PathBuf {
+        let mut file = marker.as_os_str().to_owned();
+        file.push(suffix);
+        file.into()
+    }
+
+    /// A sleeper's marker, and its stop and stopped files, none left from an earlier run.
+    #[cfg(windows)]
+    fn new_sleeper_marker(name: &str) -> std::path::PathBuf {
+        let marker = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        for file in [marker.clone(), sleeper_file(&marker, ".stop"), sleeper_file(&marker, ".stopped")] {
+            let _ = fs::remove_file(file);
+        }
+        marker
+    }
+
+    /// The tick a sleeper last wrote, or None while the file is missing, empty or half written.
+    #[cfg(windows)]
+    fn sleeper_tick(marker: &std::path::Path) -> Option<u32> {
+        fs::read_to_string(marker).ok()?.trim().parse().ok()
     }
 
     /// The client ends a preparation with its whole tree on Windows: `cmd` stands for the tools'
@@ -2762,8 +2781,7 @@ mod tree_stop_tests {
     #[cfg(windows)]
     #[test]
     fn stopping_on_windows_ends_the_grandchildren_too() {
-        let marker = std::env::temp_dir().join(format!("bfe-tree-sleeper-{}", std::process::id()));
-        let _ = fs::remove_file(&marker);
+        let marker = new_sleeper_marker("bfe-tree-sleeper");
         let exe = std::env::current_exe().unwrap();
         let mut child = Command::new("cmd")
             .arg("/c")
@@ -2796,8 +2814,7 @@ mod tree_stop_tests {
     #[cfg(windows)]
     #[test]
     fn on_windows_ending_only_the_first_process_leaves_the_grandchild() {
-        let marker = std::env::temp_dir().join(format!("bfe-tree-control-{}", std::process::id()));
-        let _ = fs::remove_file(&marker);
+        let marker = new_sleeper_marker("bfe-tree-control");
         let exe = std::env::current_exe().unwrap();
         let mut child = Command::new("cmd")
             .arg("/c")
@@ -2808,25 +2825,39 @@ mod tree_stop_tests {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let read = || fs::read_to_string(&marker).unwrap_or_default();
         let started = std::time::Instant::now();
-        while read().is_empty() && started.elapsed().as_secs() < 60 {
+        while sleeper_tick(&marker).is_none() && started.elapsed().as_secs() < 60 {
             thread::sleep(std::time::Duration::from_millis(100));
         }
         let _ = child.kill();
         let _ = child.wait();
-        // The orphaned sleeper writes a new time within a few ticks; then the stop file ends it.
-        let a = read();
+        // The orphaned sleeper goes on counting: two readable ticks, the second after the first.
         let killed = std::time::Instant::now();
-        while read() == a && killed.elapsed().as_secs() < 3 {
+        let mut first = None;
+        let mut counted = false;
+        while !counted && killed.elapsed().as_secs() < 5 {
+            match (first, sleeper_tick(&marker)) {
+                (None, Some(tick)) => first = Some(tick),
+                (Some(earlier), Some(tick)) => counted = tick > earlier,
+                _ => {}
+            }
             thread::sleep(std::time::Duration::from_millis(50));
         }
-        let changed = read() != a;
-        let stop = sleeper_stop(&marker);
-        let _ = fs::write(&stop, "");
-        thread::sleep(std::time::Duration::from_millis(300));
-        let _ = fs::remove_file(&marker);
-        let _ = fs::remove_file(&stop);
-        assert!(changed, "ending the first process alone already ended the grandchild here");
+        // Then the stop file ends it, and it says so. Left in place if it never does, the stop
+        // file still ends it later.
+        let _ = fs::write(sleeper_file(&marker, ".stop"), "");
+        let asked = std::time::Instant::now();
+        let stopped = sleeper_file(&marker, ".stopped");
+        while !stopped.exists() && asked.elapsed().as_secs() < 5 {
+            thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let acknowledged = stopped.exists();
+        if acknowledged {
+            for file in [marker.clone(), sleeper_file(&marker, ".stop"), stopped] {
+                let _ = fs::remove_file(file);
+            }
+        }
+        assert!(counted, "ending the first process alone already ended the grandchild here");
+        assert!(acknowledged, "the grandchild did not end when asked to");
     }
 }
