@@ -1282,7 +1282,7 @@ must match before spawning:
   where every number the battle plays with was the same. Clients and
   servers of this version also compute a play digest (`play` in the hello:
   `{"digest": "bfe-play2-sha256-...", "parts": {...}}`,
-  `rust/bfe-content-native/src/fingerprint/play.rs`): the same files
+  `rust/bfe-content-admission/src/fingerprint/play.rs`): the same files
   without the archive records, the shared file's text, fonts and pictures,
   and a world's and an army's pictures, lighting, sky and foliage, and how a
   world's ground is drawn (its texture axes, rotations, layer slots and bounds) and its

@@ -946,9 +946,9 @@ fn multiplayer_scripts_see_spawn_paths_only_in_the_selected_world() {
     let (mut files, options, selection) = flat_files(FlatMission::invented(), 35, false);
     let path = "maps/arena/map.json";
     let mut map: serde_json::Value = serde_json::from_slice(&files.read(path).unwrap()).unwrap();
-    map["missions"]["01_arena_match"]["layers"] = serde_json::json!(["FIRST_READ", "abcd", "first_read"]);
-    map["layerIndex"] = serde_json::json!({"ABCD": "active"});
-    map["spawns"]["bare"] = serde_json::json!([[9, 0, 9, 0]]);
+    map["missions"]["01_arena_match"]["layers"] = crate::test_json(r#"["FIRST_READ", "abcd", "first_read"]"#);
+    map["layerIndex"] = crate::test_json(r#"{"ABCD": "active"}"#);
+    map["spawns"]["bare"] = crate::test_json(r#"[[9, 0, 9, 0]]"#);
     let named = |name: &str, points: &[[f64; 3]]| serde_json::json!({"name": name,
         "nodes": points.iter().map(|p| serde_json::json!({"position": p, "rotation": [1, 0, 0, 0]})).collect::<Vec<_>>()});
     map["paths"] = serde_json::json!([named("north_spawn", &[[0.; 3], [1.5, 0., 0.], [-1.5, 0., 0.]]),

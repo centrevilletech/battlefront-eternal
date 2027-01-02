@@ -44,3 +44,9 @@ pub mod world;
 
 #[cfg(test)]
 extern crate self as bfe_sim;
+
+/// Parse a static JSON literal in unit tests without expanding serde_json::json!.
+#[cfg(test)]
+pub(crate) fn test_json(json: &str) -> serde_json::Value {
+    serde_json::from_str(json).expect("valid test JSON literal")
+}

@@ -1,0 +1,68 @@
+name: Save compiled release dependencies
+description: >-
+  Cuts the release build folders down to the compiled dependencies and the patched crates
+  (build/ci/prune_target.py --patched) and saves them, and Cargo's downloads beside them. Call it on
+  main only, after the job has packaged the programs (the cut removes them), and only when
+  restore-release-deps found no exact match of one of the two: a key is saved once. Nothing compiled is saved without
+  a key, or when the build inputs no longer give the digest the key carries.
+
+inputs:
+  name:
+    description: The platform restore-release-deps was given
+    required: true
+  key:
+    description: The key restore-release-deps gave
+    required: true
+  target:
+    description: The target triple the release build names with --target
+    required: true
+  hit:
+    description: restore-release-deps's hit
+    required: true
+  downloads-hit:
+    description: restore-release-deps's downloads-hit
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - id: check
+      name: The build inputs still give the cache key's digest
+      if: inputs.key != '' && inputs.hit != 'true'
+      continue-on-error: true
+      shell: bash
+      env:
+        KEY: ${{ inputs.key }}
+        TARGET: ${{ inputs.target }}
+      run: |
+        if [[ "${RUNNER_OS}" == Windows ]]; then python=python; else python=python3; fi
+        "${python}" build/ci/cache_key.py check "${KEY}" --target "${TARGET}"
+
+    - name: Keep only the compiled dependencies and the patched crates
+      if: steps.check.outcome == 'success'
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        if [[ "${RUNNER_OS}" == Windows ]]; then python=python; else python=python3; fi
+        for folder in rust/target/release "rust/target/${TARGET}/release"; do
+          "${python}" build/ci/prune_target.py --patched "${folder}"
+        done
+
+    - if: steps.check.outcome == 'success'
+      uses: actions/cache/save@v6
+      with:
+        # The same list as restore-release-deps.
+        path: |
+          rust/target/release/
+          rust/target/${{ inputs.target }}/release/
+        key: ${{ inputs.key }}
+
+    - if: inputs.downloads-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+        key: release-downloads-v2-${{ inputs.name }}-${{ hashFiles('rust/Cargo.lock') }}

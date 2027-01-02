@@ -2779,9 +2779,22 @@ mod tests {
             .replace("STOPPING_STATUS = \"running\"", &format!("STOPPING_STATUS = {stopping:?}"))
     }
 
-    /// A controller hosting the fake server in a fresh folder, and LAN options for it.
+    /// A controller hosting the fake server in a fresh folder, and LAN options for it. The fake is
+    /// a Python program: on a busy computer it can take seconds to answer at all, so it has 400
+    /// polls (20 s) to come up; a fake that answers is never waited for longer.
     #[cfg(unix)]
     fn fake_host(label: &str, stop_linger: f64, stopping: &str) -> (PathBuf, HostController, HostOptions) {
+        fake_host_polling(label, stop_linger, stopping, 400, Duration::from_millis(50))
+    }
+
+    #[cfg(unix)]
+    fn fake_host_polling(
+        label: &str,
+        stop_linger: f64,
+        stopping: &str,
+        polls: usize,
+        interval: Duration,
+    ) -> (PathBuf, HostController, HostOptions) {
         let dir = temp_test_dir(label);
         let state_root = dir.join("state");
         let content_root = dir.join("content");
@@ -2794,8 +2807,8 @@ mod tests {
         cfg.admin_port = free_loopback_port();
         cfg.game_port = free_loopback_port();
         cfg.launch_outside = false;
-        cfg.ready_poll_attempts = 40;
-        cfg.ready_poll_interval = Duration::from_millis(50);
+        cfg.ready_poll_attempts = polls;
+        cfg.ready_poll_interval = interval;
         let opts = HostOptions {
             name: "Test LAN Host".to_string(),
             mode: HostMode::Lan,
@@ -2811,7 +2824,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_server_loading_the_playlist_gets_time_to_finish() {
-        let (dir, controller, opts) = fake_host("loading", 0.0, "stopping");
+        // The normal limit of 40 polls, which the fake's 42 "loading" answers outlast. The polls
+        // before the fake answers at all count against that limit too: a quarter of a second apart,
+        // they give it 10 s to come up.
+        let (dir, controller, opts) = fake_host_polling("loading", 0.0, "stopping", 40, Duration::from_millis(250));
         let script = fake_bfeserver(0.0, "stopping").replace("LOADING_POLLS = 0", "LOADING_POLLS = 42");
         crate::test_programs::write(&controller.config.executable, script.as_bytes());
         // The fake answers "loading" for longer than the normal 40 polls.
@@ -2910,7 +2926,8 @@ mod tests {
         cfg.admin_port = admin_port;
         cfg.game_port = game_port;
         cfg.launch_outside = false;
-        cfg.ready_poll_attempts = 40;
+        // As at `fake_host`: 20 s for the Python fake to come up on a busy computer.
+        cfg.ready_poll_attempts = 400;
         cfg.ready_poll_interval = Duration::from_millis(50);
 
         // Construct the controller and LAN `HostOptions` (`mode: Lan`, `map: "nab2"`, `side: "rep"`, `max_players: 12`).

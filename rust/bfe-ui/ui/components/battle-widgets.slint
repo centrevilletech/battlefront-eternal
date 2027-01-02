@@ -5,7 +5,7 @@
 import { Theme } from "../theme.slint";
 import { Surface } from "surface.slint";
 import { PageButton } from "button.slint";
-import { ScrollThumb } from "scroll-thumb.slint";
+import { ConditionalScrollThumb } from "scroll-thumb.slint";
 
 // The screen font's "line-height: normal" it.
 export global SpawnCss {
@@ -293,7 +293,6 @@ export component BattleTeamCard inherits Rectangle {
     name-measure := Text {
         visible: false;
         text: root.model.name;
-        font-family: Theme.font-family;
         font-size: root.name-size;
         font-weight: 900;
         letter-spacing: 0.12 * root.name-size;
@@ -342,7 +341,6 @@ export component BattleTeamCard inherits Rectangle {
                 // Thai lower strokes need the whole line box.
                 : Theme.text-language == "th" ? SpawnCss.line(root.name-size) : root.name-size;
             text: root.model.name;
-            font-family: Theme.font-family;
             font-size: root.name-fit;
             font-weight: 900;
             letter-spacing: 0.12 * root.name-fit;
@@ -360,7 +358,6 @@ export component BattleTeamCard inherits Rectangle {
             width: root.inner-w;
             height: SpawnCss.line(root.count-size);
             text: root.model.tickets;
-            font-family: Theme.font-family;
             font-size: root.count-size;
             font-weight: 800;
             color: root.model.bleeding ? Theme.bfe-team-foe : Theme.bfe-text;
@@ -387,7 +384,6 @@ export component BattleTeamCard inherits Rectangle {
 
             Text {
                 text: root.model.badge-text;
-                font-family: Theme.font-family;
                 font-size: root.badge-size;
                 font-weight: 800;
                 letter-spacing: 0.22 * root.badge-size;
@@ -413,7 +409,6 @@ export component BattleTeamCard inherits Rectangle {
                     width: 100%;
                     height: 100%;
                     text: root.model.badge-text;
-                    font-family: Theme.font-family;
                     font-size: root.badge-size;
                     font-weight: 800;
                     letter-spacing: 0.22 * root.badge-size;
@@ -427,7 +422,6 @@ export component BattleTeamCard inherits Rectangle {
         badge-ruler := Text {
             visible: false;
             text: Theme.fit-text && root.model.badge-mode == "auto" ? root.model.badge-text : "";
-            font-family: Theme.font-family;
             font-size: root.badge-size;
             font-weight: 800;
         }
@@ -442,7 +436,6 @@ export component BattleTeamCard inherits Rectangle {
             width: root.inner-w;
             height: root.state-h;
             text: root.model.badge-text;
-            font-family: Theme.font-family;
             font-size: Theme.fit-text
                 ? clamp(0.98 * root.inner-w / max(1, self.natural), min(8px, root.badge-size), root.badge-size) : root.badge-size;
             font-weight: 800;
@@ -510,7 +503,6 @@ export component BattleSwitchGlow inherits Rectangle {
     measure := Text {
         visible: false;
         text: root.model.badge-text;
-        font-family: Theme.font-family;
         font-size: root.badge-size;
         font-weight: 800;
         letter-spacing: 0.22 * root.badge-size;
@@ -542,71 +534,73 @@ export component BattleSwapControl inherits Rectangle {
     height: 100%;
     background: transparent;
 
-    // .bfe-spawn-swap: the accent's arrows on black at .5, a 1px border of the accent at 55%, its glow.
     if root.active : Rectangle {
-        x: (root.swap-x - root.swap-size * 0.5) * 1px;
-        y: (root.swap-y - root.swap-size * 0.5) * 1px;
-        width: root.swap-size * 1px;
-        height: root.swap-size * 1px;
-        border-radius: (root.swap-size * 0.5) * 1px;
-        background: swap-touch.has-hover ? Theme.bfe-accent.with-alpha(0.28) : rgba(0, 0, 0, 0.5);
-        border-width: 1px;
-        border-color: Theme.bfe-accent.with-alpha(0.55);
-        drop-shadow-blur: 16px;
-        drop-shadow-color: Theme.bfe-accent.with-alpha(0.25);
-
-        // The "\u{21c4}" glyph at clamp(16px, 2.5vh, 26px) (CSS order).
-        BattleSwapIcon {
-            x: (parent.width - self.width) * 0.5;
-            y: (parent.height - self.height) * 0.5;
-            width: 0.8 * clamp(2.5 * Theme.vh, 16px, 26px);
-            height: 0.7 * clamp(2.5 * Theme.vh, 16px, 26px);
-            ink: Theme.bfe-accent;
-        }
-
-        swap-touch := TouchArea {
-            width: 100%;
-            height: 100%;
-            mouse-cursor: pointer;
-            clicked => { root.toggled(); }
-        }
-    }
-
-    // .bfe-spawn-teamkeys: two key caps (1.1em, line height 1.2, .1em/.4em padding, at least 1.9em wide,
-    // a 1px border in the dim text colour) and the words, .45em apart.
-    if root.active : HorizontalLayout {
-        x: 0px;
-        y: root.switch-hint-y * 1px;
-        width: parent.width;
-        height: root.hint-size * 1.54 + 2px;
-        alignment: center;
-        spacing: 0.45 * root.hint-size;
-
-        for right in [false, true] : Rectangle {
-            width: 2.09 * root.hint-size;
-            height: parent.height;
-            border-radius: 3px;
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        // .bfe-spawn-swap: the accent's arrows on black at .5, a 1px border of the accent at 55%, its glow.
+        Rectangle {
+            x: (root.swap-x - root.swap-size * 0.5) * 1px;
+            y: (root.swap-y - root.swap-size * 0.5) * 1px;
+            width: root.swap-size * 1px;
+            height: root.swap-size * 1px;
+            border-radius: (root.swap-size * 0.5) * 1px;
+            background: swap-touch.has-hover ? Theme.bfe-accent.with-alpha(0.28) : rgba(0, 0, 0, 0.5);
             border-width: 1px;
-            border-color: Theme.bfe-text-dim;
+            border-color: Theme.bfe-accent.with-alpha(0.55);
+            drop-shadow-blur: 16px;
+            drop-shadow-color: Theme.bfe-accent.with-alpha(0.25);
 
-            BattleArrow {
+            // The "\u{21c4}" glyph at clamp(16px, 2.5vh, 26px) (CSS order).
+            BattleSwapIcon {
                 x: (parent.width - self.width) * 0.5;
                 y: (parent.height - self.height) * 0.5;
-                width: 1.0 * root.hint-size;
-                height: 0.8 * root.hint-size;
-                right: right;
-                ink: Theme.bfe-text-dim;
+                width: 0.8 * clamp(2.5 * Theme.vh, 16px, 26px);
+                height: 0.7 * clamp(2.5 * Theme.vh, 16px, 26px);
+                ink: Theme.bfe-accent;
+            }
+
+            swap-touch := TouchArea {
+                width: 100%;
+                height: 100%;
+                mouse-cursor: pointer;
+                clicked => { root.toggled(); }
             }
         }
 
-        Text {
-            text: Theme.controller-confirm != "" ? (Theme.localized("D-PAD TO SWITCH TEAM")) : (Theme.localized("OR CLICK TO SWITCH TEAM"));
-            font-family: Theme.font-family;
-            font-size: root.hint-size;
-            font-weight: 800;
-            letter-spacing: 0.24 * root.hint-size;
-            color: Theme.bfe-text-faint;
-            vertical-alignment: center;
+        // .bfe-spawn-teamkeys: two key caps (1.1em, line height 1.2, .1em/.4em padding, at least 1.9em wide,
+        // a 1px border in the dim text colour) and the words, .45em apart.
+        HorizontalLayout {
+            x: 0px;
+            y: root.switch-hint-y * 1px;
+            width: parent.width;
+            height: root.hint-size * 1.54 + 2px;
+            alignment: center;
+            spacing: 0.45 * root.hint-size;
+
+            for right in [false, true] : Rectangle {
+                width: 2.09 * root.hint-size;
+                height: parent.height;
+                border-radius: 3px;
+                border-width: 1px;
+                border-color: Theme.bfe-text-dim;
+
+                BattleArrow {
+                    x: (parent.width - self.width) * 0.5;
+                    y: (parent.height - self.height) * 0.5;
+                    width: 1.0 * root.hint-size;
+                    height: 0.8 * root.hint-size;
+                    right: right;
+                    ink: Theme.bfe-text-dim;
+                }
+            }
+
+            Text {
+                text: Theme.controller-confirm != "" ? (Theme.localized("D-PAD TO SWITCH TEAM")) : (Theme.localized("OR CLICK TO SWITCH TEAM"));
+                font-size: root.hint-size;
+                font-weight: 800;
+                letter-spacing: 0.24 * root.hint-size;
+                color: Theme.bfe-text-faint;
+                vertical-alignment: center;
+            }
         }
     }
 }
@@ -623,7 +617,6 @@ export component BattleRosterHeader inherits Rectangle {
         y: 0px;
         height: root.height;
         text: root.label;
-        font-family: Theme.font-family;
         font-size: root.sec-size;
         font-weight: 800;
         letter-spacing: 0.28 * root.sec-size;
@@ -699,7 +692,6 @@ export component BattleClassCard inherits Rectangle {
             width: root.width - 2 * (root.border + root.bar-inset + Theme.vw);
             height: root.bar-h;
             text: root.model.name;
-            font-family: Theme.font-family;
             font-size: root.head-size;
             font-weight: 800;
             letter-spacing: 0.12 * root.head-size;
@@ -716,7 +708,6 @@ export component BattleClassCard inherits Rectangle {
             width: root.width - 2 * (root.border + Theme.vw);
             height: root.row-h;
             text: root.model.note;
-            font-family: Theme.font-family;
             font-size: root.wep-size;
             font-weight: 700;
             letter-spacing: 0.08 * root.wep-size;
@@ -738,7 +729,6 @@ export component BattleClassCard inherits Rectangle {
                 for w in [root.model.w0, root.model.w1, root.model.w2, root.model.w3, root.model.w4, root.model.w5] : Text {
                     visible: w != "";
                     text: w;
-                    font-family: Theme.font-family;
                     font-size: root.wep-size;
                     font-weight: 700;
                     letter-spacing: 0.08 * root.wep-size;
@@ -785,7 +775,6 @@ export component BattleClassCard inherits Rectangle {
             measure := Text {
                 visible: false;
                 text: slot.text;
-                font-family: Theme.font-family;
                 font-size: root.wep-size;
                 font-weight: 700;
                 letter-spacing: 0.08 * root.wep-size;
@@ -803,7 +792,6 @@ export component BattleClassCard inherits Rectangle {
                 width: parent.width - self.mark;
                 height: 100%;
                 text: slot.text;
-                font-family: Theme.font-family;
                 font-size: Theme.fit-text ? self.fit-size
                     : root.model.mission-weapons && root.model.picked ? root.wep-size * min(1, self.width / max(1px, measure.preferred-width)) : root.wep-size;
                 font-weight: 700;
@@ -867,7 +855,6 @@ export component BattleTurntableArea inherits Rectangle {
             y: 0px;
             height: 100%;
             text: Theme.controller-confirm != "" ? Theme.controller-confirm + " + " + Theme.localized("R STICK") : (Theme.localized("DRAG TO TURN"));
-            font-family: Theme.font-family;
             font-size: parent.f;
             font-weight: 800;
             letter-spacing: 0.26 * parent.f;
@@ -905,7 +892,6 @@ export component BattleTurntableArea inherits Rectangle {
 
 component PostLineText inherits Text {
     in property <bool> strong: false;
-    font-family: Theme.font-family;
     font-weight: root.strong ? 900 : 700;
     letter-spacing: (root.strong ? 0.1 : 0.16) * Theme.spaced * self.font-size;
     vertical-alignment: top;
@@ -1036,7 +1022,6 @@ export component BattleClassBanner inherits Rectangle {
     title-ruler := Text {
         visible: false;
         text: Theme.fit-text ? root.class-title : "";
-        font-family: Theme.font-family;
         font-size: root.title-size;
         font-weight: 900;
         letter-spacing: 0.064 * root.title-size;
@@ -1048,7 +1033,6 @@ export component BattleClassBanner inherits Rectangle {
         width: root.room;
         height: Theme.text-language == "th" ? SpawnCss.line(root.title-size) : root.title-size;
         text: root.class-title;
-        font-family: Theme.font-family;
         font-size: root.title-fit;
         font-weight: 900;
         // The earlier build stretches this face to 116%; only the 125% face is baked (weight 900), so the tracking is
@@ -1076,7 +1060,6 @@ export component BattleClassBanner inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: top;
         color: Theme.bfe-spawn-title;
-        font-family: Theme.font-family;
         font-weight: 800;
         font-size: clamp(1.7 * Theme.vh, 10px, 17px);
     }
@@ -1091,7 +1074,6 @@ export component BattleClassBanner inherits Rectangle {
         x: root.line-x;
         y: root.baseline - 1.05 * root.meta-size;
         text: (Theme.localized("COMMAND POST"));
-        font-family: Theme.font-family;
         font-size: root.meta-size;
         font-weight: 700;
         letter-spacing: 0.16 * root.meta-size;
@@ -1105,7 +1087,6 @@ export component BattleClassBanner inherits Rectangle {
         y: root.baseline - 1.05 * (root.post-name != "" ? root.post-size : root.meta-size) + 1.2 * Theme.vh * (1 - root.post-enter);
         opacity: root.post-enter;
         text: root.post-name != "" ? root.post-name : root.posts-unnamed ? "" : (Theme.localized("PICK A COMMAND POST"));
-        font-family: Theme.font-family;
         font-size: root.post-name != "" ? root.post-size : root.meta-size;
         font-weight: root.post-name != "" ? 900 : 700;
         letter-spacing: 0.1 * self.font-size;
@@ -1118,7 +1099,6 @@ export component BattleClassBanner inherits Rectangle {
         x: l2.x + l2.preferred-width + root.gap + 0.9 * root.meta-size;
         y: root.baseline - 1.05 * root.meta-size;
         text: (Theme.localized("VEHICLES"));
-        font-family: Theme.font-family;
         font-size: root.meta-size;
         font-weight: 700;
         letter-spacing: 0.16 * root.meta-size;
@@ -1131,7 +1111,6 @@ export component BattleClassBanner inherits Rectangle {
         x: l3.x + l3.preferred-width + root.gap;
         y: root.baseline - 1.05 * root.meta-size;
         text: root.vehicles != "" ? root.vehicles : Theme.localized("NONE");
-        font-family: Theme.font-family;
         font-size: root.meta-size;
         font-weight: 700;
         letter-spacing: 0.16 * root.meta-size;
@@ -1186,14 +1165,12 @@ export component BattleSpawnButton inherits Rectangle {
     main-ruler := Text {
         visible: false;
         text: Theme.fit-text ? root.main-text : "";
-        font-family: Theme.font-family;
         font-size: root.main-size;
         font-weight: 900;
     }
     key-ruler := Text {
         visible: false;
         text: Theme.fit-text ? root.key-text : "";
-        font-family: Theme.font-family;
         font-size: root.key-size;
         font-weight: 700;
         letter-spacing: 0.10 * root.key-size;
@@ -1217,7 +1194,6 @@ export component BattleSpawnButton inherits Rectangle {
 
         Text {
             text: root.main-text;
-            font-family: Theme.font-family;
             font-size: root.main-fit;
             font-weight: 900;
             letter-spacing: root.spacing * root.main-fit;
@@ -1240,7 +1216,6 @@ export component BattleSpawnButton inherits Rectangle {
                 width: 100%;
                 height: 100%;
                 text: root.key-text;
-                font-family: Theme.font-family;
                 font-size: root.key-fit;
                 font-weight: 700;
                 letter-spacing: 0.10 * root.key-fit;
@@ -1286,7 +1261,6 @@ export component BattleObjectivesCard inherits Surface {
         width: root.width - 2 * (root.border + root.bar-inset + Theme.vw);
         height: root.head-h;
         text: Theme.localized("OBJECTIVES");
-        font-family: Theme.font-family;
         font-size: root.head-size;
         font-weight: 800;
         letter-spacing: 0.24 * root.head-size;
@@ -1317,7 +1291,6 @@ export component BattleObjectivesCard inherits Surface {
             width: parent.width - self.x;
             height: 100%;
             text: line;
-            font-family: Theme.font-family;
             font-size: root.obj-size;
             font-weight: 700;
             letter-spacing: 0.08 * root.obj-size;
@@ -1355,7 +1328,6 @@ export component ScoreSignalMeter inherits Rectangle {
         width: parent.width - 20px;
         height: 100%;
         text: root.label;
-        font-family: Theme.font-family;
         font-size: max(10px, root.font-size * 0.88);
         font-weight: 700;
         color: root.bar-color;
@@ -1423,7 +1395,6 @@ component BoardChip inherits Rectangle {
 
         Text {
             text: root.label;
-            font-family: Theme.font-family;
             font-size: root.font-size;
             font-weight: 800;
             letter-spacing: 0.12 * root.font-size;
@@ -1433,7 +1404,6 @@ component BoardChip inherits Rectangle {
 
         if root.value != "" : Text {
             text: root.value;
-            font-family: Theme.font-family;
             font-size: root.font-size * 1.15;
             font-weight: 800;
             letter-spacing: 0.04 * root.font-size;
@@ -1513,7 +1483,6 @@ export component ScoreTeamPanel inherits Rectangle {
         name-ruler := Text {
             visible: false;
             text: Theme.fit-text ? root.team-name : "";
-            font-family: Theme.font-family;
             font-size: root.team-font;
             font-weight: 800;
             letter-spacing: 0.12 * root.team-font;
@@ -1521,14 +1490,12 @@ export component ScoreTeamPanel inherits Rectangle {
         caption-ruler := Text {
             visible: false;
             text: Theme.fit-text ? Theme.localized("REINFORCEMENTS") : "";
-            font-family: Theme.font-family;
             font-size: root.sub-font;
             font-weight: 700;
         }
         count-ruler := Text {
             visible: false;
             text: Theme.fit-text ? root.tickets : "";
-            font-family: Theme.font-family;
             font-size: root.team-font;
             font-weight: 800;
             letter-spacing: 0.04 * root.team-font;
@@ -1560,7 +1527,6 @@ export component ScoreTeamPanel inherits Rectangle {
 
             Text {
                 text: root.team-name;
-                font-family: Theme.font-family;
                 font-size: Theme.fit-text
                     ? clamp(root.team-font * 0.96 * name-room / max(1px, name-ruler.preferred-width), 9px, root.team-font) : root.team-font;
                 font-weight: 800;
@@ -1581,7 +1547,6 @@ export component ScoreTeamPanel inherits Rectangle {
 
             Text {
                 text: Theme.localized("REINFORCEMENTS");
-                font-family: Theme.font-family;
                 font-size: caption-small ? 8px : root.sub-font;
                 font-weight: 700;
                 letter-spacing: caption-small ? 0px : 0.2 * root.sub-font;
@@ -1591,7 +1556,6 @@ export component ScoreTeamPanel inherits Rectangle {
 
             Text {
                 text: root.tickets;
-                font-family: Theme.font-family;
                 font-size: root.team-font;
                 font-weight: 800;
                 letter-spacing: 0.04 * root.team-font;
@@ -1625,7 +1589,6 @@ export component ScoreTeamPanel inherits Rectangle {
             width: root.name-w;
             height: root.col-h;
             text: (Theme.localized-in("PLAYER", "NAME"));
-            font-family: Theme.font-family;
             font-size: root.compact ? 8px : root.hs;
             font-weight: 600;
             letter-spacing: root.compact ? 0px : 0.14 * root.hs;
@@ -1639,7 +1602,6 @@ export component ScoreTeamPanel inherits Rectangle {
             width: root.ping-w;
             height: root.col-h;
             text: Theme.localized("PING");
-            font-family: Theme.font-family;
             font-size: root.compact ? 8px : root.hs;
             font-weight: 600;
             letter-spacing: root.compact ? 0px : 0.14 * root.hs;
@@ -1663,7 +1625,6 @@ export component ScoreTeamPanel inherits Rectangle {
             col-ruler := Text {
                 visible: false;
                 text: Theme.fit-text && !root.compact ? col.label : "";
-                font-family: Theme.font-family;
                 font-size: root.hs;
                 font-weight: 600;
             }
@@ -1679,7 +1640,6 @@ export component ScoreTeamPanel inherits Rectangle {
                 width: col-box.label-w;
                 height: 100%;
                 text: col.label;
-                font-family: Theme.font-family;
                 font-size: col-box.label-size;
                 font-weight: 600;
                 letter-spacing: root.compact || col-box.label-tight ? 0px : 0.14 * root.hs;
@@ -1761,7 +1721,6 @@ export component ScoreTeamPanel inherits Rectangle {
                     width: root.name-w;
                     height: 100%;
                     text: row.name;
-                    font-family: Theme.font-family;
                     font-size: root.u;
                     font-weight: 700;
                     letter-spacing: 0.04 * root.u;
@@ -1787,7 +1746,6 @@ export component ScoreTeamPanel inherits Rectangle {
                     width: root.ping-w;
                     height: 100%;
                     text: row.ping-text;
-                    font-family: Theme.font-family;
                     font-size: root.u * 0.85;
                     font-weight: 700;
                     color: Theme.bfe-text-faint;
@@ -1804,7 +1762,6 @@ export component ScoreTeamPanel inherits Rectangle {
                     width: cell.w - root.mark;
                     height: 100%;
                     text: cell.text;
-                    font-family: Theme.font-family;
                     font-size: root.u;
                     font-weight: 700;
                     letter-spacing: 0.06 * root.u;
@@ -1832,9 +1789,10 @@ export component ScoreTeamPanel inherits Rectangle {
                 }
             }
 
-            if root.total-rows > root.visible-rows && root.total-rows > 0 : ScrollThumb {
+            ConditionalScrollThumb {
                 // The board scrolls by whole rows and shows the new ones on its next frame, so a
                 // drag counts from the row it last asked for.
+                active: root.total-rows > root.visible-rows && root.total-rows > 0;
                 property <length> row-share: self.height / max(1, root.visible-rows);
                 property <int> asked;
                 x: parent.width - 9px;
@@ -1900,7 +1858,6 @@ export component ScoreStatSheet inherits Surface {
         width: parent.width - 2.2 * Theme.vw;
         height: root.bar-h;
         text: Theme.localized(root.heading);
-        font-family: Theme.font-family;
         font-size: root.bar-font;
         font-weight: 800;
         letter-spacing: 0.2 * root.bar-font;
@@ -1922,7 +1879,6 @@ export component ScoreStatSheet inherits Surface {
 
             Text {
                 text: root.subject-name;
-                font-family: Theme.font-family;
                 font-size: root.name-size;
                 font-weight: 800;
                 letter-spacing: 0.1 * root.name-size;
@@ -1999,7 +1955,6 @@ export component ScoreStatSheet inherits Surface {
                     width: parent.width * 0.5 - 1.5 * Theme.vw;
                     height: parent.height - 1px;
                     text: line.label;
-                    font-family: Theme.font-family;
                     font-size: root.label-size;
                     font-weight: 700;
                     letter-spacing: 0.16 * root.label-size;
@@ -2032,7 +1987,6 @@ export component ScoreStatSheet inherits Surface {
                                 y: 0px;
                                 height: parent.height;
                                 text: line.tag;
-                                font-family: Theme.font-family;
                                 font-size: parent.tag-size;
                                 font-weight: 800;
                                 letter-spacing: 0.14 * parent.tag-size;
@@ -2044,7 +1998,6 @@ export component ScoreStatSheet inherits Surface {
 
                     Text {
                         text: line.value;
-                        font-family: Theme.font-family;
                         font-size: root.value-size;
                         font-weight: 700;
                         letter-spacing: 0.06 * root.value-size;

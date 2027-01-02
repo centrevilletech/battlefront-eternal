@@ -210,15 +210,23 @@ impl<G: HasContext, M: MultiDraw> Core<G, M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::OnceLock;
+
+    fn es_catalog() -> &'static [(String, String)] {
+        static CACHE: OnceLock<Vec<(String, String)>> = OnceLock::new();
+        CACHE.get_or_init(|| {
+            let es = Dialect { es: true, packing: false, gather: false, depth_clamp: false };
+            specs().iter().map(|s| driver_sources(s, es).unwrap_or_else(|e| panic!("{}: {e}", s.key))).collect()
+        })
+    }
+
     #[test]
     fn a_program_built_without_shadows_still_says_how_many_shadow_maps_it_reads() {
         // A name that is not defined is an error in `#if` for a strict compiler, wherever it
         // stands in the expression: every 2005 battle stopped at its first such program on the
         // drivers that are strict (software OpenGL reads the name as 0, or not at all after `&&`).
-        let es = Dialect { es: true, packing: false, gather: false, depth_clamp: false };
         let mut tested = 0;
-        for s in specs() {
-            let (_, fragment) = driver_sources(s, es).unwrap();
+        for (s, (_, fragment)) in specs().iter().zip(es_catalog()) {
             let mut defined = false;
             for line in fragment.lines().map(str::trim) {
                 defined |= line.starts_with("#define NUM_DIR_LIGHT_SHADOWS");
@@ -280,12 +288,10 @@ mod tests {
     // rewrite cannot place fails here, with no GPU.
     #[test]
     fn every_actor_variant_rewrites_for_its_kind() {
-        use crate::shader::{rewrite_lamps, Stage};
+        use crate::shader::Stage;
         let mut seen = 0;
-        for s in catalog::PROGRAMS.iter().filter(|s| s.key.starts_with("actors/")) {
-            let (v, f) = sources(s);
-            for (stage, text) in [(Stage::Vertex, v), (Stage::Fragment, f)] {
-                let out = rewrite_lamps(&text, stage, s.kind, s.lamps).unwrap_or_else(|e| panic!("{}: {e}", s.key));
+        for (s, (v, f)) in catalog::PROGRAMS.iter().zip(es_catalog()).filter(|(s, _)| s.key.starts_with("actors/")) {
+            for (stage, out) in [(Stage::Vertex, v), (Stage::Fragment, f)] {
                 assert!(!out.contains("#include"), "{}", s.key);
                 if matches!(s.kind, Kind::Skinned | Kind::Rigid) { assert!(out.contains("bfeInstances") || stage == Stage::Fragment, "{}", s.key); }
             }
@@ -326,15 +332,12 @@ mod tests {
     #[test]
     fn registry_is_closed_and_sources_need_no_three_expansion() {
         assert!(spec("post-hud/unknown").is_err());
+        // Building `es_catalog()` already runs `rewrite_lamps` over every world/ and effects/ program.
+        let _ = es_catalog();
         for s in catalog::PROGRAMS {
             let (v, f) = sources(s);
             assert!(v.starts_with("#version 300 es\n") && f.starts_with("#version 300 es\n"));
             assert!(!v.contains("#include") && !f.contains("#include"));
-            if s.key.starts_with("world/") || s.key.starts_with("effects/") {
-                for (source, stage) in [(&v, crate::shader::Stage::Vertex), (&f, crate::shader::Stage::Fragment)] {
-                    crate::shader::rewrite_lamps(source, stage, s.kind, s.lamps).unwrap_or_else(|e| panic!("{}: {e}", s.key));
-                }
-            }
             if s.key.starts_with("post-hud/") { assert!(s.uniforms.len() <= crate::post::MAX_UNIFORMS); }
         }
         assert_eq!(catalog::PROGRAMS.iter().filter(|s| s.key.starts_with("post-hud/")).count(), 19);

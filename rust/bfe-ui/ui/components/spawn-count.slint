@@ -145,7 +145,6 @@ export component SpawnWaveCount inherits Rectangle {
             width: parent.width;
             height: parent.height;
             text: root.count;
-            font-family: Theme.font-family;
             font-size: root.size * 0.5 * root.scale;
             font-weight: 800;
             color: root.ink.with-alpha(0.45 * root.glow);
@@ -158,7 +157,6 @@ export component SpawnWaveCount inherits Rectangle {
             width: parent.width;
             height: parent.height;
             text: root.count;
-            font-family: Theme.font-family;
             font-size: root.size * 0.5 * root.scale;
             font-weight: 800;
             color: root.ink.mix(#ffffff, 1 - 0.55 * root.glow);
@@ -198,7 +196,6 @@ export component SpawnWaveCount inherits Rectangle {
                 width: 100%;
                 height: 100%;
                 text: Theme.controller-back != "" ? Theme.controller-back : Theme.text-language == "en" && Theme.bf2 ? "Esc" : Theme.localized-in("KEY", "ESC");
-                font-family: Theme.font-family;
                 font-size: root.key-size;
                 font-weight: 700;
                 color: Theme.bfe-text;

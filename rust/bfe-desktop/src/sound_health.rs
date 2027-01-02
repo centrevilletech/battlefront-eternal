@@ -134,16 +134,35 @@ fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
 /// seconds, and giving up here puts off a whole preparation.
 const LOCK_WAIT: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 30 });
 
+#[cfg(test)]
+thread_local! {
+    static TEST_LOCK_WAIT: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_lock_wait<T>(wait: Duration, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<Duration>);
+    impl Drop for Reset {
+        fn drop(&mut self) { TEST_LOCK_WAIT.set(self.0); }
+    }
+    let _reset = Reset(TEST_LOCK_WAIT.replace(Some(wait)));
+    f()
+}
+
 /// Serialized with the tools' save, across the swap and the whole handover. The lock is outside
 /// the folders being renamed. A read-only cache cannot participate in a handover.
 pub(crate) fn lock(records: &Path) -> io::Result<fs::File> {
     fs::create_dir_all(records)?;
     let file = fs::OpenOptions::new().create(true).truncate(false).write(true).read(true).open(records.with_file_name("sound.lock"))?;
+    #[cfg(test)]
+    let wait = TEST_LOCK_WAIT.get().unwrap_or(LOCK_WAIT);
+    #[cfg(not(test))]
+    let wait = LOCK_WAIT;
     let start = Instant::now();
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(file),
-            Err(fs::TryLockError::WouldBlock) if start.elapsed() < LOCK_WAIT => std::thread::sleep(Duration::from_millis(20)),
+            Err(fs::TryLockError::WouldBlock) if start.elapsed() < wait => std::thread::sleep(Duration::from_millis(20)),
             Err(fs::TryLockError::WouldBlock) => return Err(io::ErrorKind::TimedOut.into()),
             Err(fs::TryLockError::Error(error)) => return Err(error),
         }

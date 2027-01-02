@@ -51,8 +51,11 @@ fn best(table: &[TimeEntry]) -> Option<&TimeEntry> {
 fn ms(seconds: f64, quantum: f64) -> f64 { js_min(4294967295., js_max(0., (seconds * 1000. / quantum).floor() * quantum)) }
 fn u16_tally(n: f64) -> f64 { js_max(0., js_min(65535., to_int32(n) as f64)) }
 
+const DIRECT_ROSTER_SLOTS: usize = 4096;
+
 pub struct Summaries {
     payload: Bytes, entry: Bytes, roster: Vec<Ref<Character>>, roster_length: Option<usize>,
+    roster_slots: Vec<(u32, u16)>, roster_overflow: Vec<(u32, u32, u16)>,
 }
 /// Only queued spawn requests remain on the mailbox side. The realized
 /// connection phase/class/post and its body identity come from F4.
@@ -64,7 +67,8 @@ pub struct Spawn<'a> {
 }
 impl Default for Summaries {
     fn default() -> Self { Self { payload: Bytes::new(900), entry: Bytes::new(4096),
-        roster: Vec::with_capacity(2400), roster_length: None } }
+        roster: Vec::with_capacity(2400), roster_length: None,
+        roster_slots: vec![(0, 0); DIRECT_ROSTER_SLOTS], roster_overflow: Vec::with_capacity(2400) } }
 }
 impl Summaries {
     // The enclosing producer stages its fields and can fail after these
@@ -139,7 +143,28 @@ impl Summaries {
     // Reserve the complete roster at attachment and reject excess recoverably.
     fn prepare_roster(&mut self, store: &Store) -> Result<()> {
         if store.battle.characters.len() > 2400 { return Err("roster summary limit"); }
-        self.roster.clear(); self.roster.extend_from_slice(&store.battle.characters); Ok(())
+        for &r in &self.roster {
+            if let Some(entry) = self.roster_slots.get_mut(r.slot as usize) { *entry = (0, 0); }
+        }
+        self.roster_overflow.clear();
+        self.roster.clear();
+        self.roster.extend_from_slice(&store.battle.characters);
+        for (i, &r) in self.roster.iter().enumerate() {
+            if let Some(entry) = self.roster_slots.get_mut(r.slot as usize) {
+                if entry.1 == 0 {
+                    *entry = (r.gen, (i + 1) as u16);
+                } else if entry.0 != r.gen {
+                    self.roster_overflow.push((r.slot, r.gen, i as u16));
+                }
+            } else {
+                self.roster_overflow.push((r.slot, r.gen, i as u16));
+            }
+        }
+        if !self.roster_overflow.is_empty() {
+            self.roster_overflow.sort_unstable();
+            self.roster_overflow.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
+        }
+        Ok(())
     }
     // captureBattleSummary walks reinforcement keys in JS Map order.
     // Missing start/no-post/bleed entries contribute zero for that same key.
@@ -204,10 +229,21 @@ impl Summaries {
     // packRecord resolves victims by the qualified Character reference.
     // A reused slab slot with another generation is no longer that victim.
     // Entries outside the current roster do not keep an otherwise empty slot.
-    fn victim(&self, reference: Ref<Character>) -> Option<usize> { self.roster.iter().position(|&r| r == reference) }
+    fn victim(&self, reference: Ref<Character>) -> Option<usize> {
+        if let Some(&(gen, idx_plus_one)) = self.roster_slots.get(reference.slot as usize) {
+            if idx_plus_one != 0 && gen == reference.gen { return Some(usize::from(idx_plus_one - 1)); }
+        }
+        if self.roster_overflow.is_empty() { return None; }
+        let key = (reference.slot, reference.gen);
+        self.roster_overflow
+            .binary_search_by_key(&key, |&(slot, gen, _)| (slot, gen))
+            .ok()
+            .map(|at| usize::from(self.roster_overflow[at].2))
+    }
     fn nonzero(&self, slot: &StatSlot) -> bool {
-        tallies(slot).into_iter().any(num_truthy) || slot.victims.iter().any(|(r, _)| self.victim(r).is_some())
+        tallies(slot).into_iter().any(num_truthy)
             || !slot.classes.is_empty() || !slot.weapons.is_empty() || !slot.vehicles.is_empty()
+            || slot.victims.iter().any(|(r, _)| self.victim(r).is_some())
     }
     /// captureRecordSummaries packs a complete Character entry before joining
     /// a 900-byte chunk. Oversized entries are skipped, and the next valid one
@@ -239,12 +275,17 @@ impl Summaries {
                 // packRecord keeps victim insertion order, capped at 255 pairs.
                 // Filter missing roster lives before calculating the emitted count.
                 // The wire stores a roster index, never a transient native slab index.
-                let roster = &self.roster;
-                let count = slot.victims.iter().filter(|(r, _)| roster.contains(r)).take(255).count();
-                self.entry.u8(count as f64)?;
-                for (victim, n) in slot.victims.iter().filter_map(|(r, n)| roster.iter().position(|&v| v == r).map(|i| (i, *n))).take(255) {
-                    self.entry.u16(victim as f64)?; self.entry.u8(js_min(255., to_int32(n) as f64))?;
+                let count_at = self.entry.value.len();
+                self.entry.u8(0.)?;
+                let mut victims = 0u8;
+                for (r, n) in slot.victims.iter() {
+                    let Some(victim) = self.victim(r) else { continue };
+                    self.entry.u16(victim as f64)?;
+                    self.entry.u8(js_min(255., to_int32(*n) as f64))?;
+                    victims += 1;
+                    if victims == 255 { break; }
                 }
+                self.entry.value[count_at] = victims;
             }
             // captureRecordSummaries skips an entry too large for a chunk.
             // Flush a previous nonempty chunk only when the next valid entry needs it.
@@ -290,5 +331,47 @@ mod tests {
         assert_eq!(flag_byte(&mut summaries, &mut stagger, false, true), 0);
         assert_eq!(flag_byte(&mut summaries, &mut stagger, true, false), 1);
         assert_eq!(flag_byte(&mut summaries, &mut stagger, true, true), 3);
+    }
+
+    #[test]
+    fn roster_growth_after_warmup_does_not_allocate() {
+        use crate::ai::owned::tests::phase::{ALLOCATIONS, COUNTING};
+
+        let mut summaries = Summaries::default();
+        let mut store = Store::default();
+        store.battle.characters = vec![Ref::new(1, 1)];
+        summaries.prepare_roster(&store).unwrap();
+        for first in [DIRECT_ROSTER_SLOTS as u32 - 2400, DIRECT_ROSTER_SLOTS as u32] {
+            store.battle.characters = (first..first + 2400).rev().map(|slot| Ref::new(slot, 1)).collect();
+            ALLOCATIONS.with(|n| n.set(0));
+            COUNTING.with(|b| b.set(true));
+            let result = summaries.prepare_roster(&store);
+            COUNTING.with(|b| b.set(false));
+            result.unwrap();
+            assert_eq!(ALLOCATIONS.with(|n| n.get()), 0);
+        }
+    }
+
+    #[test]
+    fn victim_index_matches_first_roster_position_across_generations_and_overflow() {
+        let mut store = Store::default();
+        let dup = Ref::new(5, 1);
+        let other_gen = Ref::new(5, 2);
+        let high = Ref::new(DIRECT_ROSTER_SLOTS as u32 + 17, 4);
+        let high_other = Ref::new(DIRECT_ROSTER_SLOTS as u32 + 17, 9);
+        let absent = Ref::new(5, 3);
+        let absent_high = Ref::new(DIRECT_ROSTER_SLOTS as u32 + 17, 1);
+        store.battle.characters = vec![dup, other_gen, dup, high, high, high_other];
+        let mut summaries = Summaries::default();
+        summaries.prepare_roster(&store).unwrap();
+        for probe in [dup, other_gen, high, high_other, absent, absent_high, Ref::new(0, 0)] {
+            assert_eq!(summaries.victim(probe), store.battle.characters.iter().position(|&r| r == probe), "{probe:?}");
+        }
+        // Replacing the roster clears stale direct and overflow entries.
+        store.battle.characters = vec![other_gen, high_other];
+        summaries.prepare_roster(&store).unwrap();
+        for probe in [dup, other_gen, high, high_other, absent, absent_high] {
+            assert_eq!(summaries.victim(probe), store.battle.characters.iter().position(|&r| r == probe), "after reset {probe:?}");
+        }
     }
 }

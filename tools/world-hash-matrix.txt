@@ -1,5 +1,5 @@
 # The standing set of battles: one battle a line, "LABEL options". The
-# world's admission test (rust/sim/tests/admit_fleet.rs) loads each with
+# world's admission test (rust/sim/tests/sim_suite/admit_fleet.rs) loads each with
 # prepared content when BFE_CONTENT_DIR is set.
 #
 # The 31 battles the collision and movement kernels were proven on: every

@@ -14,7 +14,7 @@ use std::fs;
 /// signed match, no listing, no welcome); the start's error is the refusal.
 #[test]
 fn a_2005_battle_starts_only_after_one_verified_admission() {
-    use bfe_content_native::fingerprint::{family_digests, hash_for_family};
+    use bfe_content_admission::fingerprint::{family_digests, hash_for_family};
     let bytes = bfe_transport::crypto::random::<8>().unwrap_or([0x22; 8]);
     let dir = std::env::temp_dir().join(format!("bfe-server-test-start-{}", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()));
     fs::create_dir_all(&dir).unwrap();

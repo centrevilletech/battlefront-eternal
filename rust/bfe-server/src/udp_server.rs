@@ -409,7 +409,7 @@ pub fn data_refusal(hello: &Value, play: Option<&Value>) -> String {
     const LEGACY: &str = "Your game data differs from this server's. Update Battlefront Eternal: newer versions also \
                           join with a copy of the game in another language. A disc copy needs the game's update 1.2.";
     let (Some(theirs), Some(ours)) = (hello.get("play"), play) else { return LEGACY.to_string() };
-    let parts = bfe_content_native::fingerprint::play::differing(
+    let parts = bfe_content_admission::fingerprint::play::differing(
         ours.get("parts").unwrap_or(&Value::Null),
         theirs.get("parts"),
     );
@@ -2466,7 +2466,7 @@ mod admission_tests {
         let label = "l".repeat(4_000);
         let mut files = bfe_content::files::MemFiles::default();
         files.insert("maps/yard/map.json", br#"{"family":"swbf2","missions":{"yard_c":{"sides":["blue"]}}}"#.to_vec());
-        let (_, mut data) = bfe_content_native::fingerprint::compare::describe(&files, "?map=yard&mission=yard_c&side=blue").unwrap();
+        let (_, mut data) = bfe_content_admission::fingerprint::compare::describe(&files, "?map=yard&mission=yard_c&side=blue").unwrap();
         data["prepared"] = u32::MAX.into();
         let mut sink = PollSink { existing: None, room: &mut Default::default(), ordinary_players: 0, access: &Default::default(), socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: &label,
             fingerprint: FINGERPRINT, play: Some(&data), descriptor: Some(&longest), max_players: 8, active_spectators: 0, world_spectators: false, active_players: 0, password: None, battle_mod: None, is_banned: &mut no,

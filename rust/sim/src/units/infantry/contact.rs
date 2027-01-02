@@ -1619,8 +1619,8 @@ pub(super) mod tests {
             });
             let energy = defender.movement.energy;
             let attacker = infantry.lives[owner.slot as usize].as_mut().unwrap();
-            let mut props = vec![json!({"key":"DamageTime","values":[0,0.2]}),
-                json!({"key":"Damage","values":[8]}), json!({"key":"DamageLength","values":[1.5]})];
+            let mut props = vec![crate::test_json(r#"{"key":"DamageTime","values":[0,0.2]}"#),
+                crate::test_json(r#"{"key":"Damage","values":[8]}"#), crate::test_json(r#"{"key":"DamageLength","values":[1.5]}"#)];
             if let Some(value) = push {
                 props.push(json!({"key":"Push","values":[value]}));
             }
@@ -2191,7 +2191,6 @@ pub(super) mod tests {
     #[test]
     fn blocked_saber_sweep_sets_defender_guard_reaction_for_mirror_and_cross_class() {
         use crate::units::infantry::{blade::BladePose, AttackFrame};
-        use serde_json::json;
 
         for same_class in [false, true] {
             let mut w = combat_arena();
@@ -2220,14 +2219,14 @@ pub(super) mod tests {
                 u.tick_count += 1.;
             }
             let life = unit_life(&w, owner);
-            let doc = json!({"states":[{"name":"IDLE","children":[
+            let doc = crate::test_json(r#"{"states":[{"name":"IDLE","children":[
                 {"key":"Duration","values":[0.3]},
                 {"key":"Attack","children":[
                     {"key":"DamageTime","values":[0,0.2]},
                     {"key":"Damage","values":[8]},
                     {"key":"DamageLength","values":[1.5]}
                 ]}
-            ]}]});
+            ]}]}"#);
             let spec = combo::WeaponMeleeSpec::default();
             let machine = combo::ComboMachine::from_json_value(&doc, &spec, 30., |_| None).unwrap();
             let infantry = w.units.infantry.as_mut().unwrap();
@@ -2446,16 +2445,15 @@ pub(super) mod tests {
         use crate::units::infantry::{
             blade::BladePose, bot_input::BotInputs, AttackFrame, Class, Infantry, Life,
         };
-        use serde_json::json;
 
-        let doc = json!({"states":[{"name":"IDLE","children":[
+        let doc = crate::test_json(r#"{"states":[{"name":"IDLE","children":[
             {"key":"Duration","values":[0.3]},
             {"key":"Attack","children":[
                 {"key":"DamageTime","values":[0,0.2]},
                 {"key":"Damage","values":[16]},
                 {"key":"DamageLength","values":[1.6]}
             ]}
-        ]}]});
+        ]}]}"#);
         let spec = combo::WeaponMeleeSpec {
             damage_scales: [1., 1., 1., 0.5, 0.25],
             ..Default::default()

@@ -524,13 +524,22 @@ fn wall_hunt(across: usize) -> f64 {
     closest
 }
 
-#[test]
-fn a_hunter_gives_up_enemies_behind_a_wall_and_reaches_one_it_can() {
-    for across in [1, 2, 9, 12] {
-        let closest = wall_hunt(across);
-        assert!(closest < 40.0, "{across} enemies across the wall: closest approach {closest:.1} m");
-    }
+fn check_hunter_gives_up_enemies_behind_wall(across: usize) {
+    let closest = wall_hunt(across);
+    assert!(closest < 40.0, "{across} enemies across the wall: closest approach {closest:.1} m");
 }
+
+#[test]
+fn a_hunter_gives_up_enemies_behind_a_wall_and_reaches_one_it_can_1() { check_hunter_gives_up_enemies_behind_wall(1); }
+
+#[test]
+fn a_hunter_gives_up_enemies_behind_a_wall_and_reaches_one_it_can_2() { check_hunter_gives_up_enemies_behind_wall(2); }
+
+#[test]
+fn a_hunter_gives_up_enemies_behind_a_wall_and_reaches_one_it_can_9() { check_hunter_gives_up_enemies_behind_wall(9); }
+
+#[test]
+fn a_hunter_gives_up_enemies_behind_a_wall_and_reaches_one_it_can_12() { check_hunter_gives_up_enemies_behind_wall(12); }
 
 #[test]
 fn settled_guards_search_nothing_and_hunters_search_on_a_schedule() {

@@ -31,55 +31,59 @@ export component InputField inherits Rectangle {
     height: self.preferred-height;
     // Every caller sets a width, or in a layout the widths it may have.
     preferred-width: 260px;
-    background: Theme.dialog-input-bg;
-    border-width: root.visual-state == ControlState.focused ? 2px : 1px;
-    border-color: root.visual-state == ControlState.focused ? Theme.dialog-input-focus-border : Theme.bfe-dialog-button-border;
-    border-radius: Theme.dialog-input-radius;
-    opacity: root.disabled ? 0.4 : 1;
     forward-focus: input;
-    hit := TouchArea { mouse-cursor: root.disabled ? MouseCursor.default : MouseCursor.text; clicked => { if (!root.disabled) { input.focus(); } } }
-    if root.text == "" && Theme.fit-text: FitText {
-        x: Theme.dialog-input-pad-x;
-        y: 1px;
-        height: parent.height - 2px;
-        width: parent.width - 2 * self.x;
-        text: root.placeholder;
-        size: root.font-size;
-        weight: 600;
-        two-lines: true;
-        ink: Theme.bfe-text-faint;
-    }
-    if root.text == "" && !Theme.fit-text: Text {
-        x: Theme.dialog-input-pad-x;
-        y: 0px;
-        height: parent.height;
-        width: parent.width - 2 * self.x;
-        text: root.placeholder;
-        overflow: elide;
-        font-family: Theme.font-family;
-        font-size: root.font-size;
-        font-weight: 600;
-        color: Theme.bfe-text-faint;
-        vertical-alignment: center;
-    }
-    input := TextInput {
-        x: Theme.dialog-input-pad-x;
-        y: 0px;
-        width: parent.width - 2 * self.x;
-        height: parent.height;
-        text <=> root.text;
-        read-only: root.disabled;
-        input-type: root.secret ? InputType.password : InputType.text;
-        font-family: Theme.font-family;
-        font-size: root.font-size;
-        font-weight: 600;
-        color: Theme.bfe-text;
-        selection-background-color: root.visual-state == ControlState.focused ? Theme.selection-bg : transparent;
-        selection-foreground-color: root.visual-state == ControlState.focused ? Theme.selection-ink : Theme.bfe-text;
-        vertical-alignment: center;
-        single-line: true;
-        edited => { root.edited(self.text); }
-        accepted => { root.accepted(self.text); Theme.sound-requested(MenuSound.accept); }
+    // One inner element carries the opacity so the compiler shares this component
+    // between its uses instead of copying it into each (an opacity on a component's
+    // own root forces a copy). The drawn parts keep their order.
+    Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        background: Theme.dialog-input-bg;
+        border-width: root.visual-state == ControlState.focused ? 2px : 1px;
+        border-color: root.visual-state == ControlState.focused ? Theme.dialog-input-focus-border : Theme.bfe-dialog-button-border;
+        border-radius: Theme.dialog-input-radius;
+        opacity: root.disabled ? 0.4 : 1;
+        hit := TouchArea { mouse-cursor: root.disabled ? MouseCursor.default : MouseCursor.text; clicked => { if (!root.disabled) { input.focus(); } } }
+        if root.text == "" && Theme.fit-text: FitText {
+            x: Theme.dialog-input-pad-x;
+            y: 1px;
+            height: parent.height - 2px;
+            width: parent.width - 2 * self.x;
+            text: root.placeholder;
+            size: root.font-size;
+            weight: 600;
+            two-lines: true;
+            ink: Theme.bfe-text-faint;
+        }
+        if root.text == "" && !Theme.fit-text: Text {
+            x: Theme.dialog-input-pad-x;
+            y: 0px;
+            height: parent.height;
+            width: parent.width - 2 * self.x;
+            text: root.placeholder;
+            overflow: elide;
+            font-size: root.font-size;
+            font-weight: 600;
+            color: Theme.bfe-text-faint;
+            vertical-alignment: center;
+        }
+        input := TextInput {
+            x: Theme.dialog-input-pad-x;
+            y: 0px;
+            width: parent.width - 2 * self.x;
+            height: parent.height;
+            text <=> root.text;
+            read-only: root.disabled;
+            input-type: root.secret ? InputType.password : InputType.text;
+            font-size: root.font-size;
+            font-weight: 600;
+            color: Theme.bfe-text;
+            selection-background-color: root.visual-state == ControlState.focused ? Theme.selection-bg : transparent;
+            selection-foreground-color: root.visual-state == ControlState.focused ? Theme.selection-ink : Theme.bfe-text;
+            vertical-alignment: center;
+            single-line: true;
+            edited => { root.edited(self.text); }
+            accepted => { root.accepted(self.text); Theme.sound-requested(MenuSound.accept); }
+        }
     }
 }
 
@@ -106,67 +110,75 @@ export component MessageField inherits Rectangle {
     }
     preferred-width: 480px;
     preferred-height: 180px;
-    background: Theme.dialog-input-bg;
-    border-width: input.has-focus && !root.disabled ? 2px : 1px;
-    border-color: input.has-focus && !root.disabled ? Theme.dialog-input-focus-border : Theme.bfe-dialog-button-border;
-    border-radius: Theme.dialog-input-radius;
-    opacity: root.disabled ? 0.4 : 1;
     forward-focus: input;
-    hit := TouchArea {
-        mouse-cursor: root.disabled ? MouseCursor.default : MouseCursor.text;
-        clicked => { if (!root.disabled) { input.focus(); root.touched(); } }
-    }
-    if root.text == "": Text {
-        x: Theme.dialog-input-pad-x;
-        y: root.pad-y;
-        width: parent.width - 2 * self.x;
-        text: root.placeholder;
-        font-family: Theme.font-family;
-        font-size: root.font-size;
-        font-weight: 600;
-        color: Theme.bfe-text-faint;
-        wrap: word-wrap;
-        vertical-alignment: top;
-    }
-    lines := Flickable {
-        x: Theme.dialog-input-pad-x;
-        y: root.pad-y;
-        width: parent.width - 2 * self.x;
-        height: parent.height - 2 * root.pad-y;
-        content-width: self.width;
-        content-height: max(self.height, input.preferred-height);
-        // Dragging selects text; the wheel scrolls.
-        interactive: false;
-        input := TextInput {
-            x: 0px;
-            y: 0px;
-            width: lines.width;
-            height: lines.content-height;
-            text <=> root.text;
-            read-only: root.disabled;
-            font-family: Theme.font-family;
+    // One inner element carries the opacity so the compiler shares this component
+    // between its uses instead of copying it into each (an opacity on a component's
+    // own root forces a copy). The drawn parts keep their order.
+    Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        background: Theme.dialog-input-bg;
+        border-width: input.has-focus && !root.disabled ? 2px : 1px;
+        border-color: input.has-focus && !root.disabled ? Theme.dialog-input-focus-border : Theme.bfe-dialog-button-border;
+        border-radius: Theme.dialog-input-radius;
+        opacity: root.disabled ? 0.4 : 1;
+        hit := TouchArea {
+            mouse-cursor: root.disabled ? MouseCursor.default : MouseCursor.text;
+            clicked => { if (!root.disabled) { input.focus(); root.touched(); } }
+        }
+        if root.text == "": Text {
+            x: Theme.dialog-input-pad-x;
+            y: root.pad-y;
+            width: parent.width - 2 * self.x;
+            text: root.placeholder;
             font-size: root.font-size;
             font-weight: 600;
-            color: Theme.bfe-text;
-            selection-background-color: self.has-focus ? Theme.selection-bg : transparent;
-            selection-foreground-color: self.has-focus ? Theme.selection-ink : Theme.bfe-text;
-            vertical-alignment: top;
-            single-line: false;
+            color: Theme.bfe-text-faint;
             wrap: word-wrap;
-            edited => { root.edited(self.text); }
-            cursor-position-changed(at) => {
-                if (at.y + lines.content-y < 0px) {
-                    lines.content-y = min(0px, -at.y);
-                } else if (at.y + root.line + lines.content-y > lines.height) {
-                    lines.content-y = min(0px, max(lines.height - lines.content-height, lines.height - at.y - root.line));
+            vertical-alignment: top;
+        }
+        lines := Flickable {
+            x: Theme.dialog-input-pad-x;
+            y: root.pad-y;
+            width: parent.width - 2 * self.x;
+            height: parent.height - 2 * root.pad-y;
+            content-width: self.width;
+            content-height: max(self.height, input.preferred-height);
+            // Dragging selects text; the wheel scrolls.
+            interactive: false;
+            input := TextInput {
+                x: 0px;
+                y: 0px;
+                width: lines.width;
+                height: lines.content-height;
+                text <=> root.text;
+                read-only: root.disabled;
+                font-size: root.font-size;
+                font-weight: 600;
+                color: Theme.bfe-text;
+                selection-background-color: self.has-focus ? Theme.selection-bg : transparent;
+                selection-foreground-color: self.has-focus ? Theme.selection-ink : Theme.bfe-text;
+                vertical-alignment: top;
+                single-line: false;
+                wrap: word-wrap;
+                edited => { root.edited(self.text); }
+                cursor-position-changed(at) => {
+                    if (at.y + lines.content-y < 0px) {
+                        lines.content-y = min(0px, -at.y);
+                    } else if (at.y + root.line + lines.content-y > lines.height) {
+                        lines.content-y = min(0px, max(lines.height - lines.content-height, lines.height - at.y - root.line));
+                    }
                 }
+                changed has-focus => { if (self.has-focus) { root.touched(); } }
             }
-            changed has-focus => { if (self.has-focus) { root.touched(); } }
         }
     }
 }
 
-export component SelectField inherits Interaction {
+export component SelectField inherits Rectangle {
+    in property <bool> disabled: false;
+    in property <ControlState> visual-state: hit.visual-state;
+    callback selected();
+    forward-focus: hit;
     in property <[string]> choices;
     in property <[bool]> disabled-choices;
     in-out property <int> current-index: 0;
@@ -193,111 +205,121 @@ export component SelectField inherits Interaction {
     property <length> arrow-room: 18px;
     preferred-width: root.uppercase ? max(120px, (root.fit-widest ? widest.preferred-width : label-text.preferred-width) + root.inset + 3.1 * Theme.field-font-size - 10px) : (root.fit-widest ? widest.preferred-width + root.inset + root.arrow-room + 8px : 230px);
     width: self.preferred-width;
-    opacity: root.visual-state == ControlState.disabled ? 0.4 : 1;
-    activated => { root.open = !root.open; }
     // The rows leave focus on their field. Clicking a second field must
     // dismiss the first list so only one of them can take the next pad key.
-    changed has-focus => { if (!self.has-focus) { root.open = false; } }
-    stepped(delta) => {
-        if (root.choices.length > 0) {
-            if (root.disabled-choices.length == 0) {
-                root.current-index = mod(root.current-index + delta + root.choices.length, root.choices.length);
-                root.selection-changed(root.current-index);
-                Theme.sound-requested(MenuSound.accept);
+    property <bool> hit-focused: hit.has-focus;
+    changed hit-focused => { if (!self.hit-focused) { root.open = false; } }
+    hit := Interaction {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        disabled: root.disabled;
+        selected => { root.selected(); }
+        activated => { root.open = !root.open; }
+        stepped(delta) => {
+            if (root.choices.length > 0) {
+                if (root.disabled-choices.length == 0) {
+                    root.current-index = mod(root.current-index + delta + root.choices.length, root.choices.length);
+                    root.selection-changed(root.current-index);
+                    Theme.sound-requested(MenuSound.accept);
+                }
             }
         }
     }
+    // One inner element carries the opacity so the compiler shares this component
+    // between its uses instead of copying it into each (an opacity on a component's
+    // own root forces a copy). The drawn parts keep their order.
     Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        background: root.accent-style ? Theme.bfe-accent-fill : root.uppercase ? Theme.dialog-input-bg : Theme.page-theme-select-bg;
-        border-width: root.visual-state == ControlState.focused || root.highlighted || root.open ? 2px : 1px;
-        border-color: root.visual-state == ControlState.focused || root.highlighted || root.open
-            ? (root.uppercase ? Theme.bfe-accent : Theme.dialog-input-focus-border)
-            : root.visual-state == ControlState.hover
-            ? Theme.bfe-accent
-            : (root.accent-style ? transparent : root.uppercase ? Theme.bfe-dialog-button-border : Theme.page-theme-select-border);
-        border-radius: root.uppercase || root.accent-style ? Theme.bfe-dialog-button-radius : Theme.page-theme-select-radius;
-    }
-    // Never drawn: a layout's preferred width is its widest child, which is the widest option text.
-    widest := VerticalLayout {
-        x: 0px; y: 0px; width: 0px; height: 0px;
-        for choice in root.fit-widest || !Theme.fit-text ? root.choices : []: Text {
-            opacity: 0;
-            text: root.uppercase ? Theme.upper(choice) : choice;
-            font-family: Theme.font-family;
-            font-size: root.font-size;
-            font-weight: 700;
-            letter-spacing: 0.1 * self.font-size;
+        opacity: root.visual-state == ControlState.disabled ? 0.4 : 1;
+        Rectangle {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            background: root.accent-style ? Theme.bfe-accent-fill : root.uppercase ? Theme.dialog-input-bg : Theme.page-theme-select-bg;
+            border-width: root.visual-state == ControlState.focused || root.highlighted || root.open ? 2px : 1px;
+            border-color: root.visual-state == ControlState.focused || root.highlighted || root.open
+                ? (root.uppercase ? Theme.bfe-accent : Theme.dialog-input-focus-border)
+                : root.visual-state == ControlState.hover
+                ? Theme.bfe-accent
+                : (root.accent-style ? transparent : root.uppercase ? Theme.bfe-dialog-button-border : Theme.page-theme-select-border);
+            border-radius: root.uppercase || root.accent-style ? Theme.bfe-dialog-button-radius : Theme.page-theme-select-radius;
         }
-    }
-    if Theme.fit-text: FitText {
-        x: label-text.x;
-        y: 1px;
-        width: label-text.width;
-        height: parent.height - 2px;
-        text: label-text.text;
-        size: root.font-size;
-        weight: label-text.font-weight;
-        tracking: root.compact ? 0.01 : root.accent-style ? 0.16 : root.uppercase ? 0.1 : 0.04;
-        two-lines: true;
-        ink: root.accent-style ? Theme.bfe-accent-ink : root.uppercase ? Theme.bfe-text : Theme.page-theme-select-ink;
-    }
-    label-text := Text {
-        visible: !Theme.fit-text;
-        x: root.inset;
-        y: 0px;
-        width: parent.width - root.inset - root.arrow-room;
-        height: parent.height;
-        text: root.current-index >= 0 && root.current-index < root.choices.length
-            ? (root.uppercase ? Theme.upper(root.choices[root.current-index]) : root.choices[root.current-index])
-            : "";
-        font-family: Theme.font-family;
-        font-size: root.font-size;
-        font-weight: root.uppercase || root.accent-style ? 700 : 600;
-        letter-spacing: (root.compact ? 0.01 : root.accent-style ? 0.16 : root.uppercase ? 0.1 : 0.04) * self.font-size;
-        color: root.accent-style ? Theme.bfe-accent-ink : root.uppercase ? Theme.bfe-text : Theme.page-theme-select-ink;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-    Path {
-        x: root.width - 17px;
-        y: root.height / 2 - 2px;
-        width: 8px; height: 5px;
-        stroke: root.accent-style ? Theme.bfe-accent-ink : root.uppercase ? Theme.bfe-accent : Theme.page-theme-select-ink;
-        stroke-width: root.uppercase ? 2px : 1.6px;
-        MoveTo { x: 0; y: 0; } LineTo { x: 4; y: 4; } LineTo { x: 8; y: 0; }
-    }
-    if root.open: Rectangle {
-        x: root.align-popup-right ? root.width - self.width : 0px;
-        y: root.open-up ? -self.height : root.height;
-        width: root.popup-width;
-        height: min(floor(312px / Theme.list-row-height), root.choices.length) * Theme.list-row-height + 8px;
-        z: 100;
-        background: root.uppercase ? Theme.bfe-dialog-bg : Theme.page-theme-option-bg;
-        border-width: 1px;
-        border-color: root.uppercase ? Theme.bfe-dialog-button-border : Theme.page-theme-select-border;
-        clip: true;
-        // Long lists (the map filter) scroll inside the popup.
-        choices-scroll := PageScroll {
-            x: 4px; y: 4px;
-            width: parent.width - 8px;
-            height: parent.height - 8px;
-            selected-index: root.current-index;
-            content-height: root.choices.length * Theme.list-row-height;
-            VerticalLayout {
-                x: 0px; y: 0px; width: choices-scroll.row-width;
-                spacing: 0px;
-                for choice[index] in root.choices: PageListRow {
-                    in-view: choices-scroll.in-view(index * Theme.list-row-height, Theme.list-row-height);
-                    cells: [choice];
-                    uppercase: root.uppercase;
-                    disabled: index < root.disabled-choices.length ? root.disabled-choices[index] : false;
-                    selected-row: index == root.current-index;
-                    accept-sound: MenuSound.accept;
-                    activated => {
-                        root.current-index = index;
-                        root.open = false;
-                        root.selection-changed(index);
+        // Never drawn: a layout's preferred width is its widest child, which is the widest option text.
+        widest := VerticalLayout {
+            x: 0px; y: 0px; width: 0px; height: 0px;
+            for choice in root.fit-widest || !Theme.fit-text ? root.choices : []: Text {
+                opacity: 0;
+                text: root.uppercase ? Theme.upper(choice) : choice;
+                font-size: root.font-size;
+                font-weight: 700;
+                letter-spacing: 0.1 * self.font-size;
+            }
+        }
+        if Theme.fit-text: FitText {
+            x: label-text.x;
+            y: 1px;
+            width: label-text.width;
+            height: parent.height - 2px;
+            text: label-text.text;
+            size: root.font-size;
+            weight: label-text.font-weight;
+            tracking: root.compact ? 0.01 : root.accent-style ? 0.16 : root.uppercase ? 0.1 : 0.04;
+            two-lines: true;
+            ink: root.accent-style ? Theme.bfe-accent-ink : root.uppercase ? Theme.bfe-text : Theme.page-theme-select-ink;
+        }
+        label-text := Text {
+            visible: !Theme.fit-text;
+            x: root.inset;
+            y: 0px;
+            width: parent.width - root.inset - root.arrow-room;
+            height: parent.height;
+            text: root.current-index >= 0 && root.current-index < root.choices.length
+                ? (root.uppercase ? Theme.upper(root.choices[root.current-index]) : root.choices[root.current-index])
+                : "";
+            font-size: root.font-size;
+            font-weight: root.uppercase || root.accent-style ? 700 : 600;
+            letter-spacing: (root.compact ? 0.01 : root.accent-style ? 0.16 : root.uppercase ? 0.1 : 0.04) * self.font-size;
+            color: root.accent-style ? Theme.bfe-accent-ink : root.uppercase ? Theme.bfe-text : Theme.page-theme-select-ink;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Path {
+            x: root.width - 17px;
+            y: root.height / 2 - 2px;
+            width: 8px; height: 5px;
+            stroke: root.accent-style ? Theme.bfe-accent-ink : root.uppercase ? Theme.bfe-accent : Theme.page-theme-select-ink;
+            stroke-width: root.uppercase ? 2px : 1.6px;
+            MoveTo { x: 0; y: 0; } LineTo { x: 4; y: 4; } LineTo { x: 8; y: 0; }
+        }
+        if root.open: Rectangle {
+            x: root.align-popup-right ? root.width - self.width : 0px;
+            y: root.open-up ? -self.height : root.height;
+            width: root.popup-width;
+            height: min(floor(312px / Theme.list-row-height), root.choices.length) * Theme.list-row-height + 8px;
+            z: 100;
+            background: root.uppercase ? Theme.bfe-dialog-bg : Theme.page-theme-option-bg;
+            border-width: 1px;
+            border-color: root.uppercase ? Theme.bfe-dialog-button-border : Theme.page-theme-select-border;
+            clip: true;
+            // Long lists (the map filter) scroll inside the popup.
+            choices-scroll := PageScroll {
+                x: 4px; y: 4px;
+                width: parent.width - 8px;
+                height: parent.height - 8px;
+                selected-index: root.current-index;
+                content-height: root.choices.length * Theme.list-row-height;
+                VerticalLayout {
+                    x: 0px; y: 0px; width: choices-scroll.row-width;
+                    spacing: 0px;
+                    for choice[index] in root.choices: PageListRow {
+                        in-view: choices-scroll.in-view(index * Theme.list-row-height, Theme.list-row-height);
+                        cells: [choice];
+                        uppercase: root.uppercase;
+                        disabled: index < root.disabled-choices.length ? root.disabled-choices[index] : false;
+                        selected-row: index == root.current-index;
+                        accept-sound: MenuSound.accept;
+                        activated => {
+                            root.current-index = index;
+                            root.open = false;
+                            root.selection-changed(index);
+                        }
                     }
                 }
             }

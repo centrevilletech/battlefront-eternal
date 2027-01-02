@@ -2,7 +2,7 @@
 
 `bfeserver` (`rust/bfe-server`) is the standalone Rust dedicated server binary.
 It drives the authoritative simulation (`bfe-sim`), content loaders
-(`bfe-content` and `bfe-content-native`), and `BFE-UDP/1` transport
+(`bfe-content` and `bfe-content-admission`), and `BFE-UDP/1` transport
 (`bfe-transport`) in a single native binary.
 
 See [Dedicated server fair play](dedicated-fair-play.md) for private player
@@ -239,7 +239,7 @@ counts, a withdrawal, a reconnect, a new set, a delayed vote and the
 handover on the same port. Run `cargo test --locked -p bfe-server vote`
 for selection and timing, `cargo test --locked -p bfe-server --test next_battle vote`
 for the whole sequence, refused and missing winners included, and
-`cargo test --locked -p bfe-ui --features game --test map_vote` for
+`cargo test --locked -p bfe-ui --features game --test ui_suite -- map_vote::` for
 offscreen input at different sizes.
 
 To check both hosting paths in play, use the same playlist on a player
@@ -441,7 +441,7 @@ Thanks to Moreau / SERVEUR-FRANCE for the original tunnel patch and tests.
 ## Authoritative world host
 
 `NativeWorldHost` loads mission content through `bfe_content` and
-`bfe_content_native`, computes the canonical content fingerprint, builds the
+`bfe_content_admission`, computes the canonical content fingerprint, builds the
 `entity-registry` descriptor from `bfe_content::defs::Defs`, and steps
 `bfe_sim::abi::context::Context` at `60` Hz (`world_step_init`, `world_step`,
 `world_publish_into`, `run_operation_into`, `read_bank`, `players_*`). Each tick

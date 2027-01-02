@@ -20,6 +20,7 @@ fn left_unfinished_at_the_shared_step(fields: &mut serde_json::Map<String, Value
 fn a_record_left_unfinished_at_the_shared_step_with_every_file_there_is_complete_again() {
     let s = Scratch::new("restore");
     let game = install(&s.join("game"));
+    let mut worker = python().as_deref().map(ToolsWorker::new);
     for (case, failed) in [("failed", true), ("stopped", false)] {
         let root = s.join(case);
         let dir = swbf2_dir(&root);
@@ -54,8 +55,8 @@ fn a_record_left_unfinished_at_the_shared_step_with_every_file_there_is_complete
         }
         assert_eq!(before, after, "{case}: no file of the library was touched");
         assert_eq!(restore_shared_step(&root, &tools()), Ok(false), "{case}: once");
-        if let Some(python) = python() {
-            assert_eq!(steps_the_tools_would_redo(&python, &dir), Vec::<String>::new(), "{case}: the tools agree");
+        if let Some(worker) = worker.as_mut() {
+            assert_eq!(worker.steps_would_redo(&dir), Vec::<String>::new(), "{case}: the tools agree");
         }
     }
 }

@@ -2,7 +2,19 @@ import { Theme, ControlState } from "../theme.slint";
 import { Interaction } from "interaction.slint";
 import { Surface } from "surface.slint";
 
-export component PageTab inherits Interaction {
+export component PageTab inherits Rectangle {
+    in property <bool> disabled: false;
+    in property <bool> focus-on-hover: true;
+    in property <bool> inert: false;
+    in property <ControlState> visual-state: hit.visual-state;
+    out property <bool> hovered: hit.hovered;
+    out property <bool> pointer-lit: hit.pointer-lit;
+    out property <bool> pressed: hit.pressed;
+    out property <bool> active: root.visual-state == ControlState.hover
+        || root.visual-state == ControlState.pressed || root.visual-state == ControlState.focused;
+    callback activated();
+    callback selected();
+    forward-focus: hit;
     in property <string> label;
     in property <length> label-size: Theme.tab-font-size;
     in property <length> label-padding: min(3.6 * Theme.tab-font-size, 4 * Theme.vw);
@@ -16,57 +28,69 @@ export component PageTab inherits Interaction {
     preferred-height: (1.5625 + 1.5) * Theme.tab-font-size;
     height: self.preferred-height;
     preferred-width: text.preferred-width + root.badge-gap + root.badge-w + root.label-padding;
-    opacity: root.visual-state == ControlState.disabled ? Theme.tab-disabled-opacity : 1;
     accessible-role: tab;
     accessible-label: root.label;
-    Surface {
+    hit := Interaction {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        fill: root.selected-tab ? Theme.bfe-tab-active-bg : Theme.bfe-tab-bg;
-        radius: Theme.bf2 ? 10px : Theme.bf1 ? 3px : 0px;
-        chamfer: Theme.eternal ? 10px : 0px;
-        bottom-cut: false;
-        edge: { width: root.visual-state == ControlState.focused ? 2px : Theme.bf2 ? 2px : 0px,
-            color: root.visual-state == ControlState.focused ? Theme.bfe-accent : #23272d };
-        animate fill { duration: Theme.tab-duration; }
+        disabled: root.disabled;
+        focus-on-hover: root.focus-on-hover;
+        inert: root.inert;
+        activated => { root.activated(); }
+        selected => { root.selected(); }
     }
-    text := Text {
-        x: root.badge == "" ? 0px : (parent.width - (self.preferred-width + root.badge-gap + root.badge-w)) / 2;
-        y: 0px;
-        width: root.badge == "" ? parent.width : self.preferred-width;
-        height: parent.height;
-        text: Theme.format-label(Theme.localized(root.label), !Theme.bf2);
-        font-family: Theme.font-family;
-        font-size: root.label-size;
-        font-weight: 400;
-        letter-spacing: 0.16 * self.font-size;
-        color: root.text-color;
-        animate color { duration: Theme.tab-duration; }
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        overflow: elide;
-        stroke: Theme.bf2 ? #111 : transparent;
-        stroke-width: Theme.bf2 ? 1px : 0px;
-        stroke-style: outside;
-    }
-    badge-box := Rectangle {
-        visible: root.badge != "";
-        x: text.x + text.preferred-width + root.badge-gap;
-        y: (parent.height - self.height) / 2;
-        width: root.badge-w;
-        height: 1.55 * root.badge-font-size;
-        border-width: 1px;
-        border-color: root.text-color;
-        opacity: 0.8;
-        badge-text := Text {
+    // One inner element carries the opacity so the compiler shares this component
+    // between its uses instead of copying it into each (an opacity on a component's
+    // own root forces a copy). The drawn parts keep their order.
+    Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        opacity: root.visual-state == ControlState.disabled ? Theme.tab-disabled-opacity : 1;
+        Surface {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
-            text: Theme.format-label(root.badge, true);
-            font-family: Theme.font-family;
-            font-size: root.badge-font-size;
-            font-weight: 600;
-            letter-spacing: 0.12 * self.font-size;
+            fill: root.selected-tab ? Theme.bfe-tab-active-bg : Theme.bfe-tab-bg;
+            radius: Theme.bf2 ? 10px : Theme.bf1 ? 3px : 0px;
+            chamfer: Theme.eternal ? 10px : 0px;
+            bottom-cut: false;
+            edge: { width: root.visual-state == ControlState.focused ? 2px : Theme.bf2 ? 2px : 0px,
+                color: root.visual-state == ControlState.focused ? Theme.bfe-accent : #23272d };
+            animate fill { duration: Theme.tab-duration; }
+        }
+        text := Text {
+            x: root.badge == "" ? 0px : (parent.width - (self.preferred-width + root.badge-gap + root.badge-w)) / 2;
+            y: 0px;
+            width: root.badge == "" ? parent.width : self.preferred-width;
+            height: parent.height;
+            text: Theme.format-label(Theme.localized(root.label), !Theme.bf2);
+            font-size: root.label-size;
+            font-weight: 400;
+            letter-spacing: 0.16 * self.font-size;
             color: root.text-color;
+            animate color { duration: Theme.tab-duration; }
             horizontal-alignment: center;
             vertical-alignment: center;
+            overflow: elide;
+            stroke: Theme.bf2 ? #111 : transparent;
+            stroke-width: Theme.bf2 ? 1px : 0px;
+            stroke-style: outside;
+        }
+        badge-box := Rectangle {
+            visible: root.badge != "";
+            x: text.x + text.preferred-width + root.badge-gap;
+            y: (parent.height - self.height) / 2;
+            width: root.badge-w;
+            height: 1.55 * root.badge-font-size;
+            border-width: 1px;
+            border-color: root.text-color;
+            opacity: 0.8;
+            badge-text := Text {
+                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                text: Theme.format-label(root.badge, true);
+                font-size: root.badge-font-size;
+                font-weight: 600;
+                letter-spacing: 0.12 * self.font-size;
+                color: root.text-color;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
         }
     }
 }

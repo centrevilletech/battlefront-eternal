@@ -8,11 +8,21 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 base="$(bash build/ci/policy-base.sh)"
 echo "policy base: ${base}"
 
-echo "==> Tests of the policy checks"
-python3 -m unittest discover --start-directory build/ci --pattern 'test_*.py'
+# build/ci/quick.sh sets BFE_POLICY_TOOL_TESTS=0 when no file these tests read changed.
+if [[ "${BFE_POLICY_TOOL_TESTS:-1}" == 0 ]]; then
+  echo "==> Tests of the policy checks: skipped, no file under build/ or .github/ and no toolchain pin changed"
+else
+  echo "==> Tests of the policy checks"
+  python3 -m unittest discover --start-directory build/ci --pattern 'test_*.py'
+fi
+
+# The two checks read Git's index. build/ci/quick.sh names in BFE_POLICY_INDEX a copy of it that
+# holds every change of the working tree, added or not, as the commit will.
+index=()
+if [[ -n "${BFE_POLICY_INDEX:-}" ]]; then index=(env "GIT_INDEX_FILE=${BFE_POLICY_INDEX}"); fi
 
 echo "==> Unsafe and 64-bit integer budget (build/ci/source-budget.json)"
-python3 build/ci/source-policy.py --base "${base}"
+${index[@]+"${index[@]}"} python3 build/ci/source-policy.py --base "${base}"
 
 echo "==> No game files; released battle digests move only with a simulation revision"
-python3 build/ci/repository_policy.py --base "${base}"
+${index[@]+"${index[@]}"} python3 build/ci/repository_policy.py --base "${base}"

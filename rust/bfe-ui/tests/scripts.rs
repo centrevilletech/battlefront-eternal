@@ -5,7 +5,7 @@ use bfe_ui::{GameUi, MenuRowItem, Theme};
 use i_slint_renderer_software::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::fontique_011::{fontique, shared_collection};
 use slint::platform::{Platform, WindowAdapter};
-use slint::{ComponentHandle, PhysicalSize, Rgb8Pixel, VecModel};
+use slint::{ComponentHandle, PhysicalSize, VecModel};
 use std::rc::Rc;
 
 struct Offscreen(Rc<MinimalSoftwareWindow>);
@@ -28,11 +28,9 @@ const LINES: [(&str, &str); 15] = [
 ];
 
 /// The family Slint draws `ch` in: the theme's, then the generic ones in their order.
-fn family(ch: char) -> Option<String> {
-    use fontique::{GenericFamily, QueryFamily, QueryStatus, SourceCache};
-    let mut fonts = shared_collection();
-    let mut cache = SourceCache::default();
-    let mut query = fonts.query(&mut cache);
+fn family(fonts: &mut fontique::Collection, cache: &mut fontique::SourceCache, ch: char) -> Option<String> {
+    use fontique::{GenericFamily, QueryFamily, QueryStatus};
+    let mut query = fonts.query(cache);
     query.set_families([QueryFamily::Named("Saira Thin"), GenericFamily::SansSerif.into(), GenericFamily::SystemUi.into()]);
     let mut found = None;
     query.matches_with(|font| {
@@ -52,6 +50,7 @@ fn every_language_is_drawn_in_our_own_fonts() {
     slint::platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
     let ui = GameUi::new().unwrap();
     bfe_ui::configure(&ui, |_| {});
+    let mut cache = fontique::SourceCache::default();
     for (code, line) in LINES {
         bfe_text::set_language(code);
         bfe_ui::follow_language(&ui);
@@ -61,8 +60,9 @@ fn every_language_is_drawn_in_our_own_fonts() {
         let letters: std::collections::BTreeSet<char> = words.values().map(String::as_str).chain([line])
             .flat_map(|text| [text.to_owned(), bfe_text::upper(text), bfe_ui::format_label(text, false, code)])
             .flat_map(|text| text.chars().collect::<Vec<_>>()).filter(|c| !c.is_whitespace()).collect();
+        let mut fonts = shared_collection();
         for ch in letters {
-            let drawn = family(ch).unwrap_or_default();
+            let drawn = family(&mut fonts, &mut cache, ch).unwrap_or_default();
             let ours = match u32::from(ch) {
                 0x2e80.. => drawn == bfe_text::cjk_family(),
                 _ => ["Saira Thin", "Exo 2", "Chakra Petch"].contains(&drawn.as_str()) || drawn == bfe_text::cjk_family(),
@@ -88,9 +88,7 @@ fn every_language_is_drawn_in_our_own_fonts() {
             bfe_ui::follow_language(&ui);
             let rows: Vec<_> = (0..2).map(|i| MenuRowItem { label: line.into(), line: i, ..Default::default() }).collect();
             ui.set_rows(Rc::new(VecModel::from(rows)).into());
-            let mut pixels = vec![Rgb8Pixel::default(); (w * h) as usize];
-            window.request_redraw();
-            window.draw_if_needed(|renderer| { renderer.render(&mut pixels, w as usize); });
+            let pixels = bfe_ui_test_support::render(&window, w, h);
             let cut = &pixels[band.start * w as usize..band.end * w as usize];
             bytes.extend(cut.iter().flat_map(|p| [p.r, p.g, p.b]));
         }

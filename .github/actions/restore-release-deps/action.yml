@@ -1,0 +1,69 @@
+name: Restore compiled release dependencies
+description: >-
+  Cargo's downloads, and the release profile's compiled dependencies for one target with the crates
+  rust/Cargo.toml patches in, that a release build on main saved (save-release-deps). The test
+  builds' folder (rust/target/debug) is not part of it. Run it before anything builds: it also pins
+  the job's toolchain and gives the patched crates' files their fixed time (build/ci/cache_key.py).
+
+inputs:
+  name:
+    description: The platform, such as linux-x64
+    required: true
+  target:
+    description: The target triple the release build names with --target
+    required: true
+
+outputs:
+  key:
+    description: The key to save the compiled dependencies under, empty without a compatibility digest
+    value: ${{ steps.restore.outputs.cache-primary-key }}
+  hit:
+    description: "'true' when the compiled dependencies of exactly these build inputs and Cargo.lock were there"
+    value: ${{ steps.restore.outputs.cache-hit }}
+  downloads-hit:
+    description: "'true' when Cargo's downloads for exactly this Cargo.lock were there"
+    value: ${{ steps.downloads.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    # Downloads are the same whatever builds them: an older Cargo.lock's are a fine start.
+    - id: downloads
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+        key: release-downloads-v2-${{ inputs.name }}-${{ hashFiles('rust/Cargo.lock') }}
+        restore-keys: |
+          release-downloads-v2-${{ inputs.name }}-
+
+    # Fails, and so restores and saves nothing compiled, when the digest cannot vouch for the build
+    # inputs.
+    - id: compat
+      name: The compatibility digest of compiled dependencies
+      continue-on-error: true
+      shell: bash
+      run: bash build/ci/cache-digest.sh "${{ inputs.target }}"
+
+    # What ships is built from it: exactly these build inputs and Cargo.lock, or nothing.
+    - id: restore
+      if: steps.compat.outcome == 'success'
+      uses: actions/cache/restore@v6
+      with:
+        # The same list as save-release-deps: a cache is found only under the paths it was saved with.
+        # rust/target/release holds what runs on the build machine (build scripts and procedural
+        # macros, built in the release profile too); rust/target/<target>/release what ships.
+        path: |
+          rust/target/release/
+          rust/target/${{ inputs.target }}/release/
+        key: release-deps-v2-${{ inputs.name }}-${{ steps.compat.outputs.digest }}-${{ hashFiles('rust/Cargo.lock') }}
+
+    - name: Which compiled dependencies were restored
+      if: steps.compat.outcome == 'success'
+      shell: bash
+      env:
+        WANTED: ${{ steps.restore.outputs.cache-primary-key }}
+        HIT: ${{ steps.restore.outputs.cache-hit }}
+      run: echo "wanted ${WANTED}, $([[ "${HIT}" == true ]] && echo restored || echo 'not there')"

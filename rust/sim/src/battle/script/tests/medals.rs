@@ -230,7 +230,7 @@ fn battle_options_control_hero_candidates_and_medal_inventory_at_admission() {
     let mut side: serde_json::Value = serde_json::from_slice(&files.read(path).unwrap()).unwrap();
     for class in side["units"].as_object_mut().unwrap().values_mut() {
         let mut award = class["weapons"][0].clone();
-        award["class"] = json!("arena_prize");
+        award["class"] = crate::test_json(r#""arena_prize""#);
         award["MedalsTypeToUnlock"] = json!(1);
         class["weapons"][0]["MedalsTypeToLock"] = json!(1);
         class["weapons"].as_array_mut().unwrap().push(award);
@@ -288,7 +288,7 @@ fn battle_options_control_hero_candidates_and_medal_inventory_at_admission() {
         check(&mut world);
         digests.push(journal.resources.admission_digest.clone());
         let mut local = doc;
-        local["mods"]["local"]["choices"] = json!({"hero-voice-over":"off", "custom-map-color":"on", "award-effects":"off"});
+        local["mods"]["local"]["choices"] = crate::test_json(r#"{"hero-voice-over":"off", "custom-map-color":"on", "award-effects":"off"}"#);
         files.insert("mod-options.json", serde_json::to_vec(&local).unwrap());
         let (_, other, _) = admit_developer_mission(&mut Root::new(), &files, &options, &selection, preferences).unwrap();
         assert_eq!(other.resources.admission_digest, journal.resources.admission_digest);

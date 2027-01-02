@@ -797,12 +797,22 @@ pub fn extract_source_to(
     cancel: &CancelToken,
     mut on_progress: impl FnMut(&str, f64, f64),
 ) -> Result<SourceListing, String> {
+    extract_source_to_inner(source_path, dest_dir, skip, cancel, &mut on_progress)
+}
+
+fn extract_source_to_inner(
+    source_path: &Path,
+    dest_dir: &Path,
+    skip: &BTreeSet<String>,
+    cancel: &CancelToken,
+    on_progress: &mut dyn FnMut(&str, f64, f64),
+) -> Result<SourceListing, String> {
     let format = detect_source_format(source_path)?;
     fs::create_dir_all(dest_dir)
         .map_err(|e| format!("Failed creating {}: {e}", dest_dir.display()))?;
 
     let listing = match reading_format(source_path, format)? {
-        SourceFormat::Rar => crate::mods::rar::extract(source_path, dest_dir, skip, cancel, &mut on_progress),
+        SourceFormat::Rar => crate::mods::rar::extract(source_path, dest_dir, skip, cancel, on_progress),
         SourceFormat::Directory => {
             let listing = list_dir_files(source_path)?;
             check_free_space(dest_dir, listing.total_bytes)?;
@@ -816,7 +826,7 @@ pub fn extract_source_to(
                 }
                 let src = source_path.join(&entry.rel_path);
                 let dst = dest_dir.join(&entry.rel_path);
-                copy_file_streaming(&src, &dst, cancel, |chunk| {
+                copy_file_streaming(&src, &dst, cancel, &mut |chunk| {
                     done += chunk as f64;
                     on_progress(&entry.rel_path, done, listing.total_bytes);
                 })?;
@@ -839,7 +849,7 @@ pub fn extract_source_to(
                     .get(&raw_name)
                     .ok_or_else(|| format!("Missing archive entry: {raw_name}"))?;
                 let dst = dest_dir.join(&rel);
-                extract_zip_entry(&mut file, entry, &dst, cancel, |chunk| {
+                extract_zip_entry(&mut file, entry, &dst, cancel, &mut |chunk| {
                     done += chunk as f64;
                     on_progress(&rel, done, listing.total_bytes);
                 })?;
@@ -1028,7 +1038,7 @@ fn copy_file_streaming(
     src: &Path,
     dst: &Path,
     cancel: &CancelToken,
-    mut on_chunk: impl FnMut(usize),
+    on_chunk: &mut dyn FnMut(usize),
 ) -> Result<(), String> {
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)
@@ -1067,7 +1077,7 @@ fn extract_zip_entry<R: Read + Seek>(
     entry: &ZipEntryInfo,
     dest: &Path,
     cancel: &CancelToken,
-    mut on_chunk: impl FnMut(usize),
+    on_chunk: &mut dyn FnMut(usize),
 ) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)

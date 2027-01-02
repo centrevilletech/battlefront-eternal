@@ -218,6 +218,10 @@ pub fn hash_file(file_path: &Path) -> Result<(f64, String), String> {
 
 /// [`hash_file`] with the bytes read so far given to `report`, whose error stops it.
 pub(crate) fn hash_file_with(file_path: &Path, mut report: impl FnMut(f64) -> Result<(), String>) -> Result<(f64, String), String> {
+    hash_file_with_inner(file_path, &mut report)
+}
+
+fn hash_file_with_inner(file_path: &Path, report: &mut dyn FnMut(f64) -> Result<(), String>) -> Result<(f64, String), String> {
     // Stream the file in 64 KiB chunks to bound peak memory usage on large audio or map files.
     let mut file = File::open(file_path)
         .map_err(|e| format!("Failed to open {} for hashing: {}", file_path.display(), e))?;
@@ -611,7 +615,7 @@ impl ZipStoreWriter {
         file_path: &Path,
         expected_size: u64,
         crc: u32,
-        mut progress: impl FnMut(u64) -> Result<(), String>,
+        progress: &mut dyn FnMut(u64) -> Result<(), String>,
     ) -> Result<(), String> {
         let name_bytes = name.as_bytes().to_vec();
         let offset = self.write_local_header(&name_bytes, crc, expected_size)?;
@@ -1121,7 +1125,7 @@ pub(crate) fn extract_entry_to_file(
     entry: &ZipEntryInfo,
     dest: &Path,
     record: &ManifestFileEntry,
-    mut on_bytes: impl FnMut(u64) -> Result<(), String>,
+    on_bytes: &mut dyn FnMut(u64) -> Result<(), String>,
 ) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)
@@ -1220,7 +1224,7 @@ pub(crate) fn restore_files(
             .ok_or_else(|| format!("Unexpected archive entry: {}", item.path))?;
         let mut dest = dest_root.to_path_buf();
         dest.extend(safe_path_for(&item.path, true, family)?);
-        extract_entry_to_file(file, entry, &dest, item, |n| {
+        extract_entry_to_file(file, entry, &dest, item, &mut |n| {
             done += n;
             progress("Importing and verifying", &item.path, done)
         })?;
@@ -1513,6 +1517,16 @@ pub fn export_content_with_progress_for(
     tools_dir: Option<&Path>,
     mut progress: impl FnMut(&str, &str, u64, u64) -> Result<(), String>,
 ) -> Result<ExportSummary, String> {
+    export_content_with_progress_for_inner(content_dir, family, archive_path, tools_dir, &mut progress)
+}
+
+fn export_content_with_progress_for_inner(
+    content_dir: &Path,
+    family: GameFamily,
+    archive_path: &Path,
+    tools_dir: Option<&Path>,
+    progress: &mut ExportProgress<'_>,
+) -> Result<ExportSummary, String> {
     // Load the expected content version from `tools/content-version.json`.
     let content_version = match tools_dir {
         Some(dir) => read_content_version(dir)?,
@@ -1521,7 +1535,7 @@ pub fn export_content_with_progress_for(
     let out = export_destination(content_dir, &[family], archive_path, tools_dir, &mut |prior| {
         read_archive_for(prior, family).is_ok()
     })?;
-    let game = plan_game_export(content_dir, family, tools_dir, &content_version, &mut progress)?;
+    let game = plan_game_export(content_dir, family, tools_dir, &content_version, progress)?;
     let manifest_bytes = manifest_json(&game.manifest)?;
     let total = game.total;
     let archive_bytes = write_archive(&out, game.stored, &mut |writer| {
@@ -1666,7 +1680,7 @@ pub(crate) fn write_game_files(
             .ok_or_else(|| format!("Content changed while exporting: {}", record.path))?;
         let crc = game.crcs.get(&record.path).copied().unwrap_or(0);
         let name = format!("{prefix}{}", record.path);
-        writer.add_file(&name, full, *size, crc, |n| {
+        writer.add_file(&name, full, *size, crc, &mut |n| {
             *written += n;
             progress(&record.path, *written)
         })?;
@@ -1740,7 +1754,7 @@ pub(crate) fn plan_game_export(
             progress("Checking content", rel, done, total)?;
             (records[index].sha256.clone(), 0)
         } else {
-            let (sha, crc) = hash_and_crc_file(full, |n| {
+            let (sha, crc) = hash_and_crc_file(full, &mut |n| {
                 done += n;
                 progress("Checking content", rel, done, total)
             })?;
@@ -1811,7 +1825,7 @@ pub(crate) fn plan_game_export(
 /// CRC-32 halves the disk I/O of an export. Ports `hashFile` with its `onBytes` callback.
 fn hash_and_crc_file(
     path: &Path,
-    mut on_bytes: impl FnMut(u64) -> Result<(), String>,
+    on_bytes: &mut dyn FnMut(u64) -> Result<(), String>,
 ) -> Result<(String, u32), String> {
     let mut f =
         File::open(path).map_err(|e| format!("Failed opening {}: {}", path.display(), e))?;
@@ -1996,6 +2010,22 @@ pub fn import_content_with_progress_for(
     destination_parent: &Path,
     tools_dir: Option<&Path>,
     mut progress: impl FnMut(&str, &str, u64, u64) -> Result<(), String>,
+) -> Result<ImportSummary, String> {
+    import_content_with_progress_for_inner(
+        archive_path,
+        family,
+        destination_parent,
+        tools_dir,
+        &mut progress,
+    )
+}
+
+fn import_content_with_progress_for_inner(
+    archive_path: &Path,
+    family: GameFamily,
+    destination_parent: &Path,
+    tools_dir: Option<&Path>,
+    progress: &mut ExportProgress<'_>,
 ) -> Result<ImportSummary, String> {
     let swbf2_tools = match family {
         GameFamily::Swbf1 => None,

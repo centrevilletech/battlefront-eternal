@@ -1,4 +1,5 @@
 use super::*;
+use super::super::PadKeys;
 use Input::{Attached, Button, Detached, Stick};
 
 const VADER: Ids = (0x37d7, 0x2401);

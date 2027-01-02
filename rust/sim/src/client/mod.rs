@@ -228,6 +228,56 @@ impl ClientPrediction {
         self.swbf2_authority = None;
         self.life = None;
     }
+
+    /// Reset a configured 2005 melee prediction session for a fresh run while
+    /// retaining its allocated command, collision, combo-machine and clock storage.
+    #[cfg(test)]
+    pub(crate) fn reset_swbf2_melee_session(&mut self, tuning: Swbf2Tuning) {
+        self.input.clear();
+        self.output.clear();
+        self.command_rows.clear();
+        self.actor.unit = Default::default();
+        self.actor.combat = Default::default();
+        self.actor.configure_for_family(&[0.0], bfe_family::GameFamily::Swbf2).unwrap();
+        self.arsenal.input.clear();
+        self.arsenal.output.clear();
+        self.arsenal.weapons.clear();
+        self.arsenal.selected = [0.0; 2];
+        self.arsenal.zoom = 0.0;
+        self.arsenal.soldier_abilities = true;
+        self.arsenal.online_tick = None;
+        self.arsenal.pending = [false; 2];
+        self.arsenal.stealth_pressed = false;
+        self.arsenal.shots.clear();
+        self.online_spread = false;
+        self.life = None;
+        self.authority_tick = 0.0;
+        self.tick = 0.0;
+        self.sequence = 0.0;
+        self.held = 0;
+        self.foot_axes = [0.0; 2];
+        self.presented = 0.0;
+        self.mounted_presented = [MountedPresentation::default(); 2];
+        self.mounted_life = None;
+        self.flags.clear();
+        self.barrels.clear();
+        self.correction.clear();
+        self.crowd.clear();
+        self.notices.clear();
+        self.before.clear();
+        self.swbf2 = Some((tuning, Swbf2State::new(&tuning)));
+        if let Some(melee) = self.swbf2_melee.as_deref_mut() {
+            melee.reset_for_new_session();
+        }
+        self.swbf2_frame_held_controls = Default::default();
+        self.swbf2_controls_held = Default::default();
+        self.swbf2_cmd_controls.clear();
+        self.swbf2_authority = None;
+        self.swbf2_endurance = false;
+        self.swbf2_steps.clear();
+        self.swbf2_stealth = None;
+        self.swbf2_stealth_clock = FieldClock::default();
+    }
     /// Draw local scatter for unseeded 2005 infantry bolts while waiting for an online launch.
     pub fn set_online_spread(&mut self, online: bool) { self.online_spread = online; }
 

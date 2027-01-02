@@ -4,7 +4,7 @@
 //! the four stick axes and a qualified pair of triggers are used. So a pad whose layout is wrong or
 //! unknown cannot fire, look or open anything by itself.
 use super::sony::TriggerGate;
-use super::{Input, Key};
+use super::{Input, Key, PadKeys};
 use gilrs::{Axis, Button};
 
 /// One standard-path event, already named by gilrs.

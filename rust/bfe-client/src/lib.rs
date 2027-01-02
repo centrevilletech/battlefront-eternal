@@ -1,5 +1,6 @@
 //! Native device hosts. Simulation and presentation own their state behind
-//! World; this crate supplies clocks and generated command records.
+//! World; this crate supplies clocks and generated command records. Everything but the menus
+//! (`app`) is in bfe-client-core, re-exported here under its old paths.
 extern crate self as bfe_client;
 // `say!` and `counted!`, the messages of the text language on screen.
 #[macro_use]
@@ -16,46 +17,17 @@ macro_rules! eprintln {
     () => { $crate::client_log::line(format_args!("")) };
     ($($arg:tt)*) => { $crate::client_log::line(format_args!($($arg)*)) };
 }
-pub mod client_log;
+pub use bfe_client_core::client_log;
 
 pub mod app;
-mod graphics;
 
-/// The first argument that makes the client the 2005 mission recorder the preparation tools run
-/// (`bfe-script-tool`'s commands follow it).
-pub const MISSION_RECORDER_ARG: &str = "--mission-recorder";
-pub mod audio;
-pub mod canvas;
-mod canopies;
-mod floor_shadow;
-mod glyph_page;
-mod lamps;
-pub mod generated_input;
-pub mod host;
-pub mod hud_sync;
-pub mod input;
-pub mod input_family;
-pub mod local;
-pub mod headless;
-mod loading_work;
-mod particle_worker;
-mod menu_models;
-pub mod online;
-mod portals;
-pub mod render_bridge;
-pub mod resources;
-pub mod scene;
-mod spectator;
-pub mod session;
-pub mod sound;
-mod static_scene;
-mod look;
-mod characters;
-mod water_host;
-mod ocean_host;
-mod storm_host;
-mod sun_host;
-mod sky_host;
-mod world_anim;
-
-mod shadows;
+pub use bfe_client_core::{
+    audio, canvas, generated_input, headless, host, hud_sync, input, input_family, local, online, render_bridge,
+    resources, scene, session, sound, MISSION_RECORDER_ARG,
+};
+// What only the menus use.
+use bfe_client_core::{
+    appearance, bench_trace, captions, characters, desktop_paths, fallback_font, frame_log, glyph_page, graphics,
+    loading_work, menu_models, page_surfaces, particle_worker, rgba_texture, rumble, spawn_answer, spectator, sun_host,
+    water_host,
+};

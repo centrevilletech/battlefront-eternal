@@ -27,6 +27,7 @@ slint::slint! {
     export { Theme }
     export { BackdropPlacement } from "../../bfe-ui/ui/screens/map-backdrop.slint";
     export component SampleWindow inherits Window {
+        default-font-family: "Saira Thin";
         preferred-width: 1280px;
         preferred-height: 720px;
         min-width: 320px;

@@ -13,7 +13,7 @@ import { InputField } from "../components/field.slint";
 import { OptionArrow } from "../components/option-row.slint";
 import { BackdropMovies } from "../components/media.slint";
 import { ScreenFrame, ScreenLayout } from "../components/screen-frame.slint";
-import { ScrollThumb } from "../components/scroll-thumb.slint";
+import { ConditionalScrollThumb } from "../components/scroll-thumb.slint";
 
 // One installed mod as its row shows it.
 export struct ModRowItem {
@@ -207,7 +207,6 @@ component ModPicture inherits Rectangle {
     if !root.has-picture: Text {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         text: root.mark;
-        font-family: Theme.font-family;
         font-size: min(parent.height * 0.42, parent.width * 0.22);
         font-weight: 800;
         letter-spacing: 0.08 * self.font-size;
@@ -231,7 +230,6 @@ component ModPicture inherits Rectangle {
         border-radius: Theme.bf2 ? 4px : 0px;
         game-text := Text {
             text: root.game;
-            font-family: Theme.font-family;
             font-size: max(9px, min(12px, root.height * 0.1));
             font-weight: 700;
             letter-spacing: 0.1 * self.font-size;
@@ -253,31 +251,39 @@ component ModChip inherits Rectangle {
     in property <bool> solid: false;
     property <color> ink: root.kind == 1 ? Theme.ping-bar-q4 : root.kind == 2 ? Theme.ping-bar-q2
         : root.kind == 3 ? Theme.tag-warn-ink : root.kind == 4 ? Theme.bfe-accent : Theme.bfe-text-dim;
-    visible: root.text != "";
     preferred-width: label.preferred-width + 12px;
     preferred-height: label.preferred-height + 4px;
     width: self.preferred-width;
     height: self.preferred-height;
-    border-width: 1px;
-    border-color: root.solid && root.kind == 0 ? Theme.bfe-pill-border : root.ink;
-    border-radius: Theme.bf2 ? 999px : Theme.bf1 ? 2px : 0px;
-    background: root.solid ? Theme.bfe-pill-bg : root.ink.transparentize(0.88);
-    label := Text {
-        text: root.text;
-        font-family: Theme.font-family;
-        font-size: max(10px, min(12px, 1.25 * Theme.vh));
-        font-weight: 700;
-        letter-spacing: 0.1 * self.font-size;
-        color: root.solid && root.kind == 0 ? Theme.bfe-text : root.ink;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    // Keep visible on an inner element so the compiler shares ModChip instead of inlining it.
+    Rectangle {
+        visible: root.text != "";
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        border-width: 1px;
+        border-color: root.solid && root.kind == 0 ? Theme.bfe-pill-border : root.ink;
+        border-radius: Theme.bf2 ? 999px : Theme.bf1 ? 2px : 0px;
+        background: root.solid ? Theme.bfe-pill-bg : root.ink.transparentize(0.88);
+        label := Text {
+            text: root.text;
+            font-size: max(10px, min(12px, 1.25 * Theme.vh));
+            font-weight: 700;
+            letter-spacing: 0.1 * self.font-size;
+            color: root.solid && root.kind == 0 ? Theme.bfe-text : root.ink;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
     }
 }
 
 // The on/off switch of an installed mod; drawn larger than the filter toggles.
-component ModSwitch inherits Interaction {
+component ModSwitch inherits Rectangle {
+    in property <bool> disabled: false;
+    in property <bool> focus-on-hover: true;
     in property <bool> on: false;
     in property <bool> lit: false;
+    callback activated();
+    callback selected();
+    forward-focus: hit;
     property <length> size: max(16px, min(22px, 2.3 * Theme.vh));
     preferred-width: 2.6 * root.size;
     preferred-height: 1.4 * root.size;
@@ -285,12 +291,19 @@ component ModSwitch inherits Interaction {
     height: self.preferred-height;
     accessible-role: switch;
     accessible-checked: root.on;
-    opacity: root.disabled ? Theme.disabled-opacity : 1;
+    hit := Interaction {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        disabled: root.disabled;
+        focus-on-hover: root.focus-on-hover;
+        activated => { root.activated(); }
+        selected => { root.selected(); }
+    }
     Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
+        opacity: root.disabled ? Theme.disabled-opacity : 1;
         border-radius: self.height / 2;
         background: root.on ? Theme.bfe-accent : rgba(255, 255, 255, 0.14);
-        border-width: root.lit || root.pointer-lit ? 2px : 0px;
+        border-width: root.lit || hit.pointer-lit ? 2px : 0px;
         border-color: Theme.bfe-value-focus;
         animate background { duration: Theme.tab-duration; }
         Rectangle {
@@ -306,55 +319,72 @@ component ModSwitch inherits Interaction {
 }
 
 // A square control of a row (earlier, later, remove): a glyph in a frame, lit when focused.
-component ModRowButton inherits Interaction {
+component ModRowButton inherits Rectangle {
+    in property <bool> disabled: false;
+    in property <bool> focus-on-hover: true;
     in property <string> glyph;
     in property <bool> lit: false;
     in property <bool> danger: false;
     in property <bool> backed: false;
+    callback activated();
+    callback selected();
+    forward-focus: hit;
     property <length> size: max(26px, min(34px, 3.4 * Theme.vh));
     preferred-width: root.size;
     preferred-height: root.size;
     width: self.preferred-width;
     height: self.preferred-height;
-    opacity: root.disabled ? 0.28 : 1;
+    hit := Interaction {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        disabled: root.disabled;
+        focus-on-hover: root.focus-on-hover;
+        activated => { root.activated(); }
+        selected => { root.selected(); }
+    }
     Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
+        opacity: root.disabled ? 0.28 : 1;
         border-radius: Theme.bf2 ? 6px : Theme.bf1 ? 2px : 0px;
-        background: root.lit ? Theme.bfe-list-selected : root.pointer-lit ? Theme.bfe-list-hover : root.backed ? Theme.bfe-pill-bg : transparent;
+        background: root.lit ? Theme.bfe-list-selected : hit.pointer-lit ? Theme.bfe-list-hover : root.backed ? Theme.bfe-pill-bg : transparent;
         border-width: root.lit ? 2px : 1px;
         border-color: root.lit ? Theme.bfe-value-focus : root.backed ? Theme.bfe-pill-border : Theme.bfe-row-line;
         Text {
             text: root.glyph;
-            font-family: Theme.font-family;
             font-size: 0.5 * root.size;
             font-weight: 800;
-            color: root.danger && (root.lit || root.pointer-lit) ? Theme.tag-warn-ink : Theme.bfe-text;
+            color: root.danger && (root.lit || hit.pointer-lit) ? Theme.tag-warn-ink : Theme.bfe-text;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
     }
 }
 
-component ModRow inherits Interaction {
+component ModRow inherits Rectangle {
     in property <ModRowItem> item;
     in property <bool> current: false;
     in property <bool> keys-here: false;
     in property <int> action: 0;
     in property <bool> classic: false;
+    callback activated();
     callback toggled();
     callback moved(int);
     callback removed();
     // The pointer took this row (`control`: the row's control it is on, -1 the row itself).
     callback pointed-at(int);
-    focus-on-hover: false;
+    forward-focus: hit;
     // The keys' control of the selected row is lit only while the keys (or a pad) moved last;
     // under the pointer the control it is on lights instead (the same row: hover selects it).
     property <bool> keys-lit: root.current && root.keys-here && Theme.keyboard-nav;
-    selected => { root.pointed-at(-1); }
     property <length> pad: max(8px, 0.8 * Theme.vw);
+    hit := Interaction {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        focus-on-hover: false;
+        selected => { root.pointed-at(-1); }
+        activated => { root.activated(); }
+    }
     Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        background: root.current ? Theme.bfe-list-selected : root.pointer-lit ? Theme.bfe-list-hover : transparent;
+        background: root.current ? Theme.bfe-list-selected : hit.pointer-lit ? Theme.bfe-list-hover : transparent;
         border-radius: Theme.bf2 ? 8px : 0px;
     }
     Rectangle {
@@ -390,7 +420,6 @@ component ModRow inherits Interaction {
             spacing: 8px;
             Text {
                 text: root.item.name;
-                font-family: Theme.font-family;
                 font-size: Theme.list-font-size * 1.08;
                 font-weight: 700;
                 color: root.item.enabled && !root.classic ? Theme.bfe-text : Theme.bfe-text-dim;
@@ -403,7 +432,6 @@ component ModRow inherits Interaction {
         }
         Text {
             text: root.item.byline;
-            font-family: Theme.font-family;
             font-size: Theme.note-font-size;
             font-weight: 500;
             color: Theme.bfe-text-dim;
@@ -411,7 +439,6 @@ component ModRow inherits Interaction {
         }
         Text {
             text: root.item.kinds + (root.item.size != "" ? "  \u{00b7}  " + root.item.size : "") + (root.item.order != "" ? "  \u{00b7}  " + root.item.order : "");
-            font-family: Theme.font-family;
             font-size: Theme.note-font-size * 0.92;
             font-weight: 500;
             color: Theme.bfe-text-faint;
@@ -462,26 +489,30 @@ component ModRow inherits Interaction {
 
 // One configurable option row inside an installed mod's detail pane: label on the left,
 // < value > stepper on the right, using Theme tokens only so all three menu looks match.
-component ModOptionRow inherits Interaction {
+component ModOptionRow inherits Rectangle {
     in property <ModOptionItem> item;
     in property <bool> lit: false;
     callback pointed();
     callback option-stepped(int);
-    focus-on-hover: false;
-    disabled: root.item.disabled;
-    accept-sound: MenuSound.select;
+    forward-focus: hit;
     property <length> row-h: max(28px, min(34px, 3.4 * Theme.vh));
     preferred-height: root.row-h;
     height: root.row-h;
-    selected => { root.pointed(); }
-    activated => {
-        if (!root.item.disabled) {
-            root.option-stepped(1);
+    hit := Interaction {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        focus-on-hover: false;
+        disabled: root.item.disabled;
+        accept-sound: MenuSound.select;
+        selected => { root.pointed(); }
+        activated => {
+            if (!root.item.disabled) {
+                root.option-stepped(1);
+            }
         }
     }
     Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        background: root.lit ? Theme.bfe-row-focus : root.pointer-lit ? Theme.bfe-list-hover : transparent;
+        background: root.lit ? Theme.bfe-row-focus : hit.pointer-lit ? Theme.bfe-list-hover : transparent;
         border-radius: Theme.bf2 ? 5px : 0px;
     }
     Rectangle {
@@ -502,7 +533,6 @@ component ModOptionRow inherits Interaction {
         opacity: root.item.disabled ? Theme.disabled-opacity : 1;
         Text {
             text: root.item.label;
-            font-family: Theme.font-family;
             font-size: Theme.note-font-size;
             font-weight: root.lit ? 700 : 600;
             color: root.lit ? Theme.bfe-text : root.item.disabled ? Theme.bfe-text-faint : Theme.bfe-text-dim;
@@ -525,7 +555,6 @@ component ModOptionRow inherits Interaction {
             }
             Text {
                 text: root.item.value;
-                font-family: Theme.font-family;
                 font-size: Theme.note-font-size;
                 font-weight: 700;
                 color: root.lit ? Theme.bfe-value-focus : root.item.changed ? Theme.bfe-accent : Theme.bfe-text;
@@ -551,7 +580,6 @@ component ModOptionRow inherits Interaction {
 
 component ModDescription inherits Text {
     text: ModsModel.detail-text;
-    font-family: Theme.font-family;
     font-size: Theme.note-font-size;
     font-weight: 500;
     color: Theme.bfe-text-dim;
@@ -664,7 +692,6 @@ component ModDetail inherits Surface {
                     spacing: 10px;
                     Text {
                         text: ModsModel.detail-name;
-                        font-family: Theme.font-family;
                         font-size: Theme.heading-font-size * 1.15;
                         font-weight: 800;
                         color: Theme.bfe-text;
@@ -676,7 +703,6 @@ component ModDetail inherits Surface {
                 if ModsModel.detail-byline != "": Text {
                     width: col.width;
                     text: ModsModel.detail-byline;
-                    font-family: Theme.font-family;
                     font-size: Theme.note-font-size;
                     font-weight: 600;
                     color: Theme.bfe-accent;
@@ -694,7 +720,6 @@ component ModDetail inherits Surface {
                     spacing: 8px;
                     Text {
                         text: Theme.localized("OPTIONS");
-                        font-family: Theme.font-family;
                         font-size: Theme.note-font-size * 0.85;
                         font-weight: 800;
                         letter-spacing: 0.16 * self.font-size;
@@ -702,29 +727,31 @@ component ModDetail inherits Surface {
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                     }
-                    if ModsModel.detail-options-can-reset: Interaction {
+                    if ModsModel.detail-options-can-reset: Rectangle {
                         property <int> reset-idx: ModsModel.detail-options.length;
                         property <bool> lit: ModsModel.focus-zone == 5 && ModsModel.focus-index == self.reset-idx;
                         width: reset-label.preferred-width + 12px;
                         height: reset-label.preferred-height + 6px;
-                        focus-on-hover: false;
-                        selected => { ModsModel.pointed(5, self.reset-idx); }
-                        activated => { ModsModel.options-reset(); }
+                        reset-hit := Interaction {
+                            x: 0px; y: 0px; width: parent.width; height: parent.height;
+                            focus-on-hover: false;
+                            selected => { ModsModel.pointed(5, parent.reset-idx); }
+                            activated => { ModsModel.options-reset(); }
+                        }
                         Rectangle {
                             x: 0px; y: 0px; width: parent.width; height: parent.height;
                             border-radius: Theme.bf2 ? 4px : Theme.bf1 ? 2px : 0px;
-                            background: parent.lit ? Theme.bfe-list-selected : parent.pointer-lit ? Theme.bfe-list-hover : Theme.bfe-pill-bg;
+                            background: parent.lit ? Theme.bfe-list-selected : reset-hit.pointer-lit ? Theme.bfe-list-hover : Theme.bfe-pill-bg;
                             border-width: parent.lit ? 2px : 1px;
                             border-color: parent.lit ? Theme.bfe-value-focus : Theme.bfe-row-line;
                         }
                         reset-label := Text {
                             x: 0px; y: 0px; width: parent.width; height: parent.height;
                             text: Theme.localized("RESET DEFAULTS");
-                            font-family: Theme.font-family;
                             font-size: Theme.note-font-size * 0.78;
                             font-weight: 700;
                             letter-spacing: 0.1 * self.font-size;
-                            color: parent.lit || parent.pointer-lit ? Theme.bfe-value-focus : Theme.bfe-text-dim;
+                            color: parent.lit || reset-hit.pointer-lit ? Theme.bfe-value-focus : Theme.bfe-text-dim;
                             horizontal-alignment: center;
                             vertical-alignment: center;
                         }
@@ -734,7 +761,6 @@ component ModDetail inherits Surface {
                     spacing: 2px;
                     if opt.section != "": Text {
                         text: opt.section;
-                        font-family: Theme.font-family;
                         font-size: Theme.note-font-size * 0.78;
                         font-weight: 800;
                         letter-spacing: 0.16 * self.font-size;
@@ -757,7 +783,6 @@ component ModDetail inherits Surface {
                 padding-top: 0.4 * Theme.vh;
                 Text {
                     text: fact.label;
-                    font-family: Theme.font-family;
                     font-size: Theme.note-font-size * 0.85;
                     font-weight: 800;
                     letter-spacing: 0.16 * self.font-size;
@@ -769,30 +794,31 @@ component ModDetail inherits Surface {
                     // scroll stopped short of the last lines).
                     width: col.width;
                     text: fact.value;
-                    font-family: Theme.font-family;
                     font-size: Theme.note-font-size;
                     font-weight: 500;
                     color: fact.warn ? Theme.tag-warn-ink : Theme.bfe-text;
                     wrap: word-wrap;
                 }
             }
-            if ModsModel.detail-page != "": Interaction {
+            if ModsModel.detail-page != "": Rectangle {
                 height: page-text.preferred-height + 8px;
-                focus-on-hover: false;
-                selected => {
-                    ModsModel.pointed(
-                        5,
-                        root.closable ? 1 : ModsModel.detail-options.length + (ModsModel.detail-options-can-reset ? 1 : 0)
-                    );
+                page-hit := Interaction {
+                    x: 0px; y: 0px; width: parent.width; height: parent.height;
+                    focus-on-hover: false;
+                    selected => {
+                        ModsModel.pointed(
+                            5,
+                            root.closable ? 1 : ModsModel.detail-options.length + (ModsModel.detail-options-can-reset ? 1 : 0)
+                        );
+                    }
+                    activated => { ModsModel.detail-page-opened(); }
                 }
-                activated => { ModsModel.detail-page-opened(); }
                 page-text := Text {
                     x: 0px; y: 4px; width: parent.width;
                     text: "\u{2197}  " + ModsModel.detail-page;
-                    font-family: Theme.font-family;
                     font-size: Theme.note-font-size;
                     font-weight: 600;
-                    color: root.page-lit || parent.pointer-lit ? Theme.bfe-value-focus : Theme.bfe-accent;
+                    color: root.page-lit || page-hit.pointer-lit ? Theme.bfe-value-focus : Theme.bfe-accent;
                     overflow: elide;
                 }
                 Rectangle {
@@ -804,7 +830,8 @@ component ModDetail inherits Surface {
             }
         }
     }
-    if scroll.content-height > scroll.height + 6px: ScrollThumb {
+    ConditionalScrollThumb {
+        active: scroll.content-height > scroll.height + 6px;
         x: scroll.x + scroll.width - 6px;
         y: scroll.y;
         width: 9px;
@@ -838,7 +865,6 @@ component ModDetail inherits Surface {
             y: 6px;
             width: parent.width - 16px;
             text: ModsModel.detail-option-note;
-            font-family: Theme.font-family;
             font-size: Theme.note-font-size * 0.9;
             font-weight: 500;
             color: Theme.bfe-text-dim;
@@ -858,17 +884,25 @@ component ModDetail inherits Surface {
     }
 }
 
-component ModCard inherits Interaction {
+component ModCard inherits Rectangle {
     in property <ModCardItem> item;
     in property <bool> current: false;
-    focus-on-hover: false;
+    callback activated();
+    callback pointer-entered();
+    forward-focus: hit;
     property <length> pad: max(8px, 0.7 * Theme.vw);
+    hit := Interaction {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        focus-on-hover: false;
+        activated => { root.activated(); }
+        pointer-entered => { root.pointer-entered(); }
+    }
     Surface {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         chamfer: Theme.eternal ? 14px : 0px;
         fill: root.current ? Theme.bfe-dialog-bg : Theme.bfe-panel-bg;
         edge: { width: root.current ? 2px : Theme.bfe-panel-border.width,
-            color: root.current ? Theme.bfe-value-focus : root.pointer-lit ? Theme.bfe-class-hover-border : Theme.bfe-panel-border.color };
+            color: root.current ? Theme.bfe-value-focus : hit.pointer-lit ? Theme.bfe-class-hover-border : Theme.bfe-panel-border.color };
     }
     pic := ModPicture {
         x: root.pad; y: root.pad;
@@ -891,7 +925,6 @@ component ModCard inherits Interaction {
         x: root.pad; y: pic.y + pic.height + 0.8 * Theme.vh;
         width: root.text-w;
         text: root.item.name;
-        font-family: Theme.font-family;
         font-size: Theme.list-font-size * 1.05;
         font-weight: 800;
         color: Theme.bfe-text;
@@ -901,7 +934,6 @@ component ModCard inherits Interaction {
         x: root.pad; y: name-text.y + name-text.preferred-height + 1px;
         width: root.text-w;
         text: root.item.byline;
-        font-family: Theme.font-family;
         font-size: Theme.note-font-size * 0.92;
         font-weight: 600;
         color: Theme.bfe-accent;
@@ -920,7 +952,6 @@ component ModCard inherits Interaction {
         height: root.item.needs == "" ? 0px : self.preferred-height;
         visible: root.item.needs != "";
         text: root.item.needs;
-        font-family: Theme.font-family;
         font-size: Theme.note-font-size * 0.88;
         font-weight: 700;
         color: root.item.state-kind == 5 ? Theme.bfe-text-faint : Theme.ping-bar-q2;
@@ -930,7 +961,6 @@ component ModCard inherits Interaction {
         x: root.pad; y: chip.y; height: chip.height;
         width: chip.x - root.pad - 8px;
         text: root.item.size;
-        font-family: Theme.font-family;
         font-size: Theme.note-font-size * 0.92;
         font-weight: 600;
         color: Theme.bfe-text-faint;
@@ -946,7 +976,6 @@ component ModCard inherits Interaction {
         Text {
             x: 0px; y: 0px; width: parent.width;
             text: root.item.adds;
-            font-family: Theme.font-family;
             font-size: Theme.note-font-size * 0.92;
             font-weight: 500;
             color: Theme.bfe-text-dim;
@@ -956,11 +985,17 @@ component ModCard inherits Interaction {
     }
 }
 
-component ClassicBar inherits Interaction {
+component ClassicBar inherits Rectangle {
+    in property <bool> disabled: false;
     in property <bool> lit: false;
-    focus-on-hover: false;
-    selected => { ModsModel.pointed(1, 0); }
-    activated => { ModsModel.classic-toggled(); }
+    forward-focus: hit;
+    hit := Interaction {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        disabled: root.disabled;
+        focus-on-hover: false;
+        selected => { ModsModel.pointed(1, 0); }
+        activated => { ModsModel.classic-toggled(); }
+    }
     Surface {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         chamfer: 0px;
@@ -986,7 +1021,6 @@ component ClassicBar inherits Interaction {
         spacing: 0px;
         Text {
             text: Theme.localized("CLASSIC ONLY");
-            font-family: Theme.font-family;
             font-size: Theme.heading-font-size;
             font-weight: 800;
             letter-spacing: 0.18 * self.font-size;
@@ -994,7 +1028,6 @@ component ClassicBar inherits Interaction {
         }
         Text {
             text: ModsModel.classic-line;
-            font-family: Theme.font-family;
             font-size: Theme.note-font-size;
             font-weight: 500;
             color: Theme.bfe-text-dim;
@@ -1049,7 +1082,6 @@ component InstalledBody inherits Rectangle {
             spacing: 1.2 * Theme.vh;
             Text {
                 text: ModsModel.empty-title;
-                font-family: Theme.font-family;
                 font-size: Theme.heading-font-size * 1.2;
                 font-weight: 800;
                 letter-spacing: 0.12 * self.font-size;
@@ -1059,7 +1091,6 @@ component InstalledBody inherits Rectangle {
             }
             Text {
                 text: ModsModel.empty-line;
-                font-family: Theme.font-family;
                 font-size: Theme.note-font-size;
                 font-weight: 500;
                 color: Theme.bfe-text-dim;
@@ -1104,7 +1135,8 @@ component InstalledBody inherits Rectangle {
                 pointed-at(control) => { ModsModel.row-pointed(index, control); }
             }
         }
-        if rows-view.content-height > rows-view.height: ScrollThumb {
+        ConditionalScrollThumb {
+            active: rows-view.content-height > rows-view.height;
             x: parent.width - 8px;
             y: 0px;
             width: 8px;
@@ -1156,7 +1188,6 @@ component FeaturedBody inherits Rectangle {
         x: 0px; y: 0px; width: root.width;
         visible: ModsModel.featured-note != "";
         text: ModsModel.featured-note;
-        font-family: Theme.font-family;
         font-size: Theme.note-font-size;
         font-weight: 600;
         color: ModsModel.featured-note-warn ? Theme.bfe-note : Theme.bfe-text-dim;
@@ -1168,7 +1199,6 @@ component FeaturedBody inherits Rectangle {
         spacing: 1.2 * Theme.vh;
         Text {
             text: ModsModel.empty-title;
-            font-family: Theme.font-family;
             font-size: Theme.heading-font-size * 1.2;
             font-weight: 800;
             color: Theme.bfe-text;
@@ -1177,7 +1207,6 @@ component FeaturedBody inherits Rectangle {
         }
         Text {
             text: ModsModel.empty-line;
-            font-family: Theme.font-family;
             font-size: Theme.note-font-size;
             font-weight: 500;
             color: Theme.bfe-text-dim;
@@ -1204,7 +1233,8 @@ component FeaturedBody inherits Rectangle {
             pointer-entered => { ModsModel.card-selected(index); }
         }
     }
-    if grid.content-height > grid.height: ScrollThumb {
+    ConditionalScrollThumb {
+        active: grid.content-height > grid.height;
         x: root.width - 7px;
         y: grid.y;
         width: 9px;
@@ -1269,7 +1299,6 @@ component AddBody inherits Rectangle {
                 }
                 Text {
                     text: Theme.localized("DROP A MOD HERE");
-                    font-family: Theme.font-family;
                     font-size: Theme.heading-font-size * 1.25;
                     font-weight: 800;
                     letter-spacing: 0.2 * self.font-size;
@@ -1278,7 +1307,6 @@ component AddBody inherits Rectangle {
                 }
                 Text {
                     text: ModsModel.drop-line;
-                    font-family: Theme.font-family;
                     font-size: Theme.note-font-size;
                     font-weight: 500;
                     color: Theme.bfe-text-dim;
@@ -1319,7 +1347,6 @@ component AddBody inherits Rectangle {
                 spacing: 0.8 * Theme.vh;
                 Text {
                     text: Theme.localized("OR PASTE A LINK TO THE MOD'S DOWNLOAD");
-                    font-family: Theme.font-family;
                     font-size: Theme.note-font-size;
                     font-weight: 800;
                     letter-spacing: 0.16 * self.font-size;
@@ -1362,7 +1389,6 @@ component AddBody inherits Rectangle {
             spacing: 0.6 * Theme.vh;
             if ModsModel.add-note != "": Text {
                 text: ModsModel.add-note;
-                font-family: Theme.font-family;
                 font-size: Theme.note-font-size;
                 font-weight: 600;
                 color: ModsModel.add-note-warn ? Theme.tag-warn-ink : Theme.bfe-note;
@@ -1370,7 +1396,6 @@ component AddBody inherits Rectangle {
             }
             Text {
                 text: ModsModel.formats-line;
-                font-family: Theme.font-family;
                 font-size: Theme.note-font-size * 0.92;
                 font-weight: 500;
                 color: Theme.bfe-text-faint;
@@ -1445,17 +1470,20 @@ export component ModsScreen inherits Rectangle {
             x: root.compact-strip ? 0px : frame.body-width - self.width;
             y: root.compact-strip ? tabs.height + 6px : (tabs.height - 2px - self.height) / 2;
             spacing: 4px;
-            for game[gi] in ModsModel.games: Interaction {
-                focus-on-hover: false;
+            for game[gi] in ModsModel.games: Rectangle {
                 width: game-label.preferred-width + 22px;
                 height: game-label.preferred-height + 10px;
                 property <bool> chosen: gi == ModsModel.game-index;
                 property <bool> lit: root.tabs-lit && ModsModel.focus-index == 3 + gi;
-                selected => { ModsModel.pointed(0, 3 + gi); }
-                activated => { ModsModel.game-chosen(gi); }
+                game-hit := Interaction {
+                    x: 0px; y: 0px; width: parent.width; height: parent.height;
+                    focus-on-hover: false;
+                    selected => { ModsModel.pointed(0, 3 + gi); }
+                    activated => { ModsModel.game-chosen(gi); }
+                }
                 Rectangle {
                     x: 0px; y: 0px; width: parent.width; height: parent.height;
-                    background: parent.chosen ? Theme.bfe-dialog-bg : parent.pointer-lit ? Theme.bfe-list-hover : Theme.bfe-pill-bg;
+                    background: parent.chosen ? Theme.bfe-dialog-bg : game-hit.pointer-lit ? Theme.bfe-list-hover : Theme.bfe-pill-bg;
                     border-radius: Theme.bf2 ? 999px : Theme.bf1 ? 3px : 0px;
                     border-width: parent.lit ? 2px : 1px;
                     border-color: parent.lit ? Theme.bfe-value-focus : parent.chosen ? Theme.bfe-accent : Theme.bfe-row-line;
@@ -1463,7 +1491,6 @@ export component ModsScreen inherits Rectangle {
                 game-label := Text {
                     x: 0px; y: 0px; width: parent.width; height: parent.height;
                     text: game;
-                    font-family: Theme.font-family;
                     font-size: Theme.note-font-size;
                     font-weight: 700;
                     letter-spacing: 0.12 * self.font-size;
@@ -1510,7 +1537,6 @@ export component ModsScreen inherits Rectangle {
                 spacing: 2px;
                 Text {
                     text: ModsModel.waiting-title;
-                    font-family: Theme.font-family;
                     font-size: Theme.note-font-size;
                     font-weight: 800;
                     letter-spacing: 0.16 * self.font-size;
@@ -1520,7 +1546,6 @@ export component ModsScreen inherits Rectangle {
                 Text {
                     width: banner-col.width;
                     text: ModsModel.waiting-text;
-                    font-family: Theme.font-family;
                     font-size: Theme.note-font-size;
                     font-weight: 500;
                     color: Theme.bfe-text;
@@ -1532,7 +1557,6 @@ export component ModsScreen inherits Rectangle {
             x: 0px; y: frame.body-height - 1.8 * Theme.note-font-size;
             width: frame.body-width; height: 1.8 * Theme.note-font-size;
             text: ModsModel.status;
-            font-family: Theme.font-family;
             font-size: Theme.note-font-size;
             font-weight: 600;
             color: ModsModel.status-warn ? Theme.tag-warn-ink : Theme.bfe-note;
@@ -1577,7 +1601,6 @@ export component ModsSheetOverlay inherits Rectangle {
                     spacing: 0.4 * Theme.vh;
                     if ModsModel.sheet-eyebrow != "": Text {
                         text: ModsModel.sheet-eyebrow;
-                        font-family: Theme.font-family;
                         font-size: Theme.note-font-size * 0.9;
                         font-weight: 800;
                         letter-spacing: 0.22 * self.font-size;
@@ -1585,7 +1608,6 @@ export component ModsSheetOverlay inherits Rectangle {
                     }
                     Text {
                         text: ModsModel.sheet-title;
-                        font-family: Theme.font-family;
                         font-size: Theme.popup-font-size * 1.15;
                         font-weight: 800;
                         letter-spacing: 0.04 * self.font-size;
@@ -1594,7 +1616,6 @@ export component ModsSheetOverlay inherits Rectangle {
                     }
                     if ModsModel.sheet-text != "": Text {
                         text: ModsModel.sheet-text;
-                        font-family: Theme.font-family;
                         font-size: Theme.note-font-size * 1.05;
                         font-weight: 500;
                         color: Theme.bfe-text-dim;
@@ -1618,7 +1639,6 @@ export component ModsSheetOverlay inherits Rectangle {
                             fact-label := Text {
                                 x: 0px; y: 0px; width: min(170px, 22 * Theme.vw);
                                 text: fact.label;
-                                font-family: Theme.font-family;
                                 font-size: Theme.note-font-size * 0.88;
                                 font-weight: 800;
                                 letter-spacing: 0.16 * self.font-size;
@@ -1628,7 +1648,6 @@ export component ModsSheetOverlay inherits Rectangle {
                             fact-value := Text {
                                 x: fact-label.width + 12px; y: 0px; width: parent.width - self.x;
                                 text: fact.value;
-                                font-family: Theme.font-family;
                                 font-size: Theme.note-font-size * 1.02;
                                 font-weight: 500;
                                 color: fact.warn ? Theme.tag-warn-ink : Theme.bfe-text;
@@ -1638,7 +1657,6 @@ export component ModsSheetOverlay inherits Rectangle {
                     }
                     for warning in ModsModel.sheet-warnings: Text {
                         text: "\u{26a0}  " + warning;
-                        font-family: Theme.font-family;
                         font-size: Theme.note-font-size;
                         font-weight: 600;
                         color: Theme.ping-bar-q2;
@@ -1659,7 +1677,6 @@ export component ModsSheetOverlay inherits Rectangle {
                         }
                         Text {
                             text: step.label;
-                            font-family: Theme.font-family;
                             font-size: Theme.note-font-size * 0.82;
                             font-weight: 800;
                             letter-spacing: 0.12 * self.font-size;
@@ -1693,7 +1710,6 @@ export component ModsSheetOverlay inherits Rectangle {
                 HorizontalLayout {
                     Text {
                         text: ModsModel.sheet-detail;
-                        font-family: Theme.font-family;
                         font-size: Theme.note-font-size;
                         font-weight: 500;
                         color: Theme.bfe-text-dim;
@@ -1702,7 +1718,6 @@ export component ModsSheetOverlay inherits Rectangle {
                     }
                     Text {
                         text: ModsModel.sheet-eta;
-                        font-family: Theme.font-family;
                         font-size: Theme.note-font-size;
                         font-weight: 700;
                         color: Theme.bfe-text;

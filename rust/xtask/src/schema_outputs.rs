@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 // Compiles both `TARGETS` (`rust/sim/schema` and `rust/sim/schema-test`) and
 // produces the complete list of `(output_path, content)` pairs for all Rust
 // generated files, including `rust/bfe-render/src/hud_model/layout.rs` and
-// `rust/bfe-client/src/generated_input.rs`.
+// `rust/bfe-client-core/src/generated_input.rs`.
 pub fn generate_all(root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
     let mut out: Vec<(PathBuf, String)> = Vec::new();
     let mut set_out = |path: PathBuf, content: String| {
@@ -63,7 +63,7 @@ pub fn generate_all(root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
                 native_input.extend(rust_record(&model, model.records.get(name).unwrap()));
             }
             set_out(
-                root.join("rust/bfe-client/src/generated_input.rs"),
+                root.join("rust/bfe-client-core/src/generated_input.rs"),
                 format!("{}\n", native_input.join("\n").trim_end()),
             );
 

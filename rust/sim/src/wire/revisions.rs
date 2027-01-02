@@ -1039,9 +1039,9 @@ mod tests {
         assert_eq!((plan.skips(90, 2), plan.skips(90, 7)), (Ok(true), Ok(true)));
         assert!(plan.revision(90).is_err());
         // A reliable record message.
-        assert_eq!(recorded(&plan, &record_message(91, 2, json!({"x": 1}))), Ok(None));
-        assert_eq!(recorded(&plan, &record_message(91, 3, json!({"x": 1}))), Err(RECORD));
-        assert!(recorded(&plan, &json!({"type": "record", "kind": 91, "revision": 0, "body": {}})).is_err());
+        assert_eq!(recorded(&plan, &record_message(91, 2, crate::test_json(r#"{"x": 1}"#))), Ok(None));
+        assert_eq!(recorded(&plan, &record_message(91, 3, crate::test_json(r#"{"x": 1}"#))), Err(RECORD));
+        assert!(recorded(&plan, &crate::test_json(r#"{"type": "record", "kind": 91, "revision": 0, "body": {}}"#)).is_err());
         // A binary section, one record of one byte.
         let section = |revision: u16| [&[1, 91][..], &revision.to_le_bytes(), &1u16.to_le_bytes(), &[7]].concat();
         let read = |revision: u16| read_section(&section(revision)).map(|(records, _)| sectioned(&plan, &records[0]).map(|body| body.map(<[u8]>::to_vec)));
@@ -1243,8 +1243,8 @@ mod tests {
         assert!(request.names(&descriptor));
         assert!(!Request { token: token.replace('0', "1"), ..request.clone() }.names(&descriptor));
         let good = descriptor.json();
-        for (key, value) in [("family", json!("swbf1")), ("mode", json!("Eli")), ("map", json!("kam9")), ("map", json!("swbf2/")),
-            ("match", json!("0a1b")), ("match", json!(token.to_uppercase())), ("records", json!(null)), ("records", json!("AQ==")),
+        for (key, value) in [("family", crate::test_json(r#""swbf1""#)), ("mode", crate::test_json(r#""Eli""#)), ("map", crate::test_json(r#""kam9""#)), ("map", crate::test_json(r#""swbf2/""#)),
+            ("match", crate::test_json(r#""0a1b""#)), ("match", json!(token.to_uppercase())), ("records", crate::test_json(r#"null"#)), ("records", crate::test_json(r#""AQ==""#)),
             ("extra", json!(1))]
         {
             let mut bad = good.clone();
@@ -1342,11 +1342,11 @@ mod tests {
         assert_eq!(sectioned(&plan, &Section { kind: 77, revision: 1, body: &[9] }), Ok(None));
         assert!(sectioned(&plan, &Section { kind: INPUT, revision: 2, body: &[] }).is_err());
         for cut in 0..used { assert!(read_section(&bytes[..cut]).is_err(), "{cut}"); }
-        let message = record_message(99, 4, json!({"x": 1}));
+        let message = record_message(99, 4, crate::test_json(r#"{"x": 1}"#));
         assert_eq!(recorded(&plan, &message), Ok(None));
-        assert_eq!(recorded(&plan, &record_message(77, 1, json!(null))), Ok(None));
-        for bad in [json!({"type": "record", "kind": 1, "revision": 0, "body": 1}), json!({"type": "record", "kind": 1, "revision": 1}),
-            json!({"type": "record", "kind": 300, "revision": 1, "body": 1}), json!({"type": "combat", "kind": 1, "revision": 1, "body": 1})]
+        assert_eq!(recorded(&plan, &record_message(77, 1, crate::test_json(r#"null"#))), Ok(None));
+        for bad in [crate::test_json(r#"{"type": "record", "kind": 1, "revision": 0, "body": 1}"#), crate::test_json(r#"{"type": "record", "kind": 1, "revision": 1}"#),
+            crate::test_json(r#"{"type": "record", "kind": 300, "revision": 1, "body": 1}"#), crate::test_json(r#"{"type": "combat", "kind": 1, "revision": 1, "body": 1}"#)]
         {
             assert!(read_record(&bad).is_err(), "{bad}");
         }

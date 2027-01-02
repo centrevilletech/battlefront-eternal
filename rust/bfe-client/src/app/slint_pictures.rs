@@ -175,6 +175,11 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
+    /// How long one wait for the picture worker may take before the test gives up: only a
+    /// guard against a worker that stopped, as on a busy computer each lookup of a missing
+    /// file has been seen to take a tenth of a second.
+    const GUARD: Duration = Duration::from_secs(60);
+
     #[test]
     fn scrolling_keeps_a_bounded_list() {
         let mut cache = AsyncPictureCache::new(None);
@@ -184,18 +189,19 @@ mod tests {
         }
         assert!(cache.busy && cache.entries.is_empty());
         cache.invalidate();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + GUARD;
         while cache.busy {
-            assert!(Instant::now() < deadline);
+            assert!(Instant::now() < deadline, "the discarded lookup was never answered");
             cache.poll();
             std::thread::yield_now();
         }
         assert!(cache.entries.is_empty());
+        let deadline = Instant::now() + GUARD;
         for n in 0..100 {
             let key = format!("missing-{n}");
             while matches!(cache.get_file(&data, &key), PictureLookup::Pending) {
                 cache.poll();
-                assert!(Instant::now() < deadline);
+                assert!(Instant::now() < deadline, "{n} of 100 lookups answered in {GUARD:?}");
                 std::thread::yield_now();
             }
         }
@@ -218,7 +224,7 @@ mod tests {
         let path_str = png_path.to_string_lossy().into_owned();
         let mut cache = AsyncPictureCache::new(None);
         assert!(matches!(cache.get_file(&ShellData::default(), &path_str), PictureLookup::Pending));
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + GUARD;
         let mut decoded = None;
         while Instant::now() < deadline {
             cache.poll();
@@ -238,13 +244,16 @@ mod tests {
         let source = Source { length: std::fs::metadata(&film).unwrap().len(), path: film, offset: 0 };
         data.picture_movies.insert("/common/shell/movies/far1fly.bik".into(), (source.clone(), None));
         data.picture_movies.insert("partial".into(), (Source { length: 10, ..source }, Some(path_str)));
-        let mut size = |url: &str| loop {
-            cache.poll();
-            if let PictureLookup::Ready(image) = cache.get_file(&data, url) {
-                break image.map(|i| (i.size().width, i.size().height));
+        let mut size = |url: &str| {
+            let deadline = Instant::now() + GUARD;
+            loop {
+                cache.poll();
+                if let PictureLookup::Ready(image) = cache.get_file(&data, url) {
+                    break image.map(|i| (i.size().width, i.size().height));
+                }
+                assert!(Instant::now() < deadline, "{url} was never answered");
+                std::thread::sleep(Duration::from_millis(5));
             }
-            assert!(Instant::now() < deadline, "{url} was never answered");
-            std::thread::sleep(Duration::from_millis(5));
         };
         assert_eq!(size("/common/shell/movies/far1fly.bik"), Some((32, 24)));
         assert_eq!(size("/common/shell/movies/gone.bik"), None);

@@ -24,14 +24,14 @@ class FocusTests(unittest.TestCase):
     def test_selections_run_once_in_order_from_the_pinned_workspace(self):
         success = "running 1 test\ntest a ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored\n"
         self.launch.side_effect = [cargo(success) for _ in range(4)]
-        args = ["--lib", "sim", "battle::script", "--ui", "menu_layout", "pause_menu",
+        args = ["--lib", "sim", "battle::script", "--ui", "ui_suite", "menu_layout::pause_menu",
                 "--test", "bfe-client", "audio", "device_slices", "--lib", "bfe-ui"]
         self.assertEqual(focus.main(args), 0)
         prefix = ["cargo", "test", "--locked"]
         calls = self.launch.call_args_list
         self.assertEqual([call.args[0] for call in calls], [
             prefix + ["-p", "sim", "--lib", "--", "battle::script"],
-            prefix + ["-p", "bfe-ui", "--features", "game", "--test", "menu_layout", "--", "pause_menu"],
+            prefix + ["-p", "bfe-ui", "--features", "game", "--test", "ui_suite", "--", "menu_layout::pause_menu"],
             prefix + ["-p", "bfe-client", "--test", "audio", "--", "device_slices"],
             prefix + ["-p", "bfe-ui", "--lib"],
         ])
@@ -52,7 +52,7 @@ class FocusTests(unittest.TestCase):
     def test_times_split_at_the_start_of_the_harness(self):
         self.launch.return_value = cargo("running 2 tests\ntest result: ok. 2 passed; 0 failed; 0 ignored\n")
         with patch("focus.time.monotonic", side_effect=[3, 7, 8.5]):
-            self.assertEqual(focus.main(["--ui", "menu_layout"]), 0)
+            self.assertEqual(focus.main(["--ui", "ui_suite"]), 0)
         self.assertIn("Build 4.00s, tests 1.50s", self.out.getvalue())
 
     def test_zero_tests_ignored_only_and_missing_summary_do_not_pass(self):
@@ -66,7 +66,7 @@ class FocusTests(unittest.TestCase):
 
     def test_cargo_failure_stops_the_batch_and_preserves_diagnostics(self):
         self.launch.return_value = cargo("running 1 test\ntest battle ... FAILED\n", 101)
-        self.assertEqual(focus.main(["--lib", "sim", "--ui", "menu_layout"]), 101)
+        self.assertEqual(focus.main(["--lib", "sim", "--ui", "ui_suite"]), 101)
         self.launch.assert_called_once()
         self.assertIn("test battle ... FAILED", self.out.getvalue())
 

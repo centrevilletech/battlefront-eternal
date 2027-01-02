@@ -219,6 +219,17 @@ impl Swbf2Melee {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn reset_for_new_session(&mut self) {
+        self.state = ComboState::new(&self.machine);
+        self.buttons = LifeButtons::default();
+        self.swing_turn = 0.0;
+        self.turn_factor = self.machine.active_turn_factor(&self.state);
+        self.reconciled_summary_tick = 0.0;
+        self.ring.fill(None);
+        self.clock.reset();
+    }
+
     pub(crate) fn predicted(&self) -> PredictedMelee {
         PredictedMelee {
             state: self.state.state.0,
@@ -592,10 +603,10 @@ mod tests {
 
     fn machine() -> ComboMachine {
         ComboMachine::from_json_value(
-            &serde_json::json!({"nameHash": "5d1e7a23", "states": [
+            &crate::test_json(r#"{"nameHash": "5d1e7a23", "states": [
                 {"name": "IDLE", "children": [{"key": "Duration", "values": [0.0]}]},
                 {"name": "ATTACK1", "children": [{"key": "Animation", "values": ["swing"]}, {"key": "Transition", "values": ["IDLE"]}]}
-            ]}),
+            ]}"#),
             &WeaponMeleeSpec::default(),
             COMBO_ANIM_FPS,
             |_| Some(0.5),

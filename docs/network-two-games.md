@@ -623,7 +623,7 @@ A battle of a mode the script host runs has a mission: its script decides the
 score, the timers, the objectives, the messages and the end. The authority
 writes what the host holds; every client reads it into the mission view the
 battle's screens read in Instant Action (`rust/sim/src/wire/mission.rs`,
-`rust/bfe-client/src/online/mission.rs`). Numbers are little endian. A text is
+`rust/bfe-client-core/src/online/mission.rs`). Numbers are little endian. A text is
 its length (u8) and at most 96 bytes of UTF-8. Every reader takes its record
 whole, and refuses an unknown flag, a value of something the record says is
 absent, a number out of range or not finite, and a byte left over.
@@ -946,7 +946,7 @@ reads the rest. A 2004 battle never sets it.
 ## Space Assault records (revision 1)
 
 Implemented for Space Assault battles (`rust/sim/src/wire/space.rs`,
-`rust/bfe-client/src/online/space_receiver.rs`). All fixed-width numbers are
+`rust/bfe-client-core/src/online/space_receiver.rs`). All fixed-width numbers are
 little endian, ticks wrap at 60 Hz, unused flag bits are zero, and every reader
 checks finiteness, ranges, counts and trailing bytes before storing state.
 
@@ -1038,7 +1038,7 @@ Space matches). Two carriers:
   held controls across gaps) through the same flight, chair, and attitude
   extrapolation math, feeding the same cockpit builder used locally. A gun
   worked from a chair runs the server's own aim and fire steps on those
-  controls (`rust/bfe-client/src/online/ship_gun.rs`): the drawn barrel turns
+  controls (`rust/bfe-client-core/src/online/ship_gun.rs`): the drawn barrel turns
   after the player's aim at the gun's speed, his shot, its flash and its sound
   leave that barrel at once, and the server's copy of the same shot is not
   shown again. What a shot hits is the server's to say. Steady

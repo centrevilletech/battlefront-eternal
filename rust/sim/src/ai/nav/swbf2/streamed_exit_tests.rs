@@ -358,8 +358,8 @@ fn a_post_walk_checks_the_authored_corridor_when_no_detour_exists() {
     // A middle arc crosses the room's front panel. Close the rear gap
     // as well, so even a completed barrier search finds no way round.
     data["plan"]["hubs"][2]["position"][2] = 25.into();
-    data["plan"]["hubs"].as_array_mut().unwrap().push(serde_json::json!({"position":[0,0,60],"radius":3}));
-    data["plan"]["arcs"].as_array_mut().unwrap().push(serde_json::json!({"start":2,"end":3,"filterFlags":1}));
+    data["plan"]["hubs"].as_array_mut().unwrap().push(crate::test_json(r#"{"position":[0,0,60],"radius":3}"#));
+    data["plan"]["arcs"].as_array_mut().unwrap().push(crate::test_json(r#"{"start":2,"end":3,"filterFlags":1}"#));
     let panels = data["barriers"].as_array_mut().unwrap();
     let mut back = panels[0].clone();
     back["xfrm"][9] = 0.into();

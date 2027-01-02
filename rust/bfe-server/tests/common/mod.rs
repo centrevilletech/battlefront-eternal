@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 /// Synthesizes a minimal but complete prepared game content tree (`maps/nab2/map.json`,
 /// `common/anims.json`, `sides/rep/units.json`, `sides/cis/units.json`) so tests can run
-/// `bfe_content_native::fingerprint::hash` and `build_entity_registry_descriptor` without
+/// `bfe_content_admission::fingerprint::hash` and `build_entity_registry_descriptor` without
 /// requiring an external multi-gigabyte SWBF1 asset directory.
 /// Builds a minimal valid BfE content directory (`version.json`, map manifest, mode descriptors,
 /// and heightmap/asset stubs) matching the layout checked by `check_content` (`config.rs`, porting

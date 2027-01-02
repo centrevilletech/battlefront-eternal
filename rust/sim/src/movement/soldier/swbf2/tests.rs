@@ -1816,10 +1816,10 @@ fn fast_flat_ground_push_enters_tumble_directly_and_getup_locks_look() {
 #[test]
 fn a_hero_holding_a_flag_jumps_but_has_no_force_double_jump() {
     use crate::combat::combo::{step_soldier_combo_and_move_carrying, ComboInput, ComboMachine, ComboState, WeaponMeleeSpec};
-    let doc = serde_json::json!({
+    let doc = crate::test_json(r#"{
         "nameHash": "0000beef",
         "states": [{ "name": "IDLE", "children": [{ "key": "Duration", "values": [0.0] }] }]
-    });
+    }"#);
     let machine = ComboMachine::from_json_value(&doc, &WeaponMeleeSpec::default(), 30.0, |_| Some(0.5)).unwrap();
     let jumps = |carrying: bool| {
         let mut rig = Rig::new(false);
@@ -1855,7 +1855,7 @@ fn combo_step_cancels_attack_and_never_spins_yaw_while_thrown() {
         step_soldier_combo_and_move, ComboButton, ComboInput, ComboMachine, ComboState,
         WeaponMeleeSpec,
     };
-    let doc = serde_json::json!({
+    let doc = crate::test_json(r#"{
         "nameHash": "0000cafe",
         "states": [
             {
@@ -1880,7 +1880,7 @@ fn combo_step_cancels_attack_and_never_spins_yaw_while_thrown() {
                 ]
             }
         ]
-    });
+    }"#);
     let machine = ComboMachine::from_json_value(&doc, &WeaponMeleeSpec::default(), 30.0, |_| Some(0.5)).unwrap();
     let mut combo_state = ComboState::new(&machine);
     let mut rig = Rig::new(false);

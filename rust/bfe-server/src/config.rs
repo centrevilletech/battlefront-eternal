@@ -3,7 +3,7 @@
 use crate::identity::write_mode_600;
 use bfe_content::files::DirFiles;
 use bfe_content::layout::{family_dir, is_swbf2_marked_dir};
-use bfe_content_native::fingerprint;
+use bfe_content_admission::fingerprint;
 use bfe_family::{swbf2, GameFamily};
 use bfe_online::gameplay_rules::{self, Rule};
 use serde::Deserialize;
@@ -73,7 +73,7 @@ pub fn default_rotation() -> Vec<String> {
 fn check_hosted(dir: &Path, id: &str) -> Result<(), String> {
     let entry = swbf2::Entry::parse_complete(id).ok_or_else(|| format!("invalid rotation entry: {id}"))?;
     let files = DirFiles::from_resolved_root(dir, GameFamily::Swbf2);
-    bfe_content_native::missions::hosted(dir, &files, &entry)?;
+    bfe_content_admission::missions::hosted(dir, &files, &entry)?;
     files.check_budget()
 }
 
@@ -85,7 +85,7 @@ pub fn library_rotation(data: &str) -> Vec<String> {
     let Ok(library) = resolve_content_root_for(data, GameFamily::Swbf2) else {
         return default_rotation();
     };
-    if let Some(lists) = bfe_content_native::missions::lists(&library.root, &library.root) {
+    if let Some(lists) = bfe_content_admission::missions::lists(&library.root, &library.root) {
         return lists.hosted.into_iter().find(|id| check_hosted(&library.root, id).is_ok()).into_iter().collect();
     }
     // Older prepared libraries have the mission scripts before they have a menu catalog.
@@ -2016,7 +2016,7 @@ pub fn check_content_held(
 }
 
 #[cfg(test)]
-#[path = "../../bfe-content-native/tests/common/mission.rs"]
+#[path = "../../bfe-content-admission/tests/common/mission.rs"]
 mod fixture;
 
 #[cfg(test)]

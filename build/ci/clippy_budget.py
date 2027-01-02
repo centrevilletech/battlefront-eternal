@@ -25,12 +25,14 @@ def measure(packages, manifest_dir=None):
     return totals
 
 
-def check_strict(totals, strict, members):
+def check_strict(totals, strict, members, budgeted=None):
+    """No measured package is clean, and every member is strict or budgeted (by default: measured), once."""
     clean = sorted(name for name, rules in totals.items() if not any(rules.values()))
     if clean:
         raise ValueError("no findings left: move to the strict clippy list in build/ci/linux.sh: " + " ".join(clean))
-    both = sorted(set(strict) & set(totals))
-    missing = sorted(set(members) - set(strict) - set(totals))
+    budgeted = set(totals if budgeted is None else budgeted)
+    both = sorted(set(strict) & budgeted)
+    missing = sorted(set(members) - set(strict) - budgeted)
     if both or missing:
         raise ValueError(f"every workspace member is strict or budgeted, once: both {both}, neither {missing}")
 
@@ -42,9 +44,13 @@ if __name__ == "__main__":
     parser.add_argument("--lower", action="store_true", help="write lower counts as the budget")
     parser.add_argument("--reset", action="store_true", help="write the measured counts (merging two budgeted trees)")
     parser.add_argument("--strict", default="", help="the strict list, space separated (membership check)")
+    parser.add_argument("--only", action="append", default=[],
+                        help="measure only this package (repeat; with --base: build/ci/quick.sh)")
     parser.add_argument("packages", nargs="+")
     args = parser.parse_args()
-    totals = measure(args.packages)
+    if args.only and (args.show or args.lower or args.reset or set(args.only) - set(args.packages)):
+        parser.error("--only takes packages of the budget, and only with --base")
+    totals = measure(args.only or args.packages)
     if args.show:
         print(json.dumps(totals, indent=2, sort_keys=True))
     elif args.lower or args.reset:
@@ -52,5 +58,5 @@ if __name__ == "__main__":
     elif not args.base:
         parser.error("--base is required")
     else:
-        budgets.check(BUDGET, totals, args.base)
-        check_strict(totals, args.strict.split(), budgets.members())
+        budgets.check(BUDGET, totals, args.base, owners=set(args.only) or None)
+        check_strict(totals, args.strict.split(), budgets.members(), budgeted=args.packages)

@@ -41,11 +41,11 @@ fn battle_with_dispensers() -> (Box<Root>, u32) {
     let (mut files, options, selection) = flat_files(FlatMission::invented(), 707, true);
     for (path, class) in [("sides/rep/units.json", "rep_soldier"), ("sides/cis/units.json", "cis_soldier")] {
         let mut army: serde_json::Value = serde_json::from_slice(&files.read(path).unwrap()).unwrap();
-        army["items"] = serde_json::json!({"mine": {"base": "mine"}});
-        army["units"][class]["weapons"].as_array_mut().unwrap().push(serde_json::json!({
+        army["items"] = crate::test_json(r#"{"mine": {"base": "mine"}}"#);
+        army["units"][class]["weapons"].as_array_mut().unwrap().push(crate::test_json(r#"{
             "class": "arena_mine_dispenser", "base": "launcher", "channel": 1, "RoundsPerClip": 1, "ammo": 4,
-            "ordnance": {"base": "grenade", "Damage": 5}, "item": {"base": "mine", "MaxHealth": 30},
-        }));
+            "ordnance": {"base": "grenade", "Damage": 5}, "item": {"base": "mine", "MaxHealth": 30}
+        }"#));
         files.insert(path, serde_json::to_vec(&army).unwrap());
     }
     let mut w = Root::new();

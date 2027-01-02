@@ -377,6 +377,16 @@ pub fn export_pack_with_progress(
     tools_dir: Option<&Path>,
     mut progress: impl FnMut(&PackReport) -> Result<(), String>,
 ) -> Result<PackExportSummary, String> {
+    export_pack_with_progress_inner(content_dir, families, archive_path, tools_dir, &mut progress)
+}
+
+fn export_pack_with_progress_inner(
+    content_dir: &Path,
+    families: &[GameFamily],
+    archive_path: &Path,
+    tools_dir: Option<&Path>,
+    progress: &mut dyn FnMut(&PackReport) -> Result<(), String>,
+) -> Result<PackExportSummary, String> {
     let games: Vec<GameFamily> = GameFamily::ALL
         .into_iter()
         .filter(|f| families.contains(f))
@@ -559,6 +569,24 @@ pub fn import_pack_with(
     tools_dir: Option<&Path>,
     options: ImportOptions,
     mut progress: impl FnMut(&PackReport) -> Result<(), String>,
+) -> Result<PackImportSummary, String> {
+    import_pack_with_inner(
+        archive_path,
+        destination_parent,
+        current,
+        tools_dir,
+        options,
+        &mut progress,
+    )
+}
+
+fn import_pack_with_inner(
+    archive_path: &Path,
+    destination_parent: &Path,
+    current: Option<&Path>,
+    tools_dir: Option<&Path>,
+    options: ImportOptions,
+    progress: &mut dyn FnMut(&PackReport) -> Result<(), String>,
 ) -> Result<PackImportSummary, String> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let resolved = resolve_from(&cwd, archive_path);

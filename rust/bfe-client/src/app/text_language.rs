@@ -1,42 +1,18 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use bfe_render::hud_model2::{catalog::Catalog, language};
+#[cfg(test)]
 use bfe_online::gameplay_rules::Rule;
-use bfe_render::hud_model2::{catalog::{Catalog, MenuTranslations}, language};
+#[cfg(test)]
+use std::path::{Path, PathBuf};
 use slint::SharedString;
+pub(crate) use crate::captions::{caption, caption_in, gameplay_rules, load_prepared, prepared_description, scenario_rule, told};
+pub(crate) use crate::captions::binding_keys;
+#[cfg(test)]
+use crate::captions::{binding_keys_in, meaning, translated_for};
 
 #[cfg(test)]
 type Dictionary = HashMap<String, String>;
-static PREPARED: OnceLock<PathBuf> = OnceLock::new();
-
-pub(super) fn load_prepared(root: &Path) {
-    // Without the 2005 game yet, ADD A GAME can still bring its tables during this run.
-    if root.join("common/hud/presentation.json").is_file() { let _ = PREPARED.set(root.to_owned()); }
-}
-
-pub(crate) fn caption(text: &str) -> &str {
-    translated_for(language::active(), text)
-}
-
-/// A word with several meanings, by where it is shown: the entry "SPEAKER: LEFT" and, without one,
-/// that of "LEFT". Translators see the place in the entry; nobody else does.
-pub(crate) fn caption_in(context: &str, text: &str) -> String {
-    meaning(language::active(), context, text)
-}
-
-fn meaning(lang: language::Language, context: &str, text: &str) -> String {
-    lang.lookup(&format!("{context}: {text}")).unwrap_or_else(|| translated_for(lang, text)).to_owned()
-}
-
-/// [`caption`], and for a sentence with values in it that another part of the program wrote in
-/// English, [`message::told`](bfe_render::hud_model2::message::told). Where text is drawn only:
-/// a log or a comparison keeps the English.
-pub(crate) fn told(text: &str) -> String {
-    let known = caption(text);
-    if known == text { bfe_render::hud_model2::message::told(text) } else { known.to_owned() }
-}
-
 /// [`told`] for a page that asks again with every frame.
 pub(crate) fn shown(text: &str) -> SharedString { kept("told", text, told) }
 
@@ -50,7 +26,7 @@ pub(crate) fn kept(place: &'static str, text: &str, make: impl FnOnce(&str) -> S
     }
     thread_local!(static KEPT: RefCell<Kept> = RefCell::default());
     // The tables of a game added during this run know more words.
-    let stamp = (language::active().index(), PREPARED.get().is_some());
+    let stamp = (language::active().index(), crate::captions::prepared_loaded());
     let known = KEPT.with_borrow_mut(|kept| {
         if kept.stamp != stamp { *kept = Kept { stamp, ..Kept::default() }; }
         kept.places.get(place).and_then(|texts| texts.get(text)).cloned()
@@ -88,77 +64,10 @@ fn translated(index: usize, text: &str) -> &str {
     translated_for(language::ALL[index + 1], text)
 }
 
-fn prepared(lang: language::Language) -> Option<&'static MenuTranslations> {
-    static TABLES: [OnceLock<MenuTranslations>; language::ALL.len()] = [const { OnceLock::new() }; language::ALL.len()];
-    if lang.code() == "en" { return None; }
-    let root = PREPARED.get()?;
-    Some(TABLES[lang.index()].get_or_init(|| {
-        Catalog::menu_translations(root, [lang.code()]).map(|[map]| map).unwrap_or_default()
-    }))
-}
-
-pub(super) fn prepared_description(line: String) -> String {
-    prepared(language::active()).and_then(|table| table.descriptions.get(&line)).cloned().unwrap_or(line)
-}
-
-fn translated_for(lang: language::Language, text: &str) -> &str {
-    if lang.code() == "en" { return text; }
-    let original = text;
-    // "EXIT TO FEDORA" and its questions: one entry for every system's name.
-    let text = match text.strip_prefix("REALLY ") {
-        Some(rest) if rest.starts_with("EXIT TO ") => "REALLY EXIT TO?",
-        _ if text.starts_with("EXIT TO ") => if text.ends_with('?') { "EXIT TO?" } else { "EXIT TO" },
-        _ => text,
-    };
-    lang.lookup(text).or_else(|| prepared(lang)?.captions.get(text).map(String::as_str)).unwrap_or(original)
-}
-
-/// Only the actual rule is translated. Names and labels supplied by hosts are literal.
-pub(crate) fn scenario_rule(heroes: Option<bool>, captures: Option<u32>) -> String {
-    match (heroes, captures) {
-        (Some(true), _) => caption("Heroes on").into(),
-        (Some(false), _) => caption("Heroes off").into(),
-        (_, Some(score)) => format!("{} {score}", caption("First to")),
-        _ => String::new(),
-    }
-}
-
-/// The optional gameplay rules named, each on or off, in the menu's language.
-pub(crate) fn gameplay_rules(rules: impl IntoIterator<Item = (Rule, bool)>) -> String {
-    let named = |(rule, on): (Rule, bool)| format!("{}: {}", caption(rule.label()), caption(if on { "On" } else { "Off" }));
-    rules.into_iter().map(named).collect::<Vec<_>>().join(" · ")
-}
-
-/// The keys of a binding as the player's keyboard prints them ("KEY: SPACE" in a catalogue, since
-/// "SPACE" alone is also where battles are fought). A letter is its own name.
-pub(crate) fn binding_keys(keys: &str) -> String {
-    binding_keys_in(language::active(), keys)
-}
-
 /// Words the prepared 2005 tables hold in the language on screen. Their English says "SPACEBAR"
 /// where a catalogue knows the key, so another language asks the catalogue instead.
 pub(crate) fn table_words<'a>(catalog: &'a Catalog, key: &str) -> Option<&'a str> {
     if language::active().code() == "en" { catalog.localized(key) } else { catalog.preferred(key) }
-}
-
-fn binding_keys_in(lang: language::Language, keys: &str) -> String {
-    if lang.code() == "en" { return keys.to_owned(); }
-    keys.split(", ").map(|key| {
-        let plain = match key { "PAGEUP" => "PAGE UP", "PAGEDOWN" => "PAGE DOWN", "RETURN" => "ENTER", other => other };
-        let name = |key: &str| lang.lookup(&format!("KEY: {key}")).map(str::to_owned);
-        // Keep the same keypad marker as KP_1 to KP_9 so Return and
-        // keypad Enter never acquire the same name in the controls list.
-        if key == "KP_ENTER" {
-            return name("ENTER").map_or_else(|| key.to_owned(), |enter| format!("KP_{enter}"));
-        }
-        // The two of a pair: "LEFT ALT".
-        let side = |start: &str, both: &str| {
-            let key = name(plain.strip_prefix(start)?)?;
-            Some(bfe_render::hud_model2::message::fill(lang.lookup(both)?, &[("key", &key)]))
-        };
-        name(plain).or_else(|| side("LEFT ", "LEFT {key}")).or_else(|| side("RIGHT ", "RIGHT {key}"))
-            .unwrap_or_else(|| if key.len() == 1 { key } else { translated_for(lang, key) }.to_owned())
-    }).collect::<Vec<_>>().join(", ")
 }
 
 /// The display language is process-wide. Run a live language change away from
@@ -171,8 +80,12 @@ pub(super) fn in_german(check: impl FnOnce()) {
     } else {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--exact").arg(std::thread::current().name().unwrap())
-            .env("BFE_TEST_GERMAN_MENU", "1").status().unwrap();
-        assert!(status.success());
+            .env("BFE_TEST_GERMAN_MENU", "1").output().unwrap();
+        let said = String::from_utf8_lossy(&status.stdout);
+        // The child's output is captured (it would land inside this program's own lines) and must
+        // show exactly its one test passing: a filter that matched nothing would pass as well.
+        assert!(status.status.success() && said.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+                "{said}{}", String::from_utf8_lossy(&status.stderr));
     }
 }
 
@@ -398,7 +311,9 @@ mod tests {
     #[test]
     fn every_key_shown_goes_through_the_names_of_the_keyboard() {
         let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        for (file, places) in [("app/battle/screens.rs", 2), ("app/control_strings.rs", 1), ("online/hud.rs", 2)] {
+        // The battle's own code is in bfe-client-core.
+        let core = source.join("../../bfe-client-core/src");
+        for (file, places) in [("app/battle/screens.rs", 2), ("app/control_strings.rs", 1), ("../../bfe-client-core/src/online/hud.rs", 2)] {
             let text = std::fs::read_to_string(source.join(file)).unwrap();
             assert_eq!(text.matches("binding_keys(").count(), places, "{file}");
         }
@@ -412,6 +327,7 @@ mod tests {
         }
         let mut found = Vec::new();
         namers(&source, &mut found);
+        namers(&core, &mut found);
         found.sort();
         // battle.rs hands its key to the HUD, which names it; control_capture.rs asks in a test.
         assert_eq!(found, ["battle.rs", "control_capture.rs", "control_strings.rs", "hud.rs", "screens.rs", "text_language.rs"]);

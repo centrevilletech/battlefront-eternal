@@ -6,9 +6,9 @@ import { PageButton, ButtonVariant } from "../components/button.slint";
 import { PageText, TextRole, LoadingPlanetText, LoadingWordText } from "../components/typography.slint";
 import { PageList, ListEntry } from "../components/list.slint";
 import { SelectField } from "../components/field.slint";
-import { BackdropMovies, PreviewFrame } from "../components/media.slint";
-import { PageScrim, PageDim, PagePattern } from "../components/scrim.slint";
-import { MenuRowItem } from "main.slint";
+import { PreviewFrame } from "../components/media.slint";
+import { PageBackdrop } from "../components/scrim.slint";
+import { MenuRowItem, MenuRowsRuler } from "main.slint";
 import { MatchSetup, PickTick, SettingRow } from "../components/match-setup.slint";
 
 export global IaModel {
@@ -102,13 +102,11 @@ export component SingleplayerScreen inherits Rectangle {
     property <length> rows-height: IaModel.sp-rows.length * Theme.button-height + max(0, IaModel.sp-rows.length - 1) * Theme.bfe-gap + 8px;
     property <int> watch-sp: IaModel.sp-selected;
     changed watch-sp => { IaModel.sp-back-focused = false; }
-    BackdropMovies {
+    PageBackdrop {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        current-frame: root.movie-frame;
+        movie-frame: root.movie-frame;
         use-underlay: root.use-underlay;
     }
-    if !root.use-underlay: PagePattern { x: 0px; y: 0px; width: parent.width; height: parent.height; }
-    if !root.use-underlay: PageScrim { x: 0px; y: 0px; width: parent.width; height: parent.height; }
     sp-frame := ScreenFrame {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         title: Theme.localized("SINGLEPLAYER");
@@ -120,7 +118,7 @@ export component SingleplayerScreen inherits Rectangle {
         brand-visible: true;
         left-selected => { IaModel.sp-back-focused = true; }
         left-activated => { IaModel.sp-back(); }
-        m-sp := VerticalLayout { visible: false; x: 0px; y: 0px; for item in IaModel.sp-rows: PageButton { label: item.label; } }
+        m-sp := MenuRowsRuler { rows: IaModel.sp-rows; }
         VerticalLayout {
             x: (sp-frame.body-width - self.width) / 2;
             y: 4px;
@@ -144,15 +142,13 @@ export component SingleplayerScreen inherits Rectangle {
 export component InstantActionScreen inherits Rectangle {
     in property <bool> use-underlay: true;
     in property <image> movie-frame;
-    BackdropMovies {
+    PageBackdrop {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        current-frame: root.movie-frame;
+        movie-frame: root.movie-frame;
         wide: true;
         use-underlay: root.use-underlay;
+        has-dim: true;
     }
-    if !root.use-underlay: PagePattern { x: 0px; y: 0px; width: parent.width; height: parent.height; }
-    if !root.use-underlay: PageScrim { x: 0px; y: 0px; width: parent.width; height: parent.height; }
-    if !root.use-underlay: PageDim { x: 0px; y: 0px; width: parent.width; height: parent.height; dimmed: true; }
     frame := ScreenFrame {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         title: Theme.localized("INSTANT ACTION");
@@ -262,7 +258,6 @@ export component LoadingPageOverlay inherits Rectangle {
             spacing: 10px;
             Text {
                 text: Theme.localized("SITTING OUT THIS BATTLE");
-                font-family: Theme.font-family;
                 font-size: Theme.note-font-size * 0.85;
                 font-weight: 800;
                 letter-spacing: 0.2 * self.font-size;
@@ -270,7 +265,6 @@ export component LoadingPageOverlay inherits Rectangle {
             }
             Text {
                 text: IaModel.sit-out-title;
-                font-family: Theme.font-family;
                 font-size: Theme.heading-font-size;
                 font-weight: 700;
                 color: Theme.bfe-text;
@@ -278,14 +272,12 @@ export component LoadingPageOverlay inherits Rectangle {
             }
             Text {
                 text: IaModel.sit-out-text;
-                font-family: Theme.font-family;
                 font-size: Theme.note-font-size;
                 color: Theme.bfe-text;
                 wrap: word-wrap;
             }
             Text {
                 text: IaModel.sit-out-keys;
-                font-family: Theme.font-family;
                 font-size: Theme.note-font-size * 0.9;
                 font-weight: 800;
                 letter-spacing: 0.1 * self.font-size;
@@ -310,7 +302,6 @@ export component LoadingPageOverlay inherits Rectangle {
             spacing: 1px;
             Text {
                 text: IaModel.loading-credit-label;
-                font-family: Theme.font-family;
                 font-size: Theme.note-font-size * 0.85;
                 font-weight: 800;
                 letter-spacing: 0.2 * self.font-size;
@@ -318,7 +309,6 @@ export component LoadingPageOverlay inherits Rectangle {
             }
             Text {
                 text: IaModel.loading-credit;
-                font-family: Theme.font-family;
                 font-size: Theme.heading-font-size;
                 font-weight: 700;
                 color: Theme.bfe-text;

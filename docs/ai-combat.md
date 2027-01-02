@@ -23,7 +23,7 @@ under "Further behavior details".
 | `rust/sim/src/ai/combat/agent.rs`, `binding.rs` | the engagement dispatcher, `CombatAgent`, `Patterns`, `Cover`, the combat services the control core calls (`CombatAi`) |
 | `rust/sim` (`combat::weapons`) | additive AI options on `Weapon`/`Arsenal` (below) |
 | `tools/zero_ai_classes.py` | `public/sides/<side>/ai.json` |
-| `rust/sim/tests/ai_combat_control.rs` | tests |
+| `rust/sim/tests/sim_suite/ai_combat_control.rs` | tests |
 
 ## Where it runs
 
@@ -564,7 +564,7 @@ pace.
 
 ## Tests
 
-`cargo test` in `rust/sim`: `rust/sim/tests/ai_combat_control.rs` and `rust/sim/src/ai/owned/tests/phase.rs` cover the combat
+`cargo test` in `rust/sim`: `rust/sim/tests/sim_suite/ai_combat_control.rs` and `rust/sim/src/ai/owned/tests/phase.rs` cover the combat
 services inside the native phase (Classic and Enhanced acceptance policies,
 the Enhanced aimer). Checks against optional local reference data
 skip when it is absent.

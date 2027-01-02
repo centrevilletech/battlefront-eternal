@@ -868,7 +868,7 @@ export BFE_CONTENT_DIR="/path/to/prepared-library"
 export BFE_USER_DATA_DIR="/path/to/test-profile"
 export BFE_MODS_IDS="swbf2-unofficial-v13-patch"
 export BFE_MODS_ENTRY="swbf2/tat2:gcw:con"
-cargo test --manifest-path rust/Cargo.toml --locked -p bfe-client --test mods_singleplayer -- --ignored --nocapture
+cargo test --manifest-path rust/Cargo.toml --locked -p bfe-client --test client_suite -- mods_singleplayer:: --ignored --nocapture
 cargo test --manifest-path rust/Cargo.toml --locked -p bfe-client --lib a_modded_mission_is_joined_and_played -- --ignored --nocapture
 ```
 

@@ -1,5 +1,5 @@
 //! Behaviour rows: what data alone cannot give, measured by a scripted soldier
-//! in our simulation (`rust/bfe-client/tests/swbf2_parity_behaviour.rs`
+//! in our simulation (`rust/bfe-client/tests/client_suite/swbf2_parity_behaviour.rs`
 //! prints one `BEHAVIOUR {json}` line per measurement) and set beside the same
 //! thing measured in the original game. The original's numbers below were
 //! read from 60 fps captures of the 2005 game played with keyboard and mouse:

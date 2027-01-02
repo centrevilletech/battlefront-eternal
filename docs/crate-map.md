@@ -39,7 +39,7 @@ layer or the layers above it in this list, never on a layer below it:
       |
  Simulation   bfe-presentation  sim
       |
- Admission    bfe-content-native
+ Admission    bfe-content-admission  bfe-content-native
       |
  Front end    bfe-interface  bfe-battle-ui  bfe-online  bfe-video
  and services bfe-desktop  bfe-shell
@@ -71,8 +71,9 @@ bfe-xess           -> bfe-upscale
 bfe-presentation   -> jsrt, audio-control, bfe-pose, three, v8math
 sim                -> bfe-family, bfe-presentation, bfe-script, bfe-wide, bfe-pose,
                       audio-control, content, v8math, three, jsrt   (build: sim-gen)
-bfe-content-native -> bfe-family, content, bfe-render, bfe-presentation, bfe-pose,
-                      basis-transcode, three, jsrt, sim
+bfe-content-admission -> bfe-family, content, jsrt, sim
+bfe-content-native -> bfe-content-admission, bfe-family, content, bfe-render,
+                      bfe-presentation, bfe-pose, basis-transcode, three, jsrt, sim
 bfe-interface      -> bfe-family, bfe-storage, bfe-render
 bfe-battle-ui      -> bfe-family, bfe-render, bfe-text
 bfe-online         -> bfe-family, bfe-storage, content, bfe-transport
@@ -83,7 +84,7 @@ bfe-shell          -> bfe-battle-ui, bfe-family, audio, audio-control, audio-dec
                       bfe-content-native, bfe-online, bfe-interface, bfe-render,
                       bfe-text, content, jsrt, bfe-video
 bfe-client         -> every crate above except sim-gen
-bfe-server         -> content, bfe-content-native, bfe-family, bfe-online,
+bfe-server         -> content, bfe-content-admission, bfe-family, bfe-online,
                       bfe-script, bfe-storage, sim, bfe-transport
 xtask              -> sim-gen
 bfe-test-gate      -> bfe-family
@@ -107,10 +108,6 @@ needs. The graph does not fully keep that yet:
   for its rays (`rust/sim/src/audio_control.rs`). It sends commands to the
   audio renderer and never writes simulation state, but the crate is linked
   into the simulation, and so into `bfeserver`.
-- **`bfe-server` links the renderer crate.** `bfe-content-native` holds both
-  battle admission and the visual resource admission (`geometry.rs` uses
-  `bfe_render` and `glow`), so the dedicated server's build includes
-  `bfe-render` and the OpenGL bindings although it never opens a window.
 - **`bfe-shell` depends on `bfe-content-native` and the audio crates.** The
   menu crate loads battle content for its loading timeline and plays the
   front end's music and sounds itself.
@@ -314,16 +311,24 @@ gate `arm64_determinism.rs`. Serves both games. See [sim-store.md](sim-store.md)
 
 ### Admission
 
-**`bfe-content-native`** owns the single admission boundary for prepared
-assets: it turns files, JSON, binary geometry and encoded images into the
-simulation's admitted world, the presentation's resources and GPU-ready
-records. Main entry points: `loader::Loader` (`load`, and `load_for_family`
-for 2005), `map::Loader::admit_map` (2005), `fingerprint::hash` and
-`fingerprint::hash_for_family` (the content fingerprint compared between a
-client and a server), `setup::admission`. It depends on `content`, `sim`,
-`bfe-render`, `bfe-presentation`, `bfe-pose`, `basis-transcode`, `three`,
-`jsrt` and `bfe-family`. Tests: `src/` and `rust/bfe-content-native/tests/`.
-Serves both games.
+**`bfe-content-admission`** owns the headless half of prepared battle
+admission: content fingerprints (`fingerprint::hash`,
+`fingerprint::hash_for_family`), mission selection (`missions`), mod play
+checks (`mod_play`) and cold battle setup (`setup::admission`). It depends on
+`bfe-family`, `content`, `jsrt` and `sim`, and never links `bfe-render`,
+`bfe-text` or OpenGL bindings. Tests: `src/`. Serves both games.
+`#![forbid(unsafe_code)]`.
+
+**`bfe-content-native`** owns the visual half of the single admission boundary
+for prepared assets and re-exports `bfe-content-admission`'s modules: it turns
+files, JSON, binary geometry and encoded images into the simulation's admitted
+world, the presentation's resources and GPU-ready records. Main entry points:
+`loader::Loader` (`load`, and `load_for_family` for 2005),
+`map::Loader::admit_map` (2005), plus the re-exported `fingerprint`,
+`missions`, `mod_play` and `setup` modules. It depends on
+`bfe-content-admission`, `content`, `sim`, `bfe-render`, `bfe-presentation`,
+`bfe-pose`, `basis-transcode`, `three`, `jsrt` and `bfe-family`. Tests: `src/`
+and `rust/bfe-content-native/tests/`. Serves both games.
 
 ### Front end and services
 
@@ -410,7 +415,7 @@ store and admin endpoint (`operator`), server list registration
 (`online_server`, `master_client`), LAN discovery and 2005 mission notices.
 Main entry point: `src/main.rs` (binary `bfeserver`). It depends on `content`
 and `sim` (under the names `bfe-content` and `bfe-sim`),
-`bfe-content-native`, `bfe-family`, `bfe-online`, `bfe-script`, `bfe-storage`
+`bfe-content-admission`, `bfe-family`, `bfe-online`, `bfe-script`, `bfe-storage`
 and `bfe-transport`. It must not depend on `bfe-client`, the window or the
 audio crates. Tests: `src/` and `rust/bfe-server/tests/` (input corpus
 captured from the released decoder, rotation golden, inbound limits, 2005
@@ -489,12 +494,12 @@ Tests live in `tests/test_*.py` at the repository root and run in CI through
 | --- | --- | --- |
 | A weapon value (damage, rate of fire, spread) | Values come from the player's own game files. How they are read: `tools/zero_weapons.py`, `tools/zero_odf.py` (2005: `tools/zero_swbf2.py` key tables); how they are loaded: `rust/content/src/odf.rs`, `rust/content/src/battle.rs`; how they are used: `rust/sim/src/combat/defs.rs`, `rust/sim/src/combat/weapons.rs` | Never write a game value into the code; fix how it is read or applied. See [weapon-targeting.md](weapon-targeting.md). |
 | How a shot, blast or mine behaves | `rust/sim/src/combat/`, `rust/sim/src/ordnance/` | A changed 2004 result is a behaviour change ([invariants.md](invariants.md)). |
-| A HUD element | 2004: `rust/bfe-render/src/hud.rs`, `rust/bfe-render/src/hud_model/`, `rust/sim/schema/hud.json`; 2005: `rust/bfe-render/src/hud_model2/`, prepared by `tools/zero_hud2.py`; the client side: `rust/bfe-client/src/online/hud*.rs` | See [hud.md](hud.md). |
+| A HUD element | 2004: `rust/bfe-render/src/hud.rs`, `rust/bfe-render/src/hud_model/`, `rust/sim/schema/hud.json`; 2005: `rust/bfe-render/src/hud_model2/`, prepared by `tools/zero_hud2.py`; the client side: `rust/bfe-client-core/src/online/hud*.rs` | See [hud.md](hud.md). |
 | A menu screen | Look: `rust/bfe-ui/ui/screens/*.slint`; model and flow: `rust/bfe-shell/src/screens/`; binding: `rust/bfe-client/src/app/slint_*.rs`; Classic menus: `rust/bfe-interface/src/` | See [menus.md](menus.md). |
 | A setting | Schema, page and when it applies: `rust/bfe-interface/src/options.rs`; defaults and presets: `rust/bfe-interface/src/settings.rs`; the player's file: `rust/bfe-client/src/app/settings.rs`; the desktop file: `rust/bfe-desktop/src/settings.rs` | Saved files must stay byte identical until the player changes something ([invariants.md](invariants.md)). |
-| Touch controls in a battle | Fingers, layout and actions: `rust/bfe-client/src/input/touch.rs`; window events, menus and focus: `rust/bfe-client/src/app/touch.rs`; drawing: `rust/bfe-ui/ui/components/touch-controls.slint` | The buttons are the default pad layout's (`rust/bfe-client/src/input/controller.rs`). See [controllers.md](controllers.md#touch-screens). |
+| Touch controls in a battle | Fingers, layout and actions: `rust/bfe-client-core/src/input/touch.rs`; window events, menus and focus: `rust/bfe-client/src/app/touch.rs`; drawing: `rust/bfe-ui/ui/components/touch-controls.slint` | The buttons are the default pad layout's (`rust/bfe-client-core/src/input/controller.rs`). See [controllers.md](controllers.md#touch-screens). |
 | The spawn screen, scoreboard or pause menu | `rust/bfe-battle-ui/src/spawn/`, `scoreboard/`, `pause/`; 2005 screens: `rust/bfe-battle-ui/src/battle2/` | See [spawn-screen.md](spawn-screen.md), [scoreboard.md](scoreboard.md). |
-| A network message or record | Layouts: `rust/sim/schema/wire*.json`, `rust/sim/schema/transport-layout.json` (then `cargo xtask schema` / `cargo xtask transport-schema`); encoding: `rust/sim/src/wire/` (2005 records and revisions: `wire/revisions.rs`); server: `rust/bfe-server/src/world_worker.rs`; client: `rust/bfe-client/src/online/` | Wire rules: [invariants.md](invariants.md), [network-contract.md](network-contract.md), [network-two-games.md](network-two-games.md). |
+| A network message or record | Layouts: `rust/sim/schema/wire*.json`, `rust/sim/schema/transport-layout.json` (then `cargo xtask schema` / `cargo xtask transport-schema`); encoding: `rust/sim/src/wire/` (2005 records and revisions: `wire/revisions.rs`); server: `rust/bfe-server/src/world_worker.rs`; client: `rust/bfe-client-core/src/online/` | Wire rules: [invariants.md](invariants.md), [network-contract.md](network-contract.md), [network-two-games.md](network-two-games.md). |
 | A mission script call (2005) | Host functions: `rust/sim/src/battle/script/host_api.rs`; events: `rust/sim/src/battle/script/events.rs`; the Lua runtime: `rust/bfe-script/src/` | See [scripts.md](scripts.md). 2004 mission setup is read at preparation by `tools/zero_lua.py`. |
 | A game mode's rules or scoring | `rust/sim/src/battle/rules/` (2004 Conquest: `conquest.rs`; 2005 event-driven rules: `events.rs`), `rust/sim/src/battle/ctf.rs` | See [objectives.md](objectives.md). |
 | A sound rule | Decisions: `rust/audio-control/src/` (2005: `src/swbf2/`); rendering and the master chain: `rust/audio/src/`; sound data preparation: `tools/zero_sound.py`, `tools/zero_sound2.py` | See [audio.md](audio.md). |
@@ -503,7 +508,7 @@ Tests live in `tests/test_*.py` at the repository root and run in CI through
 | Soldier movement | `rust/sim/src/movement/soldier.rs` (2004), `rust/sim/src/movement/soldier/swbf2.rs` (2005) | Prediction replays these on the client. |
 | Vehicle handling, flight or Space | `rust/sim/src/vehicles/`, `rust/sim/src/flight/`, `rust/sim/src/space/` | See [vehicles.md](vehicles.md). |
 | Hero powers or lightsaber combat | `rust/sim/src/combat/powers/`, `rust/sim/src/combat/combo/`; their sounds: `rust/audio-control/src/swbf2/powers.rs`, `saber.rs` | See [powers.md](powers.md), [melee.md](melee.md). |
-| A camera | Simulated view: `rust/sim/src/cameras.rs`; displayed camera: `rust/bfe-presentation/src/cameras/`; flight view: `rust/bfe-client/src/local/flight_view.rs` | |
+| A camera | Simulated view: `rust/sim/src/cameras.rs`; displayed camera: `rust/bfe-presentation/src/cameras/`; flight view: `rust/bfe-client-core/src/local/flight_view.rs` | |
 | A shader or how something is drawn | `rust/bfe-render/shaders/` (then `cargo xtask shaders`), `rust/bfe-render/src/` | Drawing never changes a battle. See [rendering.md](rendering.md). |
 | An effect (explosion, weather, smoke) | `rust/bfe-presentation/src/effects/`, `rust/bfe-environment/src/` | See [destruction-effects.md](destruction-effects.md), [environment-effects.md](environment-effects.md). |
 | The loading screen | `rust/bfe-shell/src/loading.rs`, `rust/bfe-shell/src/loading2.rs` (2005) | Loading time is the same fixed length on every client. |

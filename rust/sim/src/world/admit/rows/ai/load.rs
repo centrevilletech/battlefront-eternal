@@ -550,7 +550,7 @@ mod navigation_records_tests {
         let frame = [1,0,0,0,1,0,0,0,1,-11,3,2];
         let hint = |index, kind| serde_json::json!({"sourceIndex":index,"type":kind,"xfrm":frame});
         let mut ring = hint(1, "7");
-        ring["properties"] = serde_json::json!([["0dba4cb3", null, "3"]]);
+        ring["properties"] = crate::test_json(r#"[["0dba4cb3", null, "3"]]"#);
         let panel = serde_json::json!({"sourceIndex":0,"size":[2,1,4],"flags":17,"enabled":true,"xfrm":frame});
         let world = serde_json::json!({
             "hints":[hint(0, "8")],

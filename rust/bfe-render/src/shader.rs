@@ -426,15 +426,27 @@ fn declaration(line: &str) -> Option<(&str, &str)> {
 
 // The EXTRAS a source declares, as globals and their load from the row
 // (bfeLoadExtras, which bfeLoad calls).
-fn extras(source: &str) -> String {
-    let shadows: &[_] = if receives_shadows(source) { SHADOW_EXTRAS } else { &[] };
-    let declared: Vec<_> = EXTRAS.iter().chain(shadows).filter(|&&(n, t, _, _)| source.lines().any(|l| declaration(l) == Some((t, n)))).collect();
+fn extras(source: &str, shadows: bool) -> String {
+    let shadow_extras: &[_] = if shadows { SHADOW_EXTRAS } else { &[] };
+    let mut seen_extra = [false; EXTRAS.len()];
+    let mut seen_shadow = [false; SHADOW_EXTRAS.len()];
+    for line in source.lines() {
+        let Some((ty, name)) = declaration(line) else { continue };
+        for (i, &(n, t, _, _)) in EXTRAS.iter().enumerate() {
+            if n == name && t == ty { seen_extra[i] = true; }
+        }
+        for (i, &(n, t, _, _)) in shadow_extras.iter().enumerate() {
+            if n == name && t == ty { seen_shadow[i] = true; }
+        }
+    }
+    let declared = EXTRAS.iter().enumerate().filter(|&(i, _)| seen_extra[i]).map(|(_, e)| e)
+        .chain(shadow_extras.iter().enumerate().filter(|&(i, _)| seen_shadow[i]).map(|(_, e)| e));
     let mut out = String::new();
-    for &&(name, ty, _, _) in &declared {
+    for &(name, ty, _, _) in declared.clone() {
         out.push_str(&format!("{ty} {name};\n"));
     }
     out.push_str("void bfeLoadExtras() {\n");
-    for &&(name, ty, texel, parts) in &declared {
+    for &(name, ty, texel, parts) in declared {
         let swizzle = if parts.is_empty() { String::new() } else { format!(".{parts}") };
         let test = if ty == "bool" { " > 0.5" } else { "" };
         out.push_str(&format!("  {name} = bfeTexel({}){swizzle}{test};\n", ROW_EXTRA + texel));
@@ -485,6 +497,7 @@ pub fn rewrite_lamps(source: &str, stage: Stage, kind: Kind, lamps: bool) -> Res
     let lamps = lamps && (kind == Kind::World || instanced) && reads_lamps(source);
     let mut lamped = false;
     let mut block = false;
+    let mut saw_shadow_member = false;
     let mut out = String::with_capacity(source.len() + 4096);
     let mut inserted = false;
     for line in source.lines() {
@@ -503,7 +516,7 @@ pub fn rewrite_lamps(source: &str, stage: Stage, kind: Kind, lamps: bool) -> Res
                 if instanced {
                     out.push_str(if stage == Stage::Vertex { INSTANCE_VERTEX } else { INSTANCE_FRAGMENT });
                     out.push_str(INSTANCE_COMMON);
-                    out.push_str(&extras(source));
+                    out.push_str(&extras(source, shadows));
                     out.push_str(if stage == Stage::Vertex { INSTANCE_VERTEX_LOAD } else { INSTANCE_FRAGMENT_LOAD });
                 }
                 inserted = true;
@@ -526,6 +539,7 @@ pub fn rewrite_lamps(source: &str, stage: Stage, kind: Kind, lamps: bool) -> Res
                 continue;
             }
             if shadows && SHADOW_MEMBERS.contains(&(name, ty)) {
+                saw_shadow_member = true;
                 continue;
             }
             if shadows && instanced && SHADOW_EXTRAS.iter().any(|&(n, t, _, _)| n == name && t == ty) {
@@ -551,7 +565,7 @@ pub fn rewrite_lamps(source: &str, stage: Stage, kind: Kind, lamps: bool) -> Res
     if !inserted {
         return Err("no uniform declarations found".into());
     }
-    if shadows && !block && SHADOW_MEMBERS.iter().any(|&(n, t)| source.lines().any(|l| declaration(l) == Some((t, n)))) {
+    if shadows && !block && saw_shadow_member {
         return Err("a shadow receiver without three's DirectionalLightShadow uniforms".into());
     }
     if instanced {
@@ -981,29 +995,21 @@ mod tests {
                 continue;
             }
             let source = format!("{}{}", spec.fragment_prefix, spec.fragment.concat());
+            let out = rewrite(&source, Stage::Fragment, spec.kind).unwrap();
             // The extended actor programs write the same output and declare `bfeFade`
             // themselves (the next test); the 2004 programs are the ones without it.
-            if !source.contains("pc_fragColor = color;") || source.contains("bfeFade") {
-                continue;
+            if source.contains("pc_fragColor = color;") && !source.contains("bfeFade") {
+                assert!(out.contains("float bfeFade;\n") && !out.contains("uniform float bfeFade;"), "{}", spec.key);
+                assert!(out.contains(&format!("bfeFade = bfeTexel({}).w;", ROW_EXTRA + 3)), "{}: read from the row", spec.key);
+                assert!(out.contains("color.a * (1.0 - bfeFade)"), "{}", spec.key);
+                faded += 1;
             }
-            let out = rewrite(&source, Stage::Fragment, spec.kind).unwrap();
-            assert!(out.contains("float bfeFade;\n") && !out.contains("uniform float bfeFade;"), "{}", spec.key);
-            assert!(out.contains(&format!("bfeFade = bfeTexel({}).w;", ROW_EXTRA + 3)), "{}: read from the row", spec.key);
-            assert!(out.contains("color.a * (1.0 - bfeFade)"), "{}", spec.key);
-            faded += 1;
-        }
-        // As many as when the sources still wrote three's `gl_FragColor`: 304 programs.
-        assert!(faded >= 304, "the 2004 actor colour programs: {faded}");
-        // No actor colour program is left without a fade: each takes it here or declares it.
-        for spec in crate::programs::specs() {
-            if !matches!(spec.kind, Kind::Skinned | Kind::Rigid) {
-                continue;
-            }
-            let source = format!("{}{}", spec.fragment_prefix, spec.fragment.concat());
-            let out = rewrite(&source, Stage::Fragment, spec.kind).unwrap();
+            // No actor colour program is left without a fade: each takes it here or declares it.
             assert!(!source.contains("pc_fragColor = color;") || out.contains("bfeFade"), "{}", spec.key);
             assert!(!out.contains("gl_FragColor"), "{}: three's old output name", spec.key);
         }
+        // As many as when the sources still wrote three's `gl_FragColor`: 304 programs.
+        assert!(faded >= 304, "the 2004 actor colour programs: {faded}");
     }
     #[test]
     fn extended_models_read_reflections_and_fog_blending_from_the_instance_row() {
