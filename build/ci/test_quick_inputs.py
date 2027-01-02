@@ -62,20 +62,23 @@ def glob_escape(name):
 COVERAGE = RUST / "bfe-client/src/app/text_language/coverage.rs"
 
 
-def reads():
-    """{(path, reader)} for every path outside the reader's folder its sources name. The reader is
-    the crate, or the client's translation test for what that test reads."""
+def reads(paths=None):
+    """{(path, reader)} for every path outside the reader's folder its sources name (or only the
+    Rust files among PATHS). The reader is the crate, or the client's translation test for what
+    that test reads."""
     found = set()
     for member in members():
         crate = RUST / member
         own = f"rust/{member}/"
-        for source in sorted(crate.rglob("*.rs")):
+        sources = (crate.rglob("*.rs") if paths is None else
+                   (ROOT / p for p in paths if p.startswith(own) and p.endswith(".rs") and (ROOT / p).is_file()))
+        for source in sorted(sources):
             if "target" in source.relative_to(crate).parts:
                 continue
             text = code(source.read_text(encoding="utf-8", errors="replace"))
             included = set(INCLUDE.findall(text))
             for literal in set(STRING.findall(text)):
-                if "/" not in literal or " " in literal or "\\n" in literal:
+                if literal not in included and ("/" not in literal or " " in literal or "\\n" in literal):
                     continue
                 # include! paths are relative to the file; a path a program opens is relative to
                 # the folder cargo runs it in (the crate), or a root a test works out (rust/ or

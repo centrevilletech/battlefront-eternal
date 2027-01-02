@@ -169,7 +169,9 @@ def starts(path, prefixes):
 
 def workspace(metadata):
     """{name: (folder relative to the repository, {dependency name: kinds})} for the members."""
-    members = set(metadata.get("workspace_members") or [p["id"] for p in metadata["packages"]])
+    members = set(metadata.get("workspace_members") or [])
+    if not members or members != {p["id"] for p in metadata["packages"]}:
+        raise ValueError("cargo metadata has no workspace members, or packages that are not members")
     folders, crates = {}, {}
     for package in metadata["packages"]:
         if package["id"] not in members:
@@ -303,7 +305,21 @@ def main(argv=None):
         metadata = json.loads(subprocess.check_output(
             ["cargo", "metadata", "--manifest-path", "rust/Cargo.toml", "--locked", "--no-deps",
              "--format-version", "1"], cwd=ROOT))
-    crates = workspace(metadata)
+    try:
+        crates = workspace(metadata)
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    # An edited Rust file that names a file outside its crate which INPUTS does not list: the
+    # selection would miss what the change reads.
+    if any(p.endswith(".rs") for p in paths):
+        import test_quick_inputs as inputs
+        unlisted = sorted((p, r) for p, r in inputs.reads(paths) if not inputs.covered(p, r))
+        for path, reader in unlisted:
+            print(f"error: {reader} reads {shown(path)}, which INPUTS in build/ci/quick_select.py does not"
+                  " list: add it, so that a change of it tests its reader", file=sys.stderr)
+        if unlisted:
+            return 1
     strict = [c for c in options.strict.split() if c in crates]
     result = select(paths, crates, strict, options.budgeted.split(), options.all_budgets)
     for key, values in result.items():

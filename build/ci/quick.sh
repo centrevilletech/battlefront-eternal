@@ -134,7 +134,9 @@ fi
 test_crates=() features=() required=() strict_crates=() budget_crates=() determinism_crates=()
 budget_ci=() determinism_ci=()
 all_crates=0 whole="" translation_alone=0 python_changed=0 policy_tests=1
+fields=""
 while read -r key values; do
+  fields+=" ${key}"
   words=()
   if [[ -n "${values}" ]]; then read -r -a words <<<"${values}"; fi
   case "${key}" in
@@ -153,6 +155,13 @@ while read -r key values; do
     policy-tests) policy_tests="${values}" ;;
   esac
 done <<<"${selection}"
+# Each field of build/ci/quick_select.py once, in its order, and nothing else.
+expected=" all whole test features require translation strict clippy-budget determinism clippy-budget-ci"
+expected+=" determinism-ci python policy-tests"
+if [[ "${fields}" != "${expected}" ]]; then
+  echo "error: the selector's answer is incomplete or unexpected:${fields}" >&2
+  exit 1
+fi
 if [[ "${all_crates}" == 1 ]]; then
   echo "every crate is tested: ${whole} is the workspace's configuration or a manifest, or no crate" \
     "owns it (build/ci/quick_select.py)"
@@ -246,6 +255,20 @@ tests() {
     cat "${list}.translation" >>"${list}" 2>/dev/null || true
   fi
   if [[ "${status}" == 0 ]]; then
+    # Each tested crate ran at least one test that is not ignored. sim-gen has none of its own:
+    # its tests are in sim's library.
+    for crate in ${test_crates[@]+"${test_crates[@]}"}; do
+      if [[ "${crate}" == sim-gen ]]; then
+        if ! ran "${list}" "sim lib bfe_sim" "gen_tests::"; then
+          echo "error: no generator test (gen_tests::) of sim ran" >&2
+          status=1
+        fi
+      elif ! awk -F '\t' -v crate="${crate} " '$3 == "run" && index($1, crate) == 1 { found = 1 }
+          END { exit !found }' "${list}"; then
+        echo "error: no test of ${crate} ran that is not ignored" >&2
+        status=1
+      fi
+    done
     for name in ${required[@]+"${required[@]}"}; do
       case "${name}" in
         layout) program="${layout_program}" test_name="${layout_name}" ;;
@@ -301,6 +324,8 @@ end_step
 cat <<EOF
 ==> The quick check's steps passed in $((SECONDS - started)) s. It is a partial check; pull request CI
 runs the rest:
+  - ignored tests, among them the ones that need game data (build/ci/data-tests.py runs those)
+  - what a crate reads through a path worked out at run time, which the selection cannot see
   - the tests of the crates this branch does not change (a change can break a crate that uses it)
   - Clippy -D warnings on unchanged strict crates, and the budgets of the crates not measured here${budget_ci[*]:+
     (Clippy budget: ${budget_ci[*]})}${determinism_ci[*]:+

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -186,9 +187,12 @@ class QuickShTest(unittest.TestCase):
         tree = self.tmp / "repo"
         (tree / "build/ci").mkdir(parents=True)
         (tree / "rust").mkdir()
-        for name in ("quick.sh", "quick_select.py", "linux.sh"):
+        for name in ("quick.sh", "quick_select.py", "test_quick_inputs.py", "linux.sh"):
             shutil.copy(HERE / name, tree / "build/ci" / name)
         shutil.copy(ROOT / "rust/rust-toolchain.toml", tree / "rust/rust-toolchain.toml")
+        # The members, for the scan of what an edited Rust file reads.
+        (tree / "rust/Cargo.toml").write_text(
+            "[workspace]\nmembers = " + json.dumps([p["name"] for p in METADATA["packages"]]) + "\n")
         metadata = json.loads(json.dumps(METADATA).replace(str(ROOT), str(tree)))
         for entry in metadata["packages"]:
             Path(entry["manifest_path"]).parent.mkdir(parents=True, exist_ok=True)
@@ -376,6 +380,44 @@ class QuickShTest(unittest.TestCase):
         self.assertEqual(len(tests), 1)
         self.assertIn("-p sim -p sim-gen", tests[0])
 
+    def test_a_crate_whose_tests_did_not_run_fails(self):
+        (self.tree / "rust/v8math/lib.rs").write_text("// changed\n")
+        for variable in ("QUICK_SILENT", "QUICK_IGNORED"):
+            with self.subTest(variable=variable), mock.patch.dict(os.environ, {variable: "bfe-wide"}):
+                result, _ = self.run_quick()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("no test of bfe-wide ran that is not ignored", result.stderr)
+                self.assertNotIn("steps passed", result.stdout)
+
+    def test_the_generator_needs_its_tests_in_sim(self):
+        with mock.patch.dict(os.environ, {"QUICK_GEN": "ignored"}):
+            result, _ = self.run_quick(change="rust/sim-gen/lib.rs")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no generator test (gen_tests::) of sim ran", result.stderr)
+
+    def test_an_edited_rust_file_that_reads_an_unlisted_file_stops_the_check(self):
+        (self.tree / "docs").mkdir()
+        (self.tree / "docs/new name.md").write_text("data\n")
+        (self.tree / "rust/bfe-wide/lib.rs").write_text('const S: &str = include_str!("../../docs/new name.md");\n')
+        result, calls = self.run_quick(change=None)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('bfe-wide reads "docs/new name.md", which INPUTS', result.stderr)
+        self.assertFalse(any(c.startswith("run-tests.py") for c in calls))
+
+    def test_empty_metadata_or_an_answer_without_its_fields_stops_the_check(self):
+        (self.tmp / "metadata.json").write_text(json.dumps({"packages": [], "workspace_members": []}))
+        result, calls = self.run_quick()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no workspace members", result.stderr)
+        selector = self.tree / "build/ci/quick_select.py"
+        for answer in ("oops", "all 0\ntest bfe-wide"):
+            with self.subTest(answer=answer):
+                selector.write_text(f"print({answer!r})\n")
+                result, calls = self.run_quick()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("the selector's answer is incomplete or unexpected", result.stderr)
+                self.assertFalse(any(c.startswith("run-tests.py") for c in calls))
+
     def test_failed_metadata_stops_the_check(self):
         (self.tmp / "metadata.json").write_text("broken")
         result, _ = self.run_quick()
@@ -451,7 +493,14 @@ RUN_TESTS = """
 log()
 if "--write-list" in arguments:
     crates = [arguments[i + 1] for i, a in enumerate(arguments) if a == "-p"]
-    rows = ["%s lib %s\\tsome_test\\trun" % (c, c.replace("-", "_")) for c in crates]
+    # Each crate's own test, but for the ones QUICK_SILENT names (none listed) or QUICK_IGNORED
+    # names (listed as ignored); sim's library holds the generator's tests.
+    silent = os.environ.get("QUICK_SILENT", "").split()
+    ignored = os.environ.get("QUICK_IGNORED", "").split()
+    rows = ["%s lib %s\\tsome_test\\t%s" % (c, c.replace("-", "_"), "ignored" if c in ignored else "run")
+            for c in crates if c not in silent]
+    if "sim" in crates and "sim" not in silent:
+        rows.append("sim lib bfe_sim\\tgen_tests::a_test\\t" + os.environ.get("QUICK_GEN", "run"))
     # The layout tests are a module of the merged ui_suite: when they "did not run", another module
     # of that suite ran and a layout test was only listed as ignored.
     if "bfe-ui" in crates:
