@@ -7,8 +7,8 @@ use bfe_content::battle::{Battle, Loader};
 use bfe_content::content::Content;
 use bfe_content::defs::Defs;
 use bfe_content::files::DirFiles;
-use bfe_content_native::fingerprint;
-use bfe_content_native::setup::first_tick;
+use bfe_content_admission::fingerprint;
+use bfe_content_admission::setup::first_tick;
 use bfe_sim::abi::context::Context;
 use bfe_sim::abi::context_step::{bank, Publication};
 use bfe_sim::gen::{
@@ -1572,7 +1572,7 @@ impl NativeWorldHost {
             };
             let entry = bfe_family::swbf2::Entry::from_fields(&map, Some(era), Some(&admit_options.mode))
                 .ok_or("invalid Battlefront II battle selection")?;
-            bfe_content_native::missions::hosted(root, &files, &entry)?
+            bfe_content_admission::missions::hosted(root, &files, &entry)?
         } else { false };
         let (fp, content_data) = match family {
             GameFamily::Swbf1 => (fingerprint::hash(&files, query)?, None),
@@ -1717,7 +1717,7 @@ impl NativeWorldHost {
         let files = DirFiles::from_resolved_root(root, selection.family);
         let entry = bfe_family::swbf2::Entry::from_fields(&selection.map, Some(&selection.era), Some(&selection.mode))
             .ok_or_else(|| Error::host("invalid Battlefront II battle selection"))?;
-        bfe_content_native::missions::hosted(root, &files, &entry).map_err(Error::host)?;
+        bfe_content_admission::missions::hosted(root, &files, &entry).map_err(Error::host)?;
         let (world, resources) = context.world_network_mission_content(&files, options, selection, *preferences)?;
         let (fingerprint, content_data) = fingerprint::compare::describe(&files, &resources.query).map_err(Error::host)?;
         let descriptor = world.registry.clone();

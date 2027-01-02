@@ -1027,7 +1027,7 @@ fn space_assault_idle_local_vs_server_digest_comparison() {
             w.connect_space_pilot(admitted.handles.player, admitted.handles.mailbox);
         })
         .unwrap();
-    let mut rows = bfe_content_native::setup::clock::TickRows::new();
+    let mut rows = bfe_content_admission::setup::clock::TickRows::new();
     let mut local_digests = Vec::with_capacity(ticks as usize);
     for t in 1..=ticks {
         let now_ms = f64::from(t) * 1000.0 / 60.0;

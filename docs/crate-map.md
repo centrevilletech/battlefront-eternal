@@ -39,7 +39,7 @@ layer or the layers above it in this list, never on a layer below it:
       |
  Simulation   bfe-presentation  sim
       |
- Admission    bfe-content-native
+ Admission    bfe-content-admission  bfe-content-native
       |
  Front end    bfe-interface  bfe-battle-ui  bfe-online  bfe-video
  and services bfe-desktop  bfe-shell
@@ -71,8 +71,9 @@ bfe-xess           -> bfe-upscale
 bfe-presentation   -> jsrt, audio-control, bfe-pose, three, v8math
 sim                -> bfe-family, bfe-presentation, bfe-script, bfe-wide, bfe-pose,
                       audio-control, content, v8math, three, jsrt   (build: sim-gen)
-bfe-content-native -> bfe-family, content, bfe-render, bfe-presentation, bfe-pose,
-                      basis-transcode, three, jsrt, sim
+bfe-content-admission -> bfe-family, content, jsrt, sim
+bfe-content-native -> bfe-content-admission, bfe-family, content, bfe-render,
+                      bfe-presentation, bfe-pose, basis-transcode, three, jsrt, sim
 bfe-interface      -> bfe-family, bfe-storage, bfe-render
 bfe-battle-ui      -> bfe-family, bfe-render, bfe-text
 bfe-online         -> bfe-family, bfe-storage, content, bfe-transport
@@ -83,7 +84,7 @@ bfe-shell          -> bfe-battle-ui, bfe-family, audio, audio-control, audio-dec
                       bfe-content-native, bfe-online, bfe-interface, bfe-render,
                       bfe-text, content, jsrt, bfe-video
 bfe-client         -> every crate above except sim-gen
-bfe-server         -> content, bfe-content-native, bfe-family, bfe-online,
+bfe-server         -> content, bfe-content-admission, bfe-family, bfe-online,
                       bfe-script, bfe-storage, sim, bfe-transport
 xtask              -> sim-gen
 bfe-test-gate      -> bfe-family
@@ -107,10 +108,6 @@ needs. The graph does not fully keep that yet:
   for its rays (`rust/sim/src/audio_control.rs`). It sends commands to the
   audio renderer and never writes simulation state, but the crate is linked
   into the simulation, and so into `bfeserver`.
-- **`bfe-server` links the renderer crate.** `bfe-content-native` holds both
-  battle admission and the visual resource admission (`geometry.rs` uses
-  `bfe_render` and `glow`), so the dedicated server's build includes
-  `bfe-render` and the OpenGL bindings although it never opens a window.
 - **`bfe-shell` depends on `bfe-content-native` and the audio crates.** The
   menu crate loads battle content for its loading timeline and plays the
   front end's music and sounds itself.
@@ -314,16 +311,24 @@ gate `arm64_determinism.rs`. Serves both games. See [sim-store.md](sim-store.md)
 
 ### Admission
 
-**`bfe-content-native`** owns the single admission boundary for prepared
-assets: it turns files, JSON, binary geometry and encoded images into the
-simulation's admitted world, the presentation's resources and GPU-ready
-records. Main entry points: `loader::Loader` (`load`, and `load_for_family`
-for 2005), `map::Loader::admit_map` (2005), `fingerprint::hash` and
-`fingerprint::hash_for_family` (the content fingerprint compared between a
-client and a server), `setup::admission`. It depends on `content`, `sim`,
-`bfe-render`, `bfe-presentation`, `bfe-pose`, `basis-transcode`, `three`,
-`jsrt` and `bfe-family`. Tests: `src/` and `rust/bfe-content-native/tests/`.
-Serves both games.
+**`bfe-content-admission`** owns the headless half of prepared battle
+admission: content fingerprints (`fingerprint::hash`,
+`fingerprint::hash_for_family`), mission selection (`missions`), mod play
+checks (`mod_play`) and cold battle setup (`setup::admission`). It depends on
+`bfe-family`, `content`, `jsrt` and `sim`, and never links `bfe-render`,
+`bfe-text` or OpenGL bindings. Tests: `src/`. Serves both games.
+`#![forbid(unsafe_code)]`.
+
+**`bfe-content-native`** owns the visual half of the single admission boundary
+for prepared assets and re-exports `bfe-content-admission`'s modules: it turns
+files, JSON, binary geometry and encoded images into the simulation's admitted
+world, the presentation's resources and GPU-ready records. Main entry points:
+`loader::Loader` (`load`, and `load_for_family` for 2005),
+`map::Loader::admit_map` (2005), plus the re-exported `fingerprint`,
+`missions`, `mod_play` and `setup` modules. It depends on
+`bfe-content-admission`, `content`, `sim`, `bfe-render`, `bfe-presentation`,
+`bfe-pose`, `basis-transcode`, `three`, `jsrt` and `bfe-family`. Tests: `src/`
+and `rust/bfe-content-native/tests/`. Serves both games.
 
 ### Front end and services
 
@@ -410,7 +415,7 @@ store and admin endpoint (`operator`), server list registration
 (`online_server`, `master_client`), LAN discovery and 2005 mission notices.
 Main entry point: `src/main.rs` (binary `bfeserver`). It depends on `content`
 and `sim` (under the names `bfe-content` and `bfe-sim`),
-`bfe-content-native`, `bfe-family`, `bfe-online`, `bfe-script`, `bfe-storage`
+`bfe-content-admission`, `bfe-family`, `bfe-online`, `bfe-script`, `bfe-storage`
 and `bfe-transport`. It must not depend on `bfe-client`, the window or the
 audio crates. Tests: `src/` and `rust/bfe-server/tests/` (input corpus
 captured from the released decoder, rotation golden, inbound limits, 2005

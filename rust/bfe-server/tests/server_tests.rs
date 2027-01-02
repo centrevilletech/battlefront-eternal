@@ -4844,7 +4844,7 @@ fn five_stale_listings_play_the_2004_battle_the_server_names() {
         let info: Value = serde_json::from_slice(body).unwrap();
         let query = info["query"].as_str().unwrap();
         assert_eq!(Statements::read(body).game(query, None).unwrap().0, GameFamily::Swbf1, "{slug}");
-        let fingerprint = bfe_content_native::fingerprint::hash(&bfe_content::files::DirFiles::new(&content, bfe_family::GameFamily::Swbf1), query).unwrap();
+        let fingerprint = bfe_content_admission::fingerprint::hash(&bfe_content::files::DirFiles::new(&content, bfe_family::GameFamily::Swbf1), query).unwrap();
         let hello = serde_json::to_vec(&json!({"name": "Tester", "protocol": layout_contract::PROTOCOL, "profile": layout_contract::PROFILE,
             "simulation": layout_contract::SIMULATION, "content": fingerprint})).unwrap();
         let mut client = Endpoint::connect(&address.to_string(), Identity::generate().unwrap(), srv_id.inner.id, &hello).unwrap();

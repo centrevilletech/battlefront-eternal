@@ -2,7 +2,7 @@
 
 `bfeserver` (`rust/bfe-server`) is the standalone Rust dedicated server binary.
 It drives the authoritative simulation (`bfe-sim`), content loaders
-(`bfe-content` and `bfe-content-native`), and `BFE-UDP/1` transport
+(`bfe-content` and `bfe-content-admission`), and `BFE-UDP/1` transport
 (`bfe-transport`) in a single native binary.
 
 See [Dedicated server fair play](dedicated-fair-play.md) for private player
@@ -441,7 +441,7 @@ Thanks to Moreau / SERVEUR-FRANCE for the original tunnel patch and tests.
 ## Authoritative world host
 
 `NativeWorldHost` loads mission content through `bfe_content` and
-`bfe_content_native`, computes the canonical content fingerprint, builds the
+`bfe_content_admission`, computes the canonical content fingerprint, builds the
 `entity-registry` descriptor from `bfe_content::defs::Defs`, and steps
 `bfe_sim::abi::context::Context` at `60` Hz (`world_step_init`, `world_step`,
 `world_publish_into`, `run_operation_into`, `read_bank`, `players_*`). Each tick

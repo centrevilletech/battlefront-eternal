@@ -310,7 +310,7 @@ Planned as one protocol revision, released together for client and server:
 | Discovery | `rust/bfe-desktop/src/discover.rs`, `settings.rs`, `prepare.rs` | Per-family app ids, validators, game folders and preparation records |
 | Tools | `tools/zero_paths.py`, `tools/prepare.py`, `tools/extract.py`, `tools/zero_shell.py`, `tools/zero_sound.py`, `tools/zero_language.py` | Family root and profile; 2005 readers for worlds with layers, lights, cloth, combos, HUD definitions, per-class side archives, animations, sound, loading art |
 | Script runtime | new `rust/bfe-script` | Loader, interpreter, libraries, host interface, recording host for preparation |
-| Content | `rust/content`, `rust/bfe-content-native` | Family root; mission model with mode and per-family eras; fingerprint rule; per-unit animation sets |
+| Content | `rust/content`, `rust/bfe-content-admission`, `rust/bfe-content-native` | Family root; mission model with mode and per-family eras; fingerprint rule; per-unit animation sets |
 | Rules | `rust/sim/src/battle/` | A rules trait; Conquest behind it unchanged; scripted host; team deathmatch and Space Assault natives |
 | Movement and combat | `rust/sim/src/movement/`, `units/`, `combat/` | Family movement profile; energy; roll; melee combos from data, block and deflection; force powers as weapons |
 | Flight and space | `rust/sim/src/flight/`, `vehicles/` | Real space maps; hangar takeoff and landing; ship systems, shields and turrets as live objects; lock-on |

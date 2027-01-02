@@ -373,7 +373,7 @@ pub fn declared_mods(config: &ServerConfig, mods: &[bfe_content::mods::ModRecord
 /// For each of a server's mods, by id, the missions of its rotation it plays alike without it.
 type SamePlay = BTreeMap<String, Vec<String>>;
 
-/// [`bfe_content_native::mod_play::server_same_play`] for a server's 2005 mods, measured once
+/// [`bfe_content_admission::mod_play::server_same_play`] for a server's 2005 mods, measured once
 /// for each library, set of prepared mods, choices and rotation, and kept: the first reply
 /// (made as the server starts) measures, later ones read it.
 fn rotation_same_play(
@@ -396,7 +396,7 @@ fn rotation_same_play(
     if let Some(known) = measured.get(&key) {
         return known.clone();
     }
-    let play = bfe_content_native::mod_play::server_same_play(dir, &library, mods, options, rotation).unwrap_or_default();
+    let play = bfe_content_admission::mod_play::server_same_play(dir, &library, mods, options, rotation).unwrap_or_default();
     if measured.len() >= 8 {
         measured.clear();
     }

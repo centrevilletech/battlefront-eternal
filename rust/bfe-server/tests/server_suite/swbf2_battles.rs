@@ -538,7 +538,7 @@ fn explicit_rotation_and_direct_host_require_an_online_prepared_chain() {
 #[test]
 fn a_scripted_battle_runs_the_mission_its_digest_covers() {
     use bfe_content::files::DirFiles;
-    use bfe_content_native::fingerprint::hash_for_family;
+    use bfe_content_admission::fingerprint::hash_for_family;
     use bfe_family::{Availability, Gate, GameFamily};
     use std::sync::atomic::{AtomicBool, Ordering};
     static SHUT: AtomicBool = AtomicBool::new(false);
@@ -1076,7 +1076,7 @@ fn a_roll_clip_of_another_length_changes_the_digest_the_peers_compare() {
         let root = temp_dir("roll-clip");
         common::invented_battle_rolling(&root, frames, true);
         let host = NativeWorldHost::load_for(&root, query, 1, GameFamily::Swbf2, OPEN).unwrap();
-        let hello = bfe_content_native::fingerprint::hash_for_family(&DirFiles::from_resolved_root(&root, GameFamily::Swbf2), GameFamily::Swbf2, query).unwrap();
+        let hello = bfe_content_admission::fingerprint::hash_for_family(&DirFiles::from_resolved_root(&root, GameFamily::Swbf2), GameFamily::Swbf2, query).unwrap();
         assert_eq!(hello, host.fingerprint, "the client's digest of the same content is the server's");
         let rolls: Vec<_> = host.swbf2_classes().iter().map(|(class, t)| (class.clone(), t.roll_frames)).collect();
         assert_eq!(rolls, [("blue_trooper".to_string(), frames as u32), ("gold_scout".to_string(), frames as u32)]);
@@ -1111,7 +1111,7 @@ fn a_jet_class_takes_its_jetpack_and_acceleration_from_the_content_the_digest_co
         }
         fs::write(&units, serde_json::to_vec(&doc).unwrap()).unwrap();
         let mut host = NativeWorldHost::load_for(&root, query, 1, GameFamily::Swbf2, OPEN).unwrap();
-        let hello = bfe_content_native::fingerprint::hash_for_family(&DirFiles::from_resolved_root(&root, GameFamily::Swbf2), GameFamily::Swbf2, query).unwrap();
+        let hello = bfe_content_admission::fingerprint::hash_for_family(&DirFiles::from_resolved_root(&root, GameFamily::Swbf2), GameFamily::Swbf2, query).unwrap();
         assert_eq!(hello, host.fingerprint, "the client's digest of the same content is the server's");
         let classes = host.swbf2_classes().to_vec();
         assert_eq!((classes[0].0.as_str(), classes[1].0.as_str()), ("blue_trooper", "gold_scout"));
@@ -1320,7 +1320,7 @@ fn a_2005_match_end_to_end_with_a_rotation_to_2004_and_back() {
         let query = info["query"].as_str().unwrap().to_string();
         assert_eq!(Statements::read(&body).family(&query, None).unwrap(), (GameFamily::Swbf2, true), "{info}");
         let content_query = bfe_family::swbf2::content_query(&query, "yard").unwrap();
-        let digest = bfe_content_native::fingerprint::hash_for_family(&DirFiles::from_resolved_root(GameFamily::Swbf2.content_dir(&root), GameFamily::Swbf2), GameFamily::Swbf2,
+        let digest = bfe_content_admission::fingerprint::hash_for_family(&DirFiles::from_resolved_root(GameFamily::Swbf2.content_dir(&root), GameFamily::Swbf2), GameFamily::Swbf2,
             &content_query).unwrap();
         assert_eq!(info["fingerprint"], digest.as_str(), "the server advertises the digest the client computes");
         let token = bfe_content::mission::Query::parse(&query).get("match").to_string();
@@ -1372,7 +1372,7 @@ fn a_2005_match_end_to_end_with_a_rotation_to_2004_and_back() {
     assert!(query.contains(second_token) && query.contains("map=nab2"), "{info}");
     assert_eq!(Statements::read(&body).game(&query, None).unwrap().0, GameFamily::Swbf1);
     // The released hello for the 2004 battle, with the released digest.
-    let released = bfe_content_native::fingerprint::hash(&DirFiles::new(&root, GameFamily::Swbf1), &query).unwrap();
+    let released = bfe_content_admission::fingerprint::hash(&DirFiles::new(&root, GameFamily::Swbf1), &query).unwrap();
     let hello_2004 = serde_json::to_vec(&json!({"name": "Tester", "protocol": contract::PROTOCOL, "profile": contract::PROFILE,
         "simulation": contract::SIMULATION, "content": released})).unwrap();
     let seen = join(address, identity.inner.id, &hello_2004, 5, |_, _| None, bfe_sim::wire::PositionBounds::LEGACY);

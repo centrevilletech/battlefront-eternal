@@ -246,7 +246,7 @@ where a released function exists, it stays as it is, and the 2005 behaviour
 is a new function beside it, chosen by `GameFamily`
 (`rust/bfe-family`). For example, `Battle::load_for_family`
 (`rust/content/src/battle.rs`) and `fingerprint::hash_for_family`
-(`rust/bfe-content-native/src/fingerprint.rs`) call the released
+(`rust/bfe-content-admission/src/fingerprint.rs`) call the released
 `Battle::load` and `hash` unchanged for `swbf1` and take a separate path for
 `swbf2`. 2004 prepared data stays where released builds keep it; 2005 data
 lives in its own `swbf2/.content` folder ([battlefront-ii.md](battlefront-ii.md),

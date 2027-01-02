@@ -61,6 +61,7 @@
   "bfe-client-core lib bfe_client_core [played]": 4.1,
   "bfe-client-core lib bfe_client_core [poor_link]": 72.9,
   "bfe-client-core lib bfe_client_core [rest]": 37.8,
+  "bfe-content-admission lib bfe_content_admission": 0.8,
   "bfe-content-native lib bfe_content_native": 1.1,
   "bfe-content-native test character_rigs": 2.5,
   "bfe-content-native test content_suite": 2.1,
