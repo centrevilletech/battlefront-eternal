@@ -219,6 +219,17 @@ impl Swbf2Melee {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn reset_for_new_session(&mut self) {
+        self.state = ComboState::new(&self.machine);
+        self.buttons = LifeButtons::default();
+        self.swing_turn = 0.0;
+        self.turn_factor = self.machine.active_turn_factor(&self.state);
+        self.reconciled_summary_tick = 0.0;
+        self.ring.fill(None);
+        self.clock.reset();
+    }
+
     pub(crate) fn predicted(&self) -> PredictedMelee {
         PredictedMelee {
             state: self.state.state.0,

@@ -615,7 +615,11 @@ fn play_traced(cell: &Cell, tuning: Tuning, m: &ComboMachine, trace: bool) -> Ou
     let way_run = build_way(cell, &auth.history, &mut way);
     let mut scratch = FrameScratch::default();
     let mut pending = Vec::new();
-    play_with(cell, &auth, &way_run, tuning, m, world, &mut collision, &mut scratch, &mut pending, trace)
+    let mut pred = ClientPrediction::default();
+    pred.configure_actor_for_family(&[0.0], GameFamily::Swbf2).unwrap();
+    pred.configure_swbf2(tuning).unwrap();
+    pred.configure_swbf2_melee(Some(m.clone()));
+    play_with(cell, &auth, &way_run, tuning, m, world, &mut collision, &mut pred, &mut scratch, &mut pending, trace)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -627,16 +631,14 @@ fn play_with(
     m: &ComboMachine,
     world: u32,
     collision: &mut collision::State,
+    pred: &mut ClientPrediction,
     scratch: &mut FrameScratch,
     pending: &mut Vec<(usize, Controls)>,
     trace: bool,
 ) -> Outcome {
     let (client, inputs, history) = (&auth.client, &auth.inputs, &auth.history);
     let mut outcome = Outcome { breaches: auth.breaches.clone(), ..Outcome::default() };
-    let mut pred = ClientPrediction::default();
-    pred.configure_actor_for_family(&[0.0], GameFamily::Swbf2).unwrap();
-    pred.configure_swbf2(tuning).unwrap();
-    pred.configure_swbf2_melee(Some(m.clone()));
+    pred.reset_swbf2_melee_session(tuning);
     let max_burst = cell.bursts.iter().map(|&(from, end)| end.saturating_sub(from)).max().unwrap_or(0);
     // The newest tick whose server state his reconciled corrections have told him: the correction's own tick with the
     // record, the display's (no later than the correction) without it. A late input's window lasts until it reaches
@@ -656,7 +658,7 @@ fn play_with(
         let held = Controls { block: inputs[a].block, melee_held: inputs[a].melee_held, sprint: inputs[a].sprint, hold_to_block: cell.hold, ..Controls::default() };
         let own = cell.record.then(|| way_run.records[a]).flatten().map(|record| (a as f64, record));
         let melee = Swbf2MeleeAuthority { summary_tick: s.map_or(0.0, |s| s as f64), melee: s.map(|s| history[s].pose), own, choked: false, saber_locked: false };
-        frame(scratch, &mut pred, collision, world, &history[a], a, to, held, pending, melee, cell.jumps);
+        frame(scratch, pred, collision, world, &history[a], a, to, held, pending, melee, cell.jumps);
         let drawn = pred.swbf2_melee().unwrap().state;
         let server = history[to].pose.state;
         let late = |known: usize| cell.bursts.iter().any(|&(from, end)| to >= from && known < end);
@@ -1418,12 +1420,16 @@ fn play_all(cells: &[Cell], tuning: Tuning, m: &ComboMachine, threads: usize) ->
             .map(|((part, auth_ids), way_ids)| {
                 scope.spawn(move || {
                     let (world, mut collision) = floor();
+                    let mut pred = ClientPrediction::default();
+                    pred.configure_actor_for_family(&[0.0], GameFamily::Swbf2).unwrap();
+                    pred.configure_swbf2(tuning).unwrap();
+                    pred.configure_swbf2_melee(Some(m.clone()));
                     let mut scratch = FrameScratch::default();
                     let mut pending = Vec::new();
                     part.iter()
                         .zip(auth_ids)
                         .zip(way_ids)
-                        .map(|((c, &aid), &wid)| play_with(c, &auths[aid], &ways[wid], tuning, m, world, &mut collision, &mut scratch, &mut pending, false))
+                        .map(|((c, &aid), &wid)| play_with(c, &auths[aid], &ways[wid], tuning, m, world, &mut collision, &mut pred, &mut scratch, &mut pending, false))
                         .collect::<Vec<_>>()
                 })
             })
