@@ -79,6 +79,7 @@ optional_crates=(
   bfe-video
   bfe-battle-ui
   bfe-desktop
+  bfe-content-admission
   bfe-server
   bfe-family
   bfe-storage

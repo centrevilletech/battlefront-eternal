@@ -7,6 +7,7 @@ publish = false
 description = "Prepared battle content and visual resource admission for native hosts"
 
 [dependencies]
+bfe-content-admission = { path = "../bfe-content-admission" }
 bfe-family = { path = "../bfe-family" }
 content = { path = "../content" }
 bfe-render = { path = "../bfe-render" }
@@ -20,8 +21,6 @@ sha2 = "0.10"
 
 three = { path = "../three" }
 jsrt = { path = "../jsrt" }
-# The world's generated setup and tick rows and its clock arithmetic, for
-# the cold setup a native host stamps (src/setup).
 sim = { path = "../sim" }
 # The energy pulse's sine, the same on every machine.
 v8math = { path = "../v8math" }

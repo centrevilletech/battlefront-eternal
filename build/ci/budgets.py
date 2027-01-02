@@ -8,7 +8,10 @@ ROOT = Path(__file__).resolve().parents[2]
 # Packages split out of another one. In the change that adds such a package, its
 # counts are added to the package it came from before comparing with the base, so
 # moving code keeps the same total allowance and no more.
-SPLITS = {"bfe-client-core": "bfe-client"}
+SPLITS = {
+    "bfe-client-core": "bfe-client",
+    "bfe-content-admission": "bfe-content-native",
+}
 
 
 def git(*args):

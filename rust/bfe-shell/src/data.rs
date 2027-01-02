@@ -1959,7 +1959,7 @@ pub fn load_shell_data_from_roots(
 }
 
 #[cfg(test)]
-#[path = "../../bfe-content-native/tests/common/mission.rs"]
+#[path = "../../bfe-content-admission/tests/common/mission.rs"]
 mod fixture;
 
 #[cfg(test)]

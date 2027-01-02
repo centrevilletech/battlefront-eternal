@@ -561,10 +561,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "bfe-content-admission"
+version = "0.1.0"
+dependencies = [
+ "bfe-family",
+ "content",
+ "jsrt",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sim",
+]
+
+[[package]]
 name = "bfe-content-native"
 version = "0.1.0"
 dependencies = [
  "basis-transcode",
+ "bfe-content-admission",
  "bfe-family",
  "bfe-pose",
  "bfe-presentation",

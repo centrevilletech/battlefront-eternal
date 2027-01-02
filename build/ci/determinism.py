@@ -30,7 +30,7 @@ import lints
 BUDGET = "build/ci/determinism-budget.json"
 CONFIG = "build/ci/determinism"
 WHOLE = ["sim", "content", "bfe-pose", "three", "jsrt", "v8math", "bfe-script", "bfe-wide",
-         "bfe-family", "bfe-content-native"]
+         "bfe-family", "bfe-content-admission", "bfe-content-native"]
 MODULES = {
     "bfe-presentation": ["network", "network_layout", "layout", "aim", "cameras::soldier",
                          "cameras::math", "ordnance"],
