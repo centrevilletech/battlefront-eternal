@@ -309,6 +309,39 @@ impl LightKit {
     }
 }
 
+/// Pre-loaded client content shared across read-only test runs for the same fixture.
+struct LoadedKit {
+    family: GameFamily,
+    content: bfe_content_native::BattleContent,
+    descriptor: serde_json::Value,
+    bounds: bfe_sim::wire::PositionBounds,
+}
+
+impl LoadedKit {
+    fn load(root: &std::path::Path, entry: &str, ai: &str, family: GameFamily) -> Self {
+        let query = bfe_server::config::query_for_rotation(entry, ai).unwrap();
+        let content = match family {
+            GameFamily::Swbf1 => {
+                let map = bfe_content::mission::Query::parse(&query);
+                let (mut loader, map) = bfe_content_native::loader::Loader::for_map(root, map.get("map"));
+                (loader.compressed, loader.max_texture_size) = (false, 4096);
+                loader.load_for_family(family, map, &query).unwrap()
+            }
+            GameFamily::Swbf2 => {
+                let bare_map = bfe_family::swbf2::Entry::parse_complete(entry).unwrap().map;
+                let content_query = bfe_family::swbf2::content_query(&query, &bare_map).unwrap();
+                let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+                let folder = family.content_dir(root);
+                crate::scene::Scene::online_content_swbf2(&folder, &bare_map, &content_query, textures, None).unwrap()
+            }
+        };
+        let defs = content.defs().unwrap();
+        let descriptor = crate::online::replicas::registry_descriptor(&defs.registry, family);
+        let bounds = bfe_sim::wire::bounds::for_battle(family, &content.content.battle.map_data).unwrap();
+        Self { family, content, descriptor, bounds }
+    }
+}
+
 /// An in-process authoritative battle and its connected clients, stepped
 /// tick by tick on a virtual clock (`now += 1000 / 60` ms).
 struct SteppedBattle {
@@ -386,6 +419,69 @@ impl SteppedBattle {
         if family == GameFamily::Swbf2 {
             let table = Table::of(if self.host.has_space() { WRITES_SPACE } else { WRITES });
             let plan = revisions::plan(&table, &Supports::of(supports)).unwrap();
+            receiver.network.borrow_mut().check_records(Box::new(Checks::new(plan.clone(), replay.swbf2_classes.clone())));
+            receiver.swbf2_plan = Some(plan);
+        }
+        let now = self.now;
+        let mut tape = self.taping.contains(id).then(Vec::new);
+        let registry = serde_json::to_vec(&self.host.registry_message()).unwrap();
+        receiver.message(true, &registry, now);
+        let welcome = self.host.add_player(id, id, false, auto_spawn, !auto_assign_teams).unwrap();
+        if let Some(plan) = &receiver.swbf2_plan {
+            self.host.set_plan(id, Some(plan.clone()));
+        }
+        let welcome = serde_json::to_vec(&self.host.welcome_message(&serde_json::json!({}), "server", &welcome)).unwrap();
+        receiver.message(true, &welcome, now);
+        if let Some(tape) = &mut tape {
+            tape.extend([(true, now, registry), (true, now, welcome)]);
+        }
+        self.host.handle_start(id, now);
+        assert_eq!(receiver.error(), None);
+        let sender = Box::new(Sender::with_inputs(&[], crate::input_family::WireInputs::new(family)));
+        self.clients.push(SteppedClient {
+            id: id.to_owned(),
+            receiver,
+            sender,
+            replay,
+            delay_ms,
+            rough,
+            states: 0,
+            to_client: VecDeque::new(),
+            to_server: VecDeque::new(),
+            up_ms: 0.,
+            up_batch_ms: 0.,
+            burst: None,
+            states_lost_until: 0.,
+            link: None,
+            tape,
+        });
+        self.clients.len() - 1
+    }
+
+    /// Joins a client using pre-loaded immutable content (`LoadedKit`) without reloading from disk.
+    fn join_loaded(
+        &mut self,
+        kit: &LoadedKit,
+        id: &str,
+        auto_spawn: bool,
+        auto_assign_teams: bool,
+        delay_ms: f64,
+        rough: bool,
+    ) -> usize {
+        use bfe_sim::wire::revisions::{self, Supports, Table, SUPPORTS, WRITES, WRITES_SPACE};
+        let family = kit.family;
+        let replay = Replay::new(&kit.content).unwrap();
+        let mut receiver = Box::new(Receiver::with_bounds(kit.descriptor.clone(), kit.bounds));
+        receiver.clock = crate::online::clock::Clock::online();
+        receiver.control_family = family;
+        if let Some(space) = &replay.space {
+            let meta = space.meta.clone();
+            receiver.space = Some(crate::local::space::History::new(meta.counts));
+            receiver.space_online = Some(Box::new(crate::online::space_receiver::OnlineSpace::new(meta, kit.bounds)));
+        }
+        if family == GameFamily::Swbf2 {
+            let table = Table::of(if self.host.has_space() { WRITES_SPACE } else { WRITES });
+            let plan = revisions::plan(&table, &Supports::of(SUPPORTS)).unwrap();
             receiver.network.borrow_mut().check_records(Box::new(Checks::new(plan.clone(), replay.swbf2_classes.clone())));
             receiver.swbf2_plan = Some(plan);
         }

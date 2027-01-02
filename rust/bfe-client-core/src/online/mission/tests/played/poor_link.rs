@@ -425,37 +425,67 @@ fn in_silence(plan: Plan, t: u32, after: u32) -> bool {
     plan.silent() && SILENCES.iter().any(|from| (*from..from + SILENCE + after).contains(&t))
 }
 
-/// Starts the test battle with one player whose connection has the usual delay. Returns the folder of its files too.
-fn begin(family: GameFamily, name: &str, weapon: Arm) -> (std::path::PathBuf, SteppedBattle) {
-    let dir = std::env::temp_dir().join(format!("bfe-client-poor-link-{}-{name}-{}", family.as_str(), std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let root = common::minimal_content_dir(&dir);
-    let content = family.content_dir(&root);
-    let entry = match family {
-        GameFamily::Swbf1 => {
-            let map = field_2004(&content);
-            format!("swbf1/{map}:rep:conquest")
-        }
-        GameFamily::Swbf2 => {
-            common::invented_mission(&content, &["cw"]);
-            common::replace_mission_script(&content, "cw", include_bytes!("../../../../../../../tests/fixtures/mission-scripts/vigil.luac"));
-            "swbf2/yard:cw:eli".to_owned()
-        }
-    };
-    arm(&content, weapon);
-    let mut battle = SteppedBattle::start(&root, &entry, "off");
+struct FixtureDir {
+    root: std::path::PathBuf,
+    entry: String,
+}
+
+fn fixture_slot(family: GameFamily, weapon: Arm) -> usize {
+    usize::from(family == GameFamily::Swbf2) * 5 + weapon as usize
+}
+
+fn fixture(family: GameFamily, weapon: Arm) -> &'static FixtureDir {
+    static FIXTURES: [std::sync::OnceLock<FixtureDir>; 10] = [const { std::sync::OnceLock::new() }; 10];
+    FIXTURES[fixture_slot(family, weapon)].get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!(
+            "bfe-client-poor-link-{}-{weapon:?}-{}",
+            family.as_str(),
+            std::process::id(),
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = common::minimal_content_dir(&dir);
+        let content = family.content_dir(&root);
+        let entry = match family {
+            GameFamily::Swbf1 => {
+                let map = field_2004(&content);
+                format!("swbf1/{map}:rep:conquest")
+            }
+            GameFamily::Swbf2 => {
+                common::invented_mission(&content, &["cw"]);
+                common::replace_mission_script(&content, "cw", include_bytes!("../../../../../../../tests/fixtures/mission-scripts/vigil.luac"));
+                "swbf2/yard:cw:eli".to_owned()
+            }
+        };
+        arm(&content, weapon);
+        FixtureDir { root, entry }
+    })
+}
+
+/// Starts the test battle with one player whose connection has the usual delay.
+fn begin(family: GameFamily, weapon: Arm) -> SteppedBattle {
+    thread_local! {
+        static KITS: std::cell::RefCell<[Option<LoadedKit>; 10]> = const { std::cell::RefCell::new([const { None }; 10]) };
+    }
+    let fixture = fixture(family, weapon);
+    let mut battle = SteppedBattle::start(&fixture.root, &fixture.entry, "off");
     if !battle.host.world_admitted {
-        println!("\ntest poor-link {} refused: {}", family.as_str(), refusal(&content, entry.trim_start_matches("swbf1/").split(':').next().unwrap()));
+        let content = family.content_dir(&fixture.root);
+        println!("\ntest poor-link {} refused: {}", family.as_str(), refusal(&content, fixture.entry.trim_start_matches("swbf1/").split(':').next().unwrap()));
         panic!("the server did not take the battle in");
     }
-    battle.join(&root, &entry, "off", "one", true, true, WAY * TICK_MS, false);
+    let slot = fixture_slot(family, weapon);
+    KITS.with(|kits| {
+        let mut kits = kits.borrow_mut();
+        let kit = kits[slot].get_or_insert_with(|| LoadedKit::load(&fixture.root, &fixture.entry, "off", family));
+        battle.join_loaded(kit, "one", true, true, WAY * TICK_MS, false);
+    });
     battle.clients[0].up_ms = WAY * TICK_MS;
-    (dir, battle)
+    battle
 }
 
 /// `measured`: uses the round trip a real connection measures and silences of `SHORTER`, and stops after the second.
 fn play(family: GameFamily, plan: Plan, measured: bool) -> Counted {
-    let (dir, mut battle) = begin(family, &format!("{plan:?}-{measured}"), Arm::Automatic);
+    let mut battle = begin(family, Arm::Automatic);
     let mut link = Link::new(plan);
     link.ends = measured.then(|| Box::new(Ends::new(battle.now)));
     battle.clients[0].link = Some(link);
@@ -612,7 +642,6 @@ fn play(family: GameFamily, plan: Plan, measured: bool) -> Counted {
         out.around.1 = fired.iter().filter(|round| near(round.0)).map(|round| round.0 - first).collect();
     }
     drop(battle);
-    let _ = std::fs::remove_dir_all(&dir);
     out
 }
 
@@ -728,8 +757,8 @@ struct Lone {
 }
 
 /// Plays `run` ticks on a link whose round trip a real connection measures, with one gap in it, from tick `gap.0` to `gap.1` of play, in which he does what `script` says.
-fn lone(family: GameFamily, name: &str, weapon: Arm, plan: Plan, gap: (u32, u32), run: u32, script: impl Fn(u32) -> ClientCommand) -> Lone {
-    let (dir, mut battle) = begin(family, name, weapon);
+fn lone(family: GameFamily, weapon: Arm, plan: Plan, gap: (u32, u32), run: u32, script: impl Fn(u32) -> ClientCommand) -> Lone {
+    let mut battle = begin(family, weapon);
     battle.clients[0].link = Some(Link { ends: Some(Box::new(Ends::new(battle.now))), ..Link::new(plan) });
     let mut out = Lone { fired: Vec::new(), shown: Vec::new(), pack: Vec::new(), pulls: Vec::new(), apart: 0. };
     let mut panel = Plain::default();
@@ -783,7 +812,6 @@ fn lone(family: GameFamily, name: &str, weapon: Arm, plan: Plan, gap: (u32, u32)
     let first = first.expect("he stands in the battle");
     out.apart = (first + run - 30..first + run - 10).map(|tick| metres(shown[&tick], stood[&tick])).fold(0., f64::max);
     drop(battle);
-    let _ = std::fs::remove_dir_all(&dir);
     out
 }
 
@@ -793,7 +821,7 @@ const GAP: (u32, u32) = (230, 320);
 /// Holds the trigger of `weapon` over the given ticks and counts what the server did.
 fn holds(family: GameFamily, weapon: Arm, plan: Plan, holds: &'static [(u32, u32)]) -> Lone {
     let (held, press) = if weapon.second() { (ClientHeld::Secondary, ClientAction::FireSecondary) } else { (ClientHeld::Primary, ClientAction::FirePrimary) };
-    let seen = lone(family, &format!("{weapon:?}-{plan:?}-{}", holds[holds.len() - 1].0), weapon, plan, GAP, 560, |t| {
+    let seen = lone(family, weapon, plan, GAP, 560, |t| {
         let mut c = ClientCommand::default();
         if holds.iter().any(|(from, to)| (*from..*to).contains(&t)) { c.held = 1 << held as u8; }
         if holds.iter().any(|(from, _)| *from == t) {
@@ -892,7 +920,7 @@ fn gaps(family: GameFamily, plan: Plan, rows: &[(u32, f64, f64)]) {
     for &(gap, peak, total) in rows {
         let end = 200 + gap;
         let run = |t: u32| ClientCommand { held: if t < end + 100 { 1 << ClientHeld::Forward as u8 } else { 0 }, ..Default::default() };
-        let seen = lone(family, &format!("gap-{plan:?}-{gap}"), Arm::Automatic, plan, (200, end), end + 130, run);
+        let seen = lone(family, Arm::Automatic, plan, (200, end), end + 130, run);
         let (most, sum) = seen.pulls.iter().fold((0f64, 0f64), |(most, sum), (_, metres)| (most.max(*metres), sum + metres));
         println!("\ntest poor-link {} {plan:?} gap of {gap} ticks: {} corrections, largest {most:.2} of {peak:.2} m, together {sum:.2} of {total:.2} m, {:.3} m apart at the end",
             family.as_str(), seen.pulls.len(), seen.apart);
@@ -909,7 +937,7 @@ const LENGTHS: [u32; 10] = [15, 20, 25, 30, 35, 45, 60, 90, 120, 180];
 /// goes on by in one. However long the silence and however few his pictures, none moves him far: what it makes up and how far
 /// it pulls him back are eased.
 fn drawn(family: GameFamily, plan: Plan, picture: u32) {
-    let (dir, mut battle) = begin(family, &format!("drawn-{plan:?}-{picture}"), Arm::Automatic);
+    let mut battle = begin(family, Arm::Automatic);
     battle.clients[0].link = Some(Link { ends: Some(Box::new(Ends::new(battle.now))), ..Link::new(plan) });
     let run = ClientCommand { held: 1 << ClientHeld::Forward as u32, ..Default::default() };
     for _ in 0..3000 {
@@ -962,7 +990,6 @@ fn drawn(family: GameFamily, plan: Plan, picture: u32) {
         out.push((worst.0, skip));
     }
     drop(battle);
-    let _ = std::fs::remove_dir_all(&dir);
     let most = if picture > 2 { 1.1 } else { 0.5 };
     assert!(out.iter().all(|(metres, _)| *metres <= most),
         "{plan:?}, a picture every {picture}: {out:.2?} m beyond his run and ticks beyond its time, silences of {LENGTHS:?} ticks, at most {most:.2} m");
@@ -1117,7 +1144,7 @@ fn a_2005_runner_is_drawn_through_not_hearing_the_server_at_15_pictures() { draw
 // A client wakes with old packets still queued. An acknowledgement can give
 // it the current server tick before its own position arrives.
 fn resume_before_position(family: GameFamily, pause: u32) {
-    let (dir, mut battle) = begin(family, "before-position", Arm::Automatic);
+    let mut battle = begin(family, Arm::Automatic);
     for _ in 0..300 {
         battle.step(|_, _| Default::default());
         let player = &mut battle.clients[0];
@@ -1152,7 +1179,6 @@ fn resume_before_position(family: GameFamily, pause: u32) {
     let player = &battle.clients[0];
     let caught_up = player.replay.predicted_tick() >= player.receiver.latest && player.receiver.own.tick >= player.receiver.latest - 3.;
     drop(battle);
-    let _ = std::fs::remove_dir_all(dir);
     println!("{family:?} pause {pause} ticks, position behind by {behind} ticks, largest step {moved:.3} m");
     assert!(caught_up, "the soldier must resume prediction");
     assert!(behind >= f64::from(pause), "fresh timing must arrive before the soldier: {behind}");
@@ -1173,7 +1199,7 @@ fn a_2005_timing_update_does_not_run_an_old_body_into_the_future() {
 fn stands_still(family: GameFamily) {
     const STALL: (u32, u32) = (120, 240);
     for from in [STALL.0 + 60, STALL.1 + 30, STALL.1 + 60] {
-        let (dir, mut battle) = begin(family, &format!("stands-still-{from}"), Arm::Automatic);
+        let mut battle = begin(family, Arm::Automatic);
         let (mut begun, mut before) = (None::<u32>, None::<Truth>);
         let (mut fired, mut shown) = (Vec::new(), Vec::new());
         for step in 0..4000 {
@@ -1198,7 +1224,6 @@ fn stands_still(family: GameFamily) {
         }
         let end = battle.host.tick;
         drop(battle);
-        let _ = std::fs::remove_dir_all(&dir);
         fired.retain(|tick| *tick + ROUND_TRIP < end);
         println!("\ntest poor-link {} the server stood still, pressed at {from}: fired {fired:?} shown {shown:?}", family.as_str());
         assert!(fired.len() > 5, "{family:?}, pressed at {from}: fired at {fired:?}");
