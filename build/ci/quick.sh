@@ -2,7 +2,7 @@
 # A short, partial check before pushing a branch: the checks that need no full build, and the tests
 # of the crates the branch changes. Pull request CI then runs the rest.
 #
-#   bash build/ci/quick.sh [--parallel] [BASE]
+#   bash build/ci/quick.sh [--parallel] [--all-budgets] [BASE]
 #
 # BASE is the commit to compare with (default: where the branch left origin/main). Runs:
 #   - the repository policy (game files, the unsafe and 64-bit budget, the released battle table),
@@ -10,8 +10,9 @@
 #   - the generated Rust files against their generators (cargo xtask check)
 #   - Clippy with -D warnings on the changed crates of the strict list in build/ci/linux.sh, and
 #     the simulation's floating-point lint when sim changed
-#   - the Clippy budget and the determinism budget, over the crates that build with a changed
-#     crate (build/ci/quick_select.py), or all of theirs when a budget or its tools changed
+#   - the Clippy budget and the determinism budget of the edited crates; --all-budgets measures
+#     every crate that builds with a changed crate (build/ci/quick_select.py), as CI does, and a
+#     change to a budget or its tools measures all of them. It names the budgets left to CI.
 #   - the tests of the changed crates and of the crates that read a changed file
 #     (build/ci/quick_select.py INPUTS), and the release tests of bfe-script; a change to the menus
 #     or a language runs the layout tests and the client's translation tests, and fails if they
@@ -25,11 +26,15 @@
 # the whole of CI's Linux tests, not a quick check.
 set -euo pipefail
 
-parallel=0
-if [[ "${1:-}" == --parallel ]]; then
-  parallel=1
+parallel=0 all_budgets=()
+while [[ "${1:-}" == --* ]]; do
+  case "$1" in
+    --parallel) parallel=1 ;;
+    --all-budgets) all_budgets=(--all-budgets) ;;
+    *) echo "error: unknown option $1 (--parallel, --all-budgets)" >&2; exit 2 ;;
+  esac
   shift
-fi
+done
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${repo_root}"
@@ -114,7 +119,8 @@ selection="$(
     git diff --no-renames --name-only -z "${base}" HEAD &&
     git diff --no-renames --name-only -z HEAD &&
     git ls-files -z --others --exclude-standard
-  } | python3 build/ci/quick_select.py --null --strict "$(echo ${strict})" --budgeted "$(echo ${pre_hygiene})"
+  } | python3 build/ci/quick_select.py --null --strict "$(echo ${strict})" --budgeted "$(echo ${pre_hygiene})" \
+    ${all_budgets[@]+"${all_budgets[@]}"}
 )"
 if [[ "${selection}" == unchanged ]]; then
   echo "nothing changed against ${base}: the quick check tests what a branch changes, so run it after an edit"
@@ -126,6 +132,7 @@ if [[ -z "${selection}" ]]; then
 fi
 
 test_crates=() features=() required=() strict_crates=() budget_crates=() determinism_crates=()
+budget_ci=() determinism_ci=()
 all_crates=0 whole="" translation_alone=0 python_changed=0 policy_tests=1
 while read -r key values; do
   words=()
@@ -140,6 +147,8 @@ while read -r key values; do
     strict) strict_crates=(${words[@]+"${words[@]}"}) ;;
     clippy-budget) budget_crates=(${words[@]+"${words[@]}"}) ;;
     determinism) determinism_crates=(${words[@]+"${words[@]}"}) ;;
+    clippy-budget-ci) budget_ci=(${words[@]+"${words[@]}"}) ;;
+    determinism-ci) determinism_ci=(${words[@]+"${words[@]}"}) ;;
     python) python_changed="${values}" ;;
     policy-tests) policy_tests="${values}" ;;
   esac
@@ -177,7 +186,7 @@ budgets() {
     # shellcheck disable=SC2086
     python3 build/ci/clippy_budget.py --base "${base}" --strict "$(echo ${strict})" "${only[@]}" ${pre_hygiene}
   else
-    echo "==> Clippy budget: no budgeted crate builds with a changed crate"
+    echo "==> Clippy budget: no edited crate is in it"
   fi
   if [[ "${#determinism_crates[@]}" -gt 0 ]]; then
     echo "==> Determinism budget (build/ci/determinism-budget.json): ${determinism_crates[*]}"
@@ -185,7 +194,11 @@ budgets() {
     for crate in "${determinism_crates[@]}"; do only+=(--only "${crate}"); done
     python3 build/ci/determinism.py --base "${base}" "${only[@]}"
   else
-    echo "==> Determinism budget: no crate of it builds with a changed crate"
+    echo "==> Determinism budget: no edited crate is in it"
+  fi
+  if [[ "${#budget_ci[@]}" -gt 0 || "${#determinism_ci[@]}" -gt 0 ]]; then
+    echo "==> Left to CI, which measures every crate that builds with a changed one (or run with --all-budgets):"
+    echo "    Clippy budget: ${budget_ci[*]:-none}; determinism budget: ${determinism_ci[*]:-none}"
   fi
 }
 
@@ -276,7 +289,9 @@ cat <<EOF
 ==> The quick check's steps passed in $((SECONDS - started)) s. It is a partial check; pull request CI
 runs the rest:
   - the tests of the crates this branch does not change (a change can break a crate that uses it)
-  - Clippy -D warnings on unchanged strict crates, and the budgets of the crates no change builds with
+  - Clippy -D warnings on unchanged strict crates, and the budgets of the crates not measured here${budget_ci[*]:+
+    (Clippy budget: ${budget_ci[*]})}${determinism_ci[*]:+
+    (determinism budget: ${determinism_ci[*]})}
   - the audio null-device test, the server's start and the test gate check (build/ci/linux.sh)
   - the Python tests when no Python file changed
   - Linux arm64, Windows (the crates, and the preparation tools with the installer's Python),

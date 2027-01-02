@@ -20,14 +20,19 @@ Prints one line per item, the key first:
   require NAMES    tests that must have run: layout, translation
   translation 0|1  run the client's translation test on its own (bfe-client is not tested)
   strict CRATES    the changed crates of the strict Clippy list
-  clippy-budget CRATES   the budgeted crates a change can affect, or all of them
-  determinism CRATES     the determinism budget's crates a change can affect, or all of them
+  clippy-budget CRATES   the budgeted crates to measure: the edited ones, or with --all-budgets
+                         every one a change can affect
+  determinism CRATES     the same for the determinism budget
+  clippy-budget-ci CRATES, determinism-ci CRATES
+                         the affected crates left to CI
   python 0|1       a Python file changed
   policy-tests 0|1 a file the policy's own tests read changed (build/, .github/ or a toolchain pin)
 
 A crate's lint counts depend only on its own sources, the workspace crates it builds with and
 inputs that make "all" true, so the budgets measure only the crates that build with a changed
-crate; they measure every crate when the budget tools, budgets or lint settings change.
+crate; they measure every crate when the budget tools, budgets or lint settings change. The quick
+check measures only the edited crates unless asked for all (a budgeted crate takes minutes to
+build for the count), and names the ones it leaves to CI, which measures all of them.
 """
 import argparse
 import json
@@ -230,20 +235,19 @@ def shown(path):
     return json.dumps(text, ensure_ascii=False)
 
 
-def select(paths, crates, strict, budgeted):
+def select(paths, crates, strict, budgeted, all_budgets=False):
     whole = next((p for p in paths if starts(p, WHOLE_WORKSPACE)), None)
     # changed: the crates whose sources changed, for Clippy and the budgets; readers: the crates
     # whose tests read a changed file from outside their folder.
     changed, readers, translation = set(), set(), False
     for path in paths:
-        if whole is None:
-            owned = owners(path, crates)
-            if owned is None:
-                whole = path
-                continue
-            changed |= owned[0]
-            readers |= owned[1]
-            translation |= owned[2]
+        owned = None if starts(path, WHOLE_WORKSPACE) else owners(path, crates)
+        if owned is None:
+            whole = whole or path
+            continue
+        changed |= owned[0]
+        readers |= owned[1]
+        translation |= owned[2]
     everything = whole is not None
     tests = set(crates) if everything else changed | readers
     # The generator's tests are in sim: both run, as in CI.
@@ -258,6 +262,8 @@ def select(paths, crates, strict, budgeted):
     # Nothing to measure without a Rust change.
     if not changed and not tools:
         clippy_owners, lib_owners = [], []
+    # By default only the edited crates, unless the budgets themselves changed: CI measures the rest.
+    measured = set(clippy_owners + lib_owners) if all_budgets or (tools and not everything) else changed
     return {
         "all": ["1" if everything else "0"],
         "whole": [shown(whole)] if everything else [],
@@ -266,8 +272,10 @@ def select(paths, crates, strict, budgeted):
         "require": require,
         "translation": ["1" if translation and "bfe-client" not in tests else "0"],
         "strict": sorted(c for c in changed if c in strict) if not everything else sorted(strict),
-        "clippy-budget": sorted(clippy_owners),
-        "determinism": sorted(lib_owners),
+        "clippy-budget": sorted(c for c in clippy_owners if c in measured),
+        "determinism": sorted(c for c in lib_owners if c in measured),
+        "clippy-budget-ci": sorted(c for c in clippy_owners if c not in measured),
+        "determinism-ci": sorted(c for c in lib_owners if c not in measured),
         "python": ["1" if any(path.endswith(".py") for path in paths) else "0"],
         "policy-tests": ["1" if any(path.startswith(POLICY_TEST_INPUTS) for path in paths) else "0"],
     }
@@ -279,6 +287,8 @@ def main(argv=None):
     parser.add_argument("--budgeted", default="", help="the Clippy budget's crates, space separated")
     parser.add_argument("--metadata", type=Path, help="cargo metadata output (default: run cargo metadata)")
     parser.add_argument("--null", action="store_true", help="read NUL-separated Git paths")
+    parser.add_argument("--all-budgets", action="store_true",
+                        help="measure every budgeted crate a change can affect, not only the edited ones")
     options = parser.parse_args(argv)
     if options.null:
         paths = [p.decode("utf-8", errors="surrogateescape") for p in sys.stdin.buffer.read().split(b"\0") if p]
@@ -295,7 +305,7 @@ def main(argv=None):
              "--format-version", "1"], cwd=ROOT))
     crates = workspace(metadata)
     strict = [c for c in options.strict.split() if c in crates]
-    result = select(paths, crates, strict, options.budgeted.split())
+    result = select(paths, crates, strict, options.budgeted.split(), options.all_budgets)
     for key, values in result.items():
         print(key, *values)
     return 0

@@ -43,9 +43,9 @@ METADATA = {"packages": [
 METADATA["workspace_members"] = [p["id"] for p in METADATA["packages"]]
 
 
-def select(*paths):
+def select(*paths, all_budgets=True):
     crates = quick_select.workspace(METADATA)
-    return quick_select.select(list(paths), crates, [c for c in STRICT if c in crates], BUDGETED)
+    return quick_select.select(list(paths), crates, [c for c in STRICT if c in crates], BUDGETED, all_budgets)
 
 
 class SelectTest(unittest.TestCase):
@@ -56,6 +56,21 @@ class SelectTest(unittest.TestCase):
         # sim links it, the renderer and the client through sim; the client's tests use it too.
         self.assertEqual(chosen["clippy-budget"], ["bfe-client", "bfe-render", "sim"])
         self.assertEqual(chosen["determinism"], ["bfe-wide", "sim"])
+
+    def test_by_default_only_the_edited_crates_are_measured_and_the_rest_named(self):
+        chosen = select("rust/bfe-wide/src/lib.rs", all_budgets=False)
+        self.assertEqual((chosen["clippy-budget"], chosen["determinism"]), ([], ["bfe-wide"]))
+        self.assertEqual(chosen["clippy-budget-ci"], ["bfe-client", "bfe-render", "sim"])
+        self.assertEqual(chosen["determinism-ci"], ["sim"])
+        chosen = select("rust/sim/src/lib.rs", all_budgets=False)
+        self.assertEqual((chosen["clippy-budget"], chosen["clippy-budget-ci"]), (["sim"], ["bfe-client", "bfe-render"]))
+        # A budget's own change measures every crate; a manifest, only the edited ones.
+        chosen = select("build/ci/clippy-budget.json", all_budgets=False)
+        self.assertEqual((chosen["clippy-budget"], chosen["clippy-budget-ci"]), (sorted(BUDGETED), []))
+        chosen = select("rust/Cargo.lock", "rust/bfe-render/src/lib.rs", all_budgets=False)
+        self.assertEqual((chosen["clippy-budget"], chosen["determinism"]), (["bfe-render"], []))
+        self.assertEqual(len(chosen["clippy-budget-ci"]) + 1, len(BUDGETED))
+        self.assertEqual(chosen["determinism-ci"], sorted(quick_select.DETERMINISM))
 
     def test_a_dev_dependency_counts_for_clippy_not_for_the_libraries(self):
         chosen = select("rust/bfe-ui-test-support/src/lib.rs")
@@ -230,9 +245,11 @@ class QuickShTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         order = [call.split()[0] for call in calls if not call.startswith("cargo clippy --version")]
         self.assertEqual(order[:2], ["policy.sh", "check-generated.sh"])
-        self.assertLess(order.index("clippy_budget.py"), order.index("run-tests.py"))
-        clippy = [c for c in calls if c.startswith("clippy_budget.py")][0]
-        self.assertIn("--only bfe-client --only bfe-render --only sim", clippy)
+        # bfe-wide is in no Clippy budget: the crates built with it are left to CI, and named.
+        self.assertNotIn("clippy_budget.py", order)
+        self.assertLess(order.index("determinism.py"), order.index("run-tests.py"))
+        self.assertIn("Clippy budget: bfe-client bfe-render sim; determinism budget: sim", result.stdout)
+        self.assertIn("(Clippy budget: bfe-client bfe-render sim)", result.stdout)
         self.assertIn("cargo clippy --manifest-path rust/Cargo.toml --locked --all-targets --no-deps -p bfe-wide",
                       "\n".join(calls))
         tests = [c for c in calls if c.startswith("run-tests.py")][0]
@@ -246,13 +263,20 @@ class QuickShTest(unittest.TestCase):
         self.assertIn("==> Budgets (at ", result.stdout)
         self.assertIn("policy.sh 0", calls)
 
+    def test_all_budgets_measures_every_crate_built_with_the_change(self):
+        result, calls = self.run_quick("--all-budgets")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        clippy = [c for c in calls if c.startswith("clippy_budget.py")][0]
+        self.assertIn("--only bfe-client --only bfe-render --only sim", clippy)
+        self.assertNotIn("Left to CI", result.stdout)
+
     def test_a_change_to_the_ci_scripts_runs_the_policy_checks_own_tests(self):
         result, calls = self.run_quick(change="build/ci/notes.txt")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("policy.sh 1", calls)
 
     def test_parallel_builds_the_budgets_in_their_own_folder(self):
-        result, calls = self.run_quick("--parallel")
+        result, calls = self.run_quick("--parallel", "--all-budgets")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         budget = [c for c in calls if c.startswith("clippy_budget.py")][0]
         self.assertTrue(budget.endswith("/rust/target/quick-budgets"), budget)
