@@ -376,6 +376,32 @@ class QuickShTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(any(c.startswith("run-tests.py") and "-p bfe-wide" in c for c in calls))
 
+    def test_a_newline_in_a_path_keeps_its_owner(self):
+        result, calls = self.run_quick(change="rust/bfe-wide/two\nlines.rs")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        tests = [c for c in calls if c.startswith("run-tests.py")]
+        self.assertEqual(len(tests), 1)
+        self.assertIn("-p bfe-wide ", tests[0])
+        self.assertNotIn("-p content", tests[0])
+        # Outside every crate, the same name is unknown: every crate, and the name shown on one line.
+        result, calls = self.run_quick(change="tests/fixtures/two\nlines.bin")
+        self.assertIn('every crate is tested: "tests/fixtures/two\\nlines.bin"', result.stdout)
+
+    def test_the_lock_file_tests_every_crate(self):
+        (self.tree / "rust/Cargo.lock").write_text("# changed\n")
+        result, calls = self.run_quick(change=None)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('every crate is tested: "rust/Cargo.lock"', result.stdout)
+        tests = [c for c in calls if c.startswith("run-tests.py")][0]
+        for entry in METADATA["packages"]:
+            self.assertIn(f"-p {entry['name']}", tests)
+
+    def test_deleting_a_file_tests_its_crate(self):
+        self.git("rm", "-q", "rust/content/lib.rs")
+        result, calls = self.run_quick(change=None)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("-p content ", [c for c in calls if c.startswith("run-tests.py")][0])
+
     def test_renaming_a_file_inside_a_crate_tests_the_crate(self):
         self.git("mv", "rust/content/lib.rs", "rust/content/main.rs")
         self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "rename")
@@ -408,10 +434,15 @@ log()
 if "--write-list" in arguments:
     crates = [arguments[i + 1] for i, a in enumerate(arguments) if a == "-p"]
     rows = ["%s lib %s\\tsome_test\\trun" % (c, c.replace("-", "_")) for c in crates]
-    if "bfe-ui" in crates and os.environ.get("QUICK_LAYOUT_RAN") == "1":
-        rows.append("bfe-ui test ui_suite\\tmenu_layout::a_test\\trun")
-    if "bfe-client" in crates and os.environ.get("QUICK_TRANSLATION_RAN") == "1":
-        rows.append("bfe-client lib bfe_client\\tapp::text_language::coverage::a_test\\trun")
+    # The layout tests are a module of the merged ui_suite: when they "did not run", another module
+    # of that suite ran and a layout test was only listed as ignored.
+    if "bfe-ui" in crates:
+        rows.append("bfe-ui test ui_suite\\tsettings_page::a_test\\trun")
+        rows.append("bfe-ui test ui_suite\\tmenu_layout::a_test\\t" + (
+            "run" if os.environ.get("QUICK_LAYOUT_RAN") == "1" else "ignored"))
+    if "bfe-client" in crates:
+        rows.append("bfe-client lib bfe_client\\tapp::text_language::coverage::a_test\\t" + (
+            "run" if os.environ.get("QUICK_TRANSLATION_RAN") == "1" else "ignored"))
     open(arguments[arguments.index("--write-list") + 1], "w").write("\\n".join(rows) + "\\n")
 """
 
